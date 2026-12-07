@@ -1159,4 +1159,9 @@ mod tiled_shadow_tests {
         assert!(!lowering_of(0xfd67_a8f1_ed9d_bd53).bounded_scalar_reads);
         assert_eq!(BOUNDED_SCALAR_READS.len(), 2);
     }
+
+    #[test]
+    fn cull_water_patches_calming_info_uses_idle_lds_guard() {
+        assert!(idle_lds_reads_of(0xcbf9b65f2249ba96));
+    }
 }
