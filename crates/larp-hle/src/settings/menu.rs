@@ -1264,10 +1264,6 @@ fn show_controls(s: &State) {
 /// The menu as it stands, shown from the next present: the new look, or
 /// the classic panel if it is chosen or the new look cannot be painted.
 fn show(s: &mut State) {
-    }
-
-    #[test]
-fn show(s: &State) {
     if s.menu.review.is_some() {
         super::recommend::show(s);
         return;
