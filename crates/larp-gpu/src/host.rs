@@ -3753,7 +3753,7 @@ fn create() -> windows::core::Result<Host> {
         if nvidia && larp_shader::emit::host_float_bits() != 0 {
             tracing::info!(
                 bits = larp_shader::emit::host_float_bits(),
-                "NVIDIA float forms enabled (LARP_HOST_FLOAT: FMax/FMin, med3 clamp, legacy_mul)"
+                "NVIDIA float forms enabled (LARP_HOST_FLOAT: 1 FMax/FMin, 2 legacy_mul, 4 med3 clamp, 8 f16 rounding by the adder)"
             );
         }
         if native {
