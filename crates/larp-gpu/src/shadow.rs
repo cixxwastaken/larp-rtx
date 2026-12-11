@@ -3097,7 +3097,9 @@ impl Shadow {
         // buffer taken or let go after it is seen at the next copy, never
         // half in this one (`taken_in` is empty, without allocating, when
         // nothing is taken).
-        let taken = if !self.owned && self.skip_taken { crate::regions::taken_in(from, to) } else { Vec::new() };
+        // Windows only: a title buffer's copy mirrors its own range as before.
+        let taken =
+            if self.window && !self.owned && self.skip_taken { crate::regions::taken_in(from, to) } else { Vec::new() };
         if !taken.is_empty() {
             let mut copied = 0;
             for (lo, hi) in outside(from, to, taken) {
@@ -4835,13 +4837,12 @@ fn window_reach(address: u64, end: u64, window_end: u64, unsized_ask: bool) -> (
 #[track_caller]
 fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
     let mut map = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut start, mut len) = window_of(address, end, WINDOW);
-    if crate::regions::touches_taken(start as usize, len as usize) {
-        if let Some((cs, cl)) = crate::regions::clamp_outside_taken(address as usize, end as usize, start as usize, len as usize) {
-            start = cs as u64;
-            len = cl as u64;
-        }
-    }
+    let (start, len) = window_of(address, end, WINDOW);
+    // Clamped clear of taken buffers, and whether it is still over one,
+    // from one read of the region map (`window_clear_of_taken`).
+    let (start, len, over_taken) =
+        crate::regions::window_clear_of_taken(address as usize, end as usize, start as usize, len as usize);
+    let (start, len) = (start as u64, len as u64);
     // A window that would begin in the first 64 KiB, for an ask above it
     // ([`NULL_PAGE`]): none either. One run refused every ask below
     // 0x10000 and still had the window at 0 (1.3 refreshes a frame, 5.6 MB,
@@ -4900,13 +4901,12 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
     }
     // Partly over a taken buffer (`crate::wcheap`): reached only when the
     // ask `[address, end)` itself meets it, so the window could not be
-    // clamped clear of it (`clamp_outside_taken`). Mirrored as any window,
+    // clamped clear of it (`window_clear_of_taken`). Mirrored as any window,
     // its bytes there title memory's (counted), and it keeps mirroring that
     // range (`skip_taken` false). That is wrong only for an ask that reads
     // them: an ask inside a buffer gets the buffer's copy (`lookup`), and a
     // view through the window reads its own range alone, so only an ask
     // whose reach meets the taken buffer is said as an error.
-    let over_taken = crate::regions::touches_taken(start as usize, len as usize);
     if over_taken {
         crate::regions::window_over_taken(
             address as usize,
