@@ -52,18 +52,33 @@ const CAP: LevelFilter = if cfg!(feature = "diagnostics") {
     LevelFilter::INFO
 };
 
-/// The filter without `LARP_LOG`: info, and in a diagnostics build the
-/// debug lines of the layer's own crates (every target starting `larp`).
+/// The filter without `LARP_LOG`: in a release build nothing (larp-rtx: no line is made
+/// unless `LARP_LOG` asks for it, as `LARP_LOG=info`), and in a diagnostics build info and
+/// the debug lines of the layer's own crates (every target starting `larp`).
 const DEFAULT: &str = if cfg!(feature = "diagnostics") {
     "info,larp=debug"
 } else {
-    "info"
+    "off"
 };
 
-pub fn init() {
-    let filter = std::env::var("LARP_LOG")
+/// The filter `LARP_LOG` (else `RUST_LOG`) asks for, if any.
+fn asked() -> Option<String> {
+    std::env::var("LARP_LOG")
         .or_else(|_| std::env::var("RUST_LOG"))
         .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+}
+
+/// Whether this run logs at all: a diagnostics build always, a release build only when
+/// `LARP_LOG` asks for something other than `off`. What writes files only for the record
+/// (the crash log, the stall's stacks) is set up only then.
+pub fn wanted() -> bool {
+    cfg!(feature = "diagnostics") || asked().is_some_and(|v| !v.eq_ignore_ascii_case("off"))
+}
+
+pub fn init() {
+    let filter = asked()
         .and_then(|v| EnvFilter::try_new(v).ok())
         .unwrap_or_else(|| EnvFilter::new(DEFAULT));
     let _ = tracing_subscriber::registry()

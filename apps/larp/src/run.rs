@@ -217,12 +217,18 @@ pub fn run(
         larp_hle::modules::d3d12x::set_default_present_cap(1920, 1080);
     }
     drop(original);
+    // The handlers stay (they emulate the console's instructions); the files written only for
+    // the record (crashes.log, the stall's stacks) only when the run logs (larp-rtx).
     larp_loader::report_crashes();
-    larp_loader::log_crashes_to(temp.with_file_name("crashes.log"));
+    if larp_core::logging::wanted() {
+        larp_loader::log_crashes_to(temp.with_file_name("crashes.log"));
+    }
     larp_hle::modules::kernel::report_host_aborts();
     larp_hle::runtime::use_console_timers();
     // Every thread's stack when the title stops for good (the stall observer).
-    larp_hle::modules::d3d12x::stacks_at_stall(larp_loader::dump_stacks);
+    if larp_core::logging::wanted() {
+        larp_hle::modules::d3d12x::stacks_at_stall(larp_loader::dump_stacks);
+    }
     #[cfg(feature = "diagnostics")]
     diagnostics();
     // Before any hook: it aims the title's instructions at moved arrays, and a detour's copy of some would not follow.
