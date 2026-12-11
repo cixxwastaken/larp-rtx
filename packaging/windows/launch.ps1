@@ -55,6 +55,30 @@ if ($opt['log'] -eq 'on') { $env:LARP_LOG = 'info' }
 # Optional: uncomment to enable HDR10 output:
 # $env:LARP_HDR = '1'
 
+# Your own overrides, as LarpCity 1.3.1's launcher takes them, kept across updates (an UPDATE
+# package never replaces them): user.env beside options.ini, one NAME=value per line (as
+# LARP_D3D12_DRED=1; # or ; starts a comment line, an empty value removes the variable), read
+# after options.ini; then user.ps1 from the same folder, if there is one, run in this script.
+$userEnv = Join-Path $here 'user.env'
+if (Test-Path -LiteralPath $userEnv) {
+    foreach ($line in Get-Content -LiteralPath $userEnv) {
+        $t = $line.Trim()
+        if (-not $t -or $t.StartsWith('#') -or $t.StartsWith(';')) { continue }
+        $k, $v = $t -split '=', 2
+        $k = $k.Trim()
+        if ($null -eq $v -or $k -notmatch '^[A-Za-z_][A-Za-z0-9_]*$') { Write-Warning "${userEnv}: skipped, not NAME=value: $line"; continue }
+        $v = $v.Trim()
+        if ($v.Length -ge 2 -and $v.StartsWith('"') -and $v.EndsWith('"')) { $v = $v.Substring(1, $v.Length - 2) }
+        if ($v) { Set-Item -LiteralPath "env:$k" -Value $v } else { Remove-Item -LiteralPath "env:$k" -ErrorAction SilentlyContinue }
+        Write-Host "user.env: $k$(if ($v) { " = $v" } else { ' removed' })"
+    }
+}
+$userPs1 = Join-Path $here 'user.ps1'
+if (Test-Path -LiteralPath $userPs1) {
+    Write-Host 'user.ps1: run'
+    . $userPs1
+}
+
 $logs = Join-Path $here 'logs'
 New-Item -ItemType Directory -Force $env:LARP_CACHE_DIR, $env:LARP_DATA_DIR, $logs | Out-Null
 $log = Join-Path $logs 'play.log'
