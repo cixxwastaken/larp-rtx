@@ -866,65 +866,6 @@ fn copy_runs_core(n: usize, get: impl Fn(usize) -> (usize, u64, u64)) -> Vec<Vec
 }
 
 #[cfg(test)]
-mod oversized_generation_tests {
-    use super::{downscaled, oversized_generation_warning};
-
-    fn close(a: f64, b: f64) -> bool {
-        (a - b).abs() < 1e-9
-    }
-
-    #[test]
-    fn an_output_larger_than_its_window_names_the_downscale() {
-        // #2445: 4K frames in a 1440p window (a 1440p monitor's whole
-        // screen, or a 1440p window on a 4K monitor): two thirds each way,
-        // 56% more pixels made than shown.
-        let (kw, kh, surplus) = downscaled((3840, 2160), (2560, 1440)).unwrap();
-        assert!(close(kw, 2.0 / 3.0) && close(kh, 2.0 / 3.0) && close(surplus, 5.0 / 9.0));
-        let said = oversized_generation_warning((3840, 2160), (2560, 1440)).unwrap();
-        assert!(
-            said.starts_with(
-                "frame generation is making 3840x2160 frames shown in a 2560x1440 window, which scales them down (to 67% of their width and 67% of their height): 56% of each generated frame's pixels"
-            ),
-            "{said}"
-        );
-        assert!(said.contains("LARP_RESOLUTION=2560x1440"), "{said}");
-        // 4K in a 1080p window: three quarters.
-        assert!(close(
-            downscaled((3840, 2160), (1920, 1080)).unwrap().2,
-            0.75
-        ));
-    }
-
-    #[test]
-    fn a_stretched_window_scales_down_only_one_axis() {
-        // 4K stretched across a 5120x1440 ultrawide client: scaled up across
-        // (all its columns' samples shown), two thirds down.
-        let (kw, kh, surplus) = downscaled((3840, 2160), (5120, 1440)).unwrap();
-        assert!(close(kw, 1.0) && close(kh, 2.0 / 3.0) && close(surplus, 1.0 / 3.0));
-        let said = oversized_generation_warning((3840, 2160), (5120, 1440)).unwrap();
-        assert!(
-            said.contains("(to 100% of their width and 67% of their height): 33%"),
-            "{said}"
-        );
-        // A 5120x1440 output in a 3440x1440 window: across only.
-        let (kw, kh, _) = downscaled((5120, 1440), (3440, 1440)).unwrap();
-        assert!(close(kw, 3440.0 / 5120.0) && close(kh, 1.0));
-    }
-
-    #[test]
-    fn an_output_that_fits_its_window_or_an_unknown_size_says_nothing() {
-        assert_eq!(downscaled((2560, 1440), (2560, 1440)), None);
-        // A 1440p output in a 4K window is scaled up: nothing to say.
-        assert_eq!(downscaled((2560, 1440), (3840, 2160)), None);
-        assert_eq!(downscaled((3840, 2160), (0, 0)), None);
-        assert_eq!(
-            oversized_generation_warning((1920, 1080), (2560, 1440)),
-            None
-        );
-    }
-}
-
-#[cfg(test)]
 mod copy_runs_tests {
     use super::*;
 
@@ -3145,11 +3086,6 @@ fn create() -> windows::core::Result<Host> {
                 tracing::warn!("device-removed data asked (LARP_D3D12_DRED) but this D3D12 gave no settings for it");
             }
         }
-        // Streamline, only on explicit opt-in (`LARP_FG_BACKEND=streamline`):
-        // loaded before the device. Unset, nothing of it is loaded or run.
-        if crate::slfg::backend_streamline() {
-            crate::slfg::init();
-        }
         tracing::info!(build = build_name(), "LarpCity (github.com/larpcity/larp): larp build {}", build_name());
         let native = !on_wine();
         // PIX can also launch this process with the GPU capturer already loaded.
@@ -3183,15 +3119,10 @@ fn create() -> windows::core::Result<Host> {
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
             .flatten();
-        // With Streamline's frame generation the direct queue is made through
-        // its device proxy (the native queue behind it is ours to submit on).
-        let queue: ID3D12CommandQueue = match crate::slfg::device_made(&device) {
-            Some(queue) => queue,
-            None => device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
-                Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
-                ..Default::default()
-            })?,
-        };
+        let queue: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+            Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
+            ..Default::default()
+        })?;
         let compute: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
             Type: crate::queues::COMPUTE_TYPE,
             ..Default::default()
@@ -3356,12 +3287,6 @@ unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
             match created {
                 Ok(dev) => match enhanced_barriers(&dev) {
                     Ok(()) => {
-                        if let Some(ref d) = desc {
-                            crate::mfg::set_device_adapter(d.AdapterLuid);
-                        } else {
-                            // SAFETY: live D3D12 device.
-                            crate::mfg::set_device_adapter(unsafe { dev.GetAdapterLuid() });
-                        }
                         tracing::info!(
                             adapter = %name,
                             vendor = format_args!("{vendor:#06x}"),
@@ -3398,8 +3323,6 @@ unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
     unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) }.map_err(|e| last_err.clone().unwrap_or(e))?;
     let device = device.ok_or_else(|| last_err.clone().unwrap_or_else(windows::core::Error::empty))?;
     enhanced_barriers(&device).map_err(|e| last_err.unwrap_or(e))?;
-    // SAFETY: live D3D12 device.
-    crate::mfg::set_device_adapter(unsafe { device.GetAdapterLuid() });
     Ok(device)
 }
 
@@ -3547,8 +3470,6 @@ pub(crate) struct HostList {
     /// What the title's list holds that this host list does not show, as
     /// [`Repeat`] bits; set when a submission takes it ([`HostList::mark`]).
     repeat: std::sync::atomic::AtomicU8,
-    /// The hudless copy this list recorded (`crate::hudless`), taken at its submission.
-    hudless: std::sync::atomic::AtomicU64,
     /// With [`fill_late`]: fills of this submission done on the card, in its
     /// prelude: the scratch chunk and the offset in it, the host copy and
     /// the offset in its buffer, the bytes.
@@ -8012,7 +7933,6 @@ impl Host {
                 card_constants: Mutex::default(),
                 card_reads: Mutex::default(),
                 repeat: std::sync::atomic::AtomicU8::new(0),
-                hudless: std::sync::atomic::AtomicU64::new(0),
                 card_fills: Mutex::default(),
                 card_declared: Mutex::default(),
                 card_closed: Mutex::default(),
@@ -10817,22 +10737,6 @@ impl Host {
         drop(submitted);
     }
 
-    /// Runs `list`, a closed list of frame generation's
-    /// (`crate::dlssfg`), on the graphics queue, behind everything sent to
-    /// it so far, and signals `fence` with `value` behind it. The list
-    /// reads the texture the title presents and textures of the caller's
-    /// own, and writes those and the swap chain's buffer: nothing a flight
-    /// lands, so it is no flight and nothing settles for it.
-    pub(crate) fn run_own(&self, list: &ID3D12GraphicsCommandList, fence: &ID3D12Fence, value: u64) -> windows::core::Result<()> {
-        // SAFETY: a closed list, our queue and the caller's fence.
-        unsafe {
-            self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
-            self.queues[crate::queues::GRAPHICS].Signal(fence, value)?;
-        }
-        self.card_sent(crate::queues::GRAPHICS);
-        Ok(())
-    }
-
     /// Sends `list`, a closed list of ours (the present's copy), as a
     /// flight ([`late`]): not waited for, settled with the
     /// others. `textures` are the title textures the copy or plane draws
@@ -11203,15 +11107,11 @@ impl Host {
                 #[cfg(feature = "diagnostics")]
                 crate::allocators::skipped_untouched();
                 crate::cardzones::discard(list);
-                crate::hudless::submitted(list.take_hudless());
             } else {
                 // Its title barriers run, in this order: the layouts they
                 // leave are the textures' from here.
                 list.layouts_submitted();
                 lists.push(list.list.cast().ok());
-                // Frame generation's colour without the interface: a copy this list recorded
-                // before the title's interface composite is the frame's (`crate::hudless`).
-                crate::hudless::submitted(list.take_hudless());
             }
             // A list that ends at a bottom-of-pipe value write a queue may
             // wait for ends a group: the fence is signalled behind it, and
@@ -12111,7 +12011,6 @@ impl HostList {
         self.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.card_reads.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.repeat.store(0, Ordering::Relaxed);
-        self.hudless.store(0, Ordering::Relaxed);
         if let Some(c) = self.card_constants.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             // Every submission of the list has run: the buffer is free, and
             // in the common state again.
@@ -12240,24 +12139,6 @@ impl HostList {
         for (copy, sub, layout) in self.entries.lock().unwrap_or_else(|e| e.into_inner()).iter() {
             copy.stated(*sub, *layout);
         }
-    }
-
-    /// The host layout `copy` is in at this point of the list's recording:
-    /// the layouts the lists submitted so far left it in
-    /// ([`crate::resource::HostTexture::layouts`]) with this list's own
-    /// barrier entries of it applied in order. Only a texture of one
-    /// subresource (a presented frame's): `None` for any other.
-    pub(crate) fn layout_now(&self, copy: &std::sync::Arc<crate::resource::HostTexture>) -> Option<u32> {
-        if copy.shape() != [1, 1, 1] {
-            return None;
-        }
-        let mut layout = copy.layouts().first()?.1;
-        for (held, _sub, stated) in self.entries.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-            if std::sync::Arc::ptr_eq(held, copy) {
-                layout = *stated;
-            }
-        }
-        Some(layout)
     }
 
     /// A texture of the layer's own (`crate::resource::HostTexture::rest`)
@@ -12605,22 +12486,6 @@ impl HostList {
     fn repeat(&self) -> Repeat {
         let bits = self.repeat.load(Ordering::Relaxed);
         Repeat { syncs: bits & 1 != 0, again: bits & 2 != 0, worked: bits & 4 != 0 }
-    }
-
-    /// A hudless copy of the colour without the interface was recorded into the list
-    /// (`crate::hudless` `before_target_draw`): its id, taken at the submission.
-    pub(crate) fn mark_hudless(&self, id: u64) {
-        self.hudless.store(id, Ordering::Relaxed);
-    }
-
-    /// The hudless copy the list recorded, if any.
-    pub(crate) fn hudless(&self) -> u64 {
-        self.hudless.load(Ordering::Relaxed)
-    }
-
-    /// As [`HostList::hudless`], taken.
-    pub(crate) fn take_hudless(&self) -> u64 {
-        self.hudless.swap(0, Ordering::Relaxed)
     }
 
     /// Marks this host list as title-owned so `Host::submit` may skip it when untouched.
@@ -14493,10 +14358,9 @@ pub(crate) fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
 
 const BUFFERS: u32 = 2;
 
-/// The swap chain's back buffers: [`BUFFERS`], or more where Streamline's
-/// frame generation owns it (`crate::slfg::buffers`).
+/// The swap chain's back buffers.
 fn buffers() -> u32 {
-    if crate::slfg::ready() { crate::slfg::buffers() } else { BUFFERS }
+    BUFFERS
 }
 
 /// Whether the swap chain was made to present without waiting for the
@@ -14514,99 +14378,6 @@ static PRESENT_WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::Atomi
 /// The swap chain's size now, `w << 32 | h`: set where it is made and at
 /// every resize.
 static OUTPUT_SIZE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// How an `output`-sized picture is shown in a `client`-sized window, if it
-/// is scaled down there along either axis: the scale of each axis (at most
-/// 1, what is kept of its samples) and the share of the picture's pixels
-/// beyond what the window shows, 1 - kept width x kept height. The swap
-/// chain resamples its whole picture into the client area
-/// (`DXGI_SCALING_STRETCH`, the default), each axis by itself: nothing is cut
-/// off, but along an axis it scales down, fewer samples are shown than were
-/// made. A 3840x2160 picture in a 5120x1440 window is scaled up across and
-/// to two thirds down: a third more pixels made than shown.
-fn downscaled(output: (u32, u32), client: (u32, u32)) -> Option<(f64, f64, f64)> {
-    let (ow, oh) = output;
-    let (cw, ch) = client;
-    if ow == 0 || oh == 0 || cw == 0 || ch == 0 || (ow <= cw && oh <= ch) {
-        return None;
-    }
-    let kept = |c: u32, o: u32| (f64::from(c) / f64::from(o)).min(1.0);
-    let (kw, kh) = (kept(cw, ow), kept(ch, oh));
-    Some((kw, kh, 1.0 - kw * kh))
-}
-
-/// The warning for frame generation making `output`-sized frames shown in a
-/// `client`-sized window, if it scales them down (#2445).
-fn oversized_generation_warning(output: (u32, u32), client: (u32, u32)) -> Option<String> {
-    let (kw, kh, surplus) = downscaled(output, client)?;
-    Some(format!(
-        "frame generation is making {}x{} frames shown in a {}x{} window, which scales them down (to {:.0}% of their width and {:.0}% of their height): {:.0}% of each generated frame's pixels are made beyond what the window shows, and generating them can lower the frame rate instead of raising it. Set the output to the window's size: LARP_RESOLUTION={}x{} or the F10 Resolution row (#2445)",
-        output.0,
-        output.1,
-        client.0,
-        client.1,
-        kw * 100.0,
-        kh * 100.0,
-        surplus * 100.0,
-        client.0,
-        client.1
-    ))
-}
-
-/// The client area of window `hwnd` in its own pixels (as the swap chain's
-/// are, whatever DPI awareness the process declared), if it can be read.
-fn client_size(hwnd: isize) -> Option<(u32, u32)> {
-    use windows::Win32::Foundation::{HWND, RECT};
-    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn SetThreadDpiAwarenessContext(context: isize) -> isize;
-    }
-    /// `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`.
-    const PER_MONITOR: isize = -4;
-    let mut rect = RECT::default();
-    // SAFETY: plain queries; the window may be gone, which only fails them.
-    let read = unsafe {
-        let was = SetThreadDpiAwarenessContext(PER_MONITOR);
-        let read = GetClientRect(HWND(hwnd as *mut std::ffi::c_void), &mut rect).is_ok();
-        if was != 0 {
-            SetThreadDpiAwarenessContext(was);
-        }
-        read
-    };
-    read.then(|| {
-        (
-            (rect.right - rect.left).max(0) as u32,
-            (rect.bottom - rect.top).max(0) as u32,
-        )
-    })
-}
-
-/// Called when frame generation made a frame: once a run, warns if the
-/// swap chain is larger than the window it is shown in
-/// ([`oversized_generation_warning`]), the window read every 256th frame
-/// (it may be resized, or made the whole screen, while frames are made).
-pub(crate) fn frames_generated() {
-    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    if SAID.load(Ordering::Relaxed) || !CALLS.fetch_add(1, Ordering::Relaxed).is_multiple_of(256) {
-        return;
-    }
-    let (hwnd, size) = (
-        PRESENT_WINDOW.load(Ordering::Relaxed),
-        OUTPUT_SIZE.load(Ordering::Relaxed),
-    );
-    if hwnd == 0 || size == 0 {
-        return;
-    }
-    let output = ((size >> 32) as u32, size as u32);
-    if let Some(warning) =
-        client_size(hwnd).and_then(|client| oversized_generation_warning(output, client))
-        && !SAID.swap(true, Ordering::Relaxed)
-    {
-        tracing::warn!("{warning}");
-    }
-}
 
 /// The swap chain's flags, at its making and at every resize (which must
 /// name them again).
@@ -17237,8 +17008,6 @@ impl Host {
             );
             // As before a resize: nothing of ours still holds a back buffer.
             settle_now(WHY_SYNC);
-            crate::dlssfg::before_resize();
-            crate::slfg::resizing();
             // Not the window shown in any more: until a swap chain is made
             // for another, the helpers that read it find none.
             SHOWN_IN.store(0, Ordering::Release);
@@ -17257,8 +17026,6 @@ impl Host {
         if (p.width, p.height, p.format) != (width, height, format) {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
-            crate::dlssfg::before_resize();
-            crate::slfg::resizing();
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
                 p.swap_chain
@@ -17287,19 +17054,8 @@ impl Host {
                 }
             }
         }
-        // Frame generation shows the frame itself, behind the frames it
-        // generates before it, unless the frame is read back at once.
+        // A frame read back at once (saved or listed) is not sent ahead.
         let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
-        let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
-        // Streamline's frame generation (`crate::slfg`): the swap chain is
-        // its own and generates at our present; larp's own stays out.
-        let streamline = crate::slfg::live();
-        if !streamline
-            && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now)
-        {
-            p.meter.frame(p.hwnd);
-            return Some(false);
-        }
         // SAFETY: our swap chain, list and a live source texture.
         unsafe {
             let index = p.swap_chain.GetCurrentBackBufferIndex();
@@ -17415,13 +17171,7 @@ impl Host {
             {
                 let _zone = larp_tracy::zone!("swap chain Present");
                 let called = std::time::Instant::now();
-                if streamline {
-                    crate::slfg::before_present(crate::reflex::presenting(), [width, height]);
-                }
                 presented(p.swap_chain.Present(0, present_flags()));
-                if streamline {
-                    crate::slfg::after_present();
-                }
                 if flown != 0 {
                     present_ahead(flown, air, called.elapsed());
                 }
@@ -17520,26 +17270,9 @@ impl Host {
                 Flags: swap_chain_flags().0 as u32,
                 ..Default::default()
             };
-            // With Streamline's frame generation: through its factory proxy
-            // and on its queue proxy, so the swap chain is its proxy.
-            let proxied = crate::slfg::swap_chain_factory(&factory).map(|(proxy, queue)| {
-                proxy.CreateSwapChainForHwnd(&queue, hwnd, &desc, None, None).and_then(|s| s.cast::<IDXGISwapChain3>())
-            });
-            let swap_chain = match proxied {
-                Some(Ok(swap_chain)) => {
-                    crate::slfg::swap_chain_made(true, None);
-                    swap_chain
-                }
-                Some(Err(e)) => {
-                    crate::slfg::swap_chain_made(false, Some(&e));
-                    factory
-                        .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
-                        .cast::<IDXGISwapChain3>()?
-                }
-                None => factory
-                    .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
-                    .cast::<IDXGISwapChain3>()?,
-            };
+            let swap_chain = factory
+                .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
+                .cast::<IDXGISwapChain3>()?;
             crate::hdr::apply_swap_chain(&swap_chain, format);
             // DXGI's own Alt+Enter puts the swap chain into its full-screen
             // state, where a flip-model swap chain presents nothing until
@@ -19536,7 +19269,6 @@ pub(crate) mod pix_test_support {
             card_constants: Mutex::default(),
             card_reads: Mutex::default(),
             repeat: std::sync::atomic::AtomicU8::new(0),
-            hudless: std::sync::atomic::AtomicU64::new(0),
             card_fills: Mutex::default(),
             card_declared: Mutex::default(),
             card_closed: Mutex::default(),

@@ -1,6 +1,5 @@
 //! The performance panel, in a corner of the output: the title's frame rate and frame time over
-//! the last second (with the rate frame generation presents at, while it runs, in brackets after
-//! the title's) and a graph of the last frames' times, the same pair for the slowest hundredth and
+//! the last second and a graph of the last frames' times, the same pair for the slowest hundredth and
 //! thousandth of the last minute's frames and for its longest frame, how busy the card is and what
 //! a frame copies, the process's and the card's memory (the card's as use / the limit of the kept
 //! textures / budget), what of the card's memory each of the layer's pools holds
@@ -134,27 +133,7 @@ fn session(t: u32) -> u32 {
     t / 3
 }
 
-/// Frame generation now: frames shown for each of the title's (0: off), its name, whether it is
-/// AMD's (one added to each), and whether Streamline presents the generated frames (our presents
-/// then count only the title's).
-pub(super) fn generation() -> (u32, &'static str, bool, bool) {
-    if crate::slfg::live() {
-        let n = crate::slfg::shown_per_frame();
-        return if n > 1 { (n, "DLSS", false, true) } else { (0, "", false, true) };
-    }
-    match crate::dlssfg::running() {
-        Some(g) => (
-            crate::dlssfg::generated_each() + 1,
-            g.name(),
-            matches!(g, crate::dlssfg::Generator::Fsr | crate::dlssfg::Generator::Ditto),
-            false,
-        ),
-        None => (0, "", false, false),
-    }
-}
-
-/// Swap chain presents so far, on either path (the title's frames, and
-/// frame generation's own with them).
+/// Swap chain presents so far.
 static PRESENTS: AtomicU64 = AtomicU64::new(0);
 
 /// A swap chain present was made.
@@ -375,7 +354,6 @@ mod sampler {
             Pool::Geometry => [184, 124, 255],
             Pool::RayTracing => [255, 98, 124],
             Pool::Bind => [80, 214, 214],
-            Pool::FrameGen => [244, 124, 206],
             Pool::Sharpen => [140, 232, 176],
             Pool::Upload => [168, 196, 92],
             Pool::ReadBack => [204, 164, 126],
@@ -384,8 +362,6 @@ mod sampler {
         }
     }
 
-    /// The rate frame generation presents at, in the head.
-    const GENERATED: [u8; 3] = [132, 204, 148];
 
     /// The free space of the layer's heaps, what is under [`ROW_LEAST`]
     /// together, and the card's memory no pool names.
@@ -444,8 +420,7 @@ mod sampler {
     impl Sampler {
         fn panel(&self) -> Panel {
             // The title's frames: the last second's rate, large, and its
-            // frame time; after the rate, in brackets, what the swap chain
-            // was given while frame generation runs.
+            // frame time.
             let (mut n, mut sum) = (0u32, 0.0f32);
             for &ms in self.times.iter().rev() {
                 if sum >= RATE_OVER_MS {
@@ -453,30 +428,12 @@ mod sampler {
                 }
                 (n, sum) = (n + 1, sum + ms);
             }
-            let (each, _, _, streamline) = super::generation();
-            let shown = if streamline {
-                // (Streamline presents the generated frames itself: the title's rate times them.)
-                (each > 1 && n > 0).then(|| f64::from(n) * 1000.0 / f64::from(sum) * f64::from(each))
-            } else {
-                match (self.presents.front(), self.presents.back()) {
-                    (Some(&(t0, c0)), Some(&(t1, c1))) if each > 0 && t1 > t0 => {
-                        Some((c1 - c0) as f64 / t1.duration_since(t0).as_secs_f64())
-                    }
-                    _ => None,
-                }
-            };
             let longest = self.times.iter().copied().fold(0.0f32, f32::max);
             let mut head = Vec::new();
             if n > 0 {
                 let rate = format!("{:.0}", n as f32 * 1000.0 / sum);
-                let mut after = rate.chars().count() as u16 * 2 + 1;
+                let after = rate.chars().count() as u16 * 2 + 1;
                 head.push(span(0, rate, Tone::Heading));
-                if let Some(shown) = shown {
-                    let shown = format!("({shown:.0})");
-                    let width = shown.chars().count() as u16;
-                    head.push(span(after, shown, Tone::Rgb(GENERATED)));
-                    after += width + 1;
-                }
                 head.push(span(after, "fps", Tone::Dim));
                 head.push(right(format!("{:.1} ms", sum / n as f32), Tone::Value));
             } else {

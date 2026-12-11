@@ -10,7 +10,7 @@
 //! change of its content, into an upload buffer of its own, and each
 //! present while it shows copies that buffer into the back buffer
 //! (`CopyTextureRegion`), on either path a picture reaches the swap chain
-//! by (`Host::present`, and frame generation's own presents). With none
+//! by (`Host::present`). With none
 //! shown, the present reads one flag and nothing else is done; nothing runs
 //! on the recording threads.
 

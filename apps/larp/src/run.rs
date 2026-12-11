@@ -548,9 +548,7 @@ fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<()> {
     }
     if !ready {
         not_used("neither DLSS, FSR nor DittoSR is there");
-        // #4191: frame generation goes by the layer's upscaler, and the menu
-        // still takes it; said here, with what an UPDATE package alone lacks.
-        println!("dlss           no frame generation in this run either: it goes by the layer's upscaler");
+        // Said with what an UPDATE package alone lacks.
         if let Some(hint) = std::env::current_exe().ok().as_deref().and_then(Path::parent).and_then(runtimes_hint) {
             println!("dlss           {hint}");
         }
@@ -563,21 +561,13 @@ fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<()> {
         image.hook_import(DLL, symbol, entry)?;
         tracing::debug!("hook: {symbol} (LARP_UPSCALER)");
     }
-    if crate::hooks::upscaler_mode(image.base(), &mode) {
-        // Frame generation goes by the upscaler dispatch's inputs.
-        crate::hooks::camera_source(hash, image.base());
-        // Each generator's answer: NGX's where DLSS's prepare made it
-        // ready, AMD's where its runtime loads (`larp_hle::ffx::prepare`).
-        for line in larp_hle::dlssfg::prepare() {
-            println!("dlss           {line}");
-        }
-    }
+    crate::hooks::upscaler_mode(image.base(), &mode);
     Ok(())
 }
 
 /// What to say where neither the `fsr` nor the `dlss` folder is in
 /// `exe_dir` (larp.exe's): an UPDATE package extracted into a new folder
-/// has neither, and then no upscaler or frame generation of the layer's.
+/// has neither, and then no upscaler of the layer's.
 fn runtimes_hint(exe_dir: &Path) -> Option<&'static str> {
     (!exe_dir.join("fsr").is_dir() && !exe_dir.join("dlss").is_dir()).then_some(
         "neither an fsr nor a dlss folder is beside larp.exe: the FULL package carries both, the UPDATE package neither (it goes over a FULL install)",
@@ -991,7 +981,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     let Ok(storage) = cfg.data_subdir(&format!("{:08X}/storage", title.id)) else { return (stream, card) };
     let settings = storage.with_file_name("settings.ini");
     let value = |key: &str| larp_hle::settings::menu_value(&settings, key);
-    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 18] = [
+    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 16] = [
         ("controls", "LARP_CONTROLS", |v| match v {
             "mnk" => Some("mnk"),
             "pad" => Some("pad"),
@@ -1038,8 +1028,6 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
             "14" => Some("14"),
             _ => None,
         }),
-        ("mfg_unlocker", "LARP_MFG_UNLOCKER", |v| (v == "1").then_some("1")),
-        ("fg_backend", "LARP_FG_BACKEND", |v| (v == "streamline").then_some("streamline")),
         ("perf_overlay", "LARP_PERF_OVERLAY", |v| match v {
             "mini" => Some("mini"),
             "1" | "medium" => Some("medium"),

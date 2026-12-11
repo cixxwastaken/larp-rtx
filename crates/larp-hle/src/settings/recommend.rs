@@ -75,8 +75,7 @@ pub fn family(hw: &Hardware) -> Family {
                 Some(n) if (4000..5000).contains(&n) && !name.contains("QUADRO") => Family::Rtx40,
                 Some(n) if (3000..4000).contains(&n) => Family::Rtx30,
                 Some(n) if (2000..3000).contains(&n) => Family::Rtx20,
-                // RTX A2000 and the like, Quadro RTX, Titan RTX: as the layer's
-                // own frame generation takes them (`larp_gpu::mfg`).
+                // RTX A2000 and the like, Quadro RTX, Titan RTX: taken as RTX 30.
                 _ if name.contains("RTX") => Family::Rtx30,
                 _ => Family::NvidiaOld,
             }
@@ -152,8 +151,6 @@ pub struct Line {
 pub enum Advice {
     /// NVIDIA's shader heap is at the driver's default: `larp nv-profile --mb`.
     Heap(u32),
-    /// Multi frame generation tools are the player's to install.
-    ThirdPartyFrameGeneration,
     /// OptiScaler on Radeon: known crashes.
     OptiScalerOnAmd,
     /// Radeon: menus that close by themselves.
@@ -179,7 +176,6 @@ impl Advice {
         let t = larp_core::i18n::text;
         match self {
             Advice::Heap(mb) => larp_core::i18n::format("recommend.advice.heap", &[mb]),
-            Advice::ThirdPartyFrameGeneration => t("recommend.advice.fg_third_party").to_owned(),
             Advice::OptiScalerOnAmd => t("recommend.advice.optiscaler_amd").to_owned(),
             Advice::AmdMenus => t("recommend.advice.amd_menus").to_owned(),
             Advice::ArcA => t("recommend.advice.arc_a").to_owned(),
@@ -274,10 +270,6 @@ pub fn propose(hw: &Hardware, heap: Option<Option<u32>>) -> Proposal {
             Tier::Gb8 => lines.push(line(Settings, "texture_detail", "1 level down", Always, "recommend.why.tex_1", "settings-by-spec: pinned RTX 4060 preset with 6 confirmations, 3 more reports")),
             _ => {}
         }
-        // Frame generation, the built-in one, where the base rate carries it.
-        if tier >= Tier::Gb12 && matches!(family, Family::Rtx40 | Family::Rtx50 | Family::Rdna2 | Family::Rdna3 | Family::Rdna4) {
-            lines.push(line(Settings, "frame_generation", "2x", Is("default"), "recommend.why.fg_2x", "settings-by-spec: 6 reports (RTX 4070, 4070 Super, 4070 Ti Super, 4090, RX 6700, RX 9070 XT); on 8 GB cards 2 reports of a lower base rate, so not there"));
-        }
         // The budgets: never above what the card has.
         if tier <= Tier::Gb8 {
             lines.push(line(Menu, "stream_budget", "default", Always, "recommend.why.stream_default", "larp findings (stream budget above the card's share ends in eviction and a frame-rate collapse; one under the title's pool starves streaming, #4320); settings-by-spec values from 2000 to 4500 disagree"));
@@ -293,9 +285,6 @@ pub fn propose(hw: &Hardware, heap: Option<Option<u32>>) -> Proposal {
         // Advice: what the layer does not set.
         if hw.vendor == Vendor::Nvidia && heap.is_some_and(|h| h.is_none_or(|mb| mb < 1024)) {
             advice.push(Advice::Heap(if hw.vram_mb < 11000 { 1024 } else { 2048 }));
-        }
-        if matches!(family, Family::Rtx20 | Family::Rtx30) {
-            advice.push(Advice::ThirdPartyFrameGeneration);
         }
         if hw.vendor == Vendor::Amd {
             advice.push(Advice::OptiScalerOnAmd);
@@ -780,7 +769,7 @@ mod tests {
 
     /// The table's 8 GB row (docs/recommended-settings.md): Series S, DLSS or
     /// FSR balanced, textures one level down, the stream budget the layer's
-    /// own, and frame generation left alone.
+    /// own.
     #[test]
     fn an_8_gb_card_gets_the_tables_row() {
         for (name, vendor) in [("NVIDIA GeForce RTX 3070", Vendor::Nvidia), ("NVIDIA GeForce RTX 4060", Vendor::Nvidia), ("NVIDIA GeForce RTX 5060 Ti", Vendor::Nvidia), ("AMD Radeon RX 9060 XT", Vendor::Amd)] {
@@ -790,7 +779,6 @@ mod tests {
             assert_eq!(value(&p, "upscaler_mode"), Some("balanced"), "{name}");
             assert_eq!(value(&p, "texture_detail"), Some("1 level down"), "{name}");
             assert_eq!(value(&p, "stream_budget"), Some("default"), "{name}");
-            assert_eq!(value(&p, "frame_generation"), None, "{name}");
         }
     }
 
@@ -801,7 +789,6 @@ mod tests {
         assert_eq!(value(&p, "texture_detail"), Some("2 levels down"));
         // The layer's default mode is performance already.
         assert_eq!(value(&p, "upscaler_mode"), None);
-        assert_eq!(value(&p, "frame_generation"), None);
     }
 
     #[test]
@@ -810,7 +797,6 @@ mod tests {
         assert_eq!(value(&p, "console"), Some("series-s"));
         assert_eq!(value(&p, "upscaler_mode"), Some("quality"));
         assert_eq!(value(&p, "resolution"), Some("2560x1440"));
-        assert_eq!(value(&p, "frame_generation"), Some("2x"));
         assert_eq!(value(&p, "texture_detail"), None);
         // A 1080p display, an ultrawide one and one not known: the size is left alone.
         for display in [Some(Display { width: 1920, height: 1080, refresh_hz: 60, hdr: false }), Some(Display { width: 3440, height: 1440, refresh_hz: 165, hdr: false }), None] {
@@ -820,24 +806,21 @@ mod tests {
         }
     }
 
-    /// RTX 20 and 30 have no DLSS frame generation of their own: none is
-    /// turned on, and the tools that add it are advice, never an action.
+    /// larp-rtx has no frame generation: none is proposed, nor any tool that adds it.
     #[test]
-    fn rtx_30_gets_no_frame_generation_but_the_advice() {
+    fn rtx_30_gets_no_frame_generation_and_no_advice_to_add_it() {
         let p = propose(&pc("NVIDIA GeForce RTX 3080", Vendor::Nvidia, 10053), None);
-        assert_eq!(value(&p, "frame_generation"), None);
-        assert!(p.advice.contains(&Advice::ThirdPartyFrameGeneration));
+        assert!(!p.advice.iter().any(|a| a.text().to_lowercase().contains("frame generation")));
         assert_eq!(value(&p, "console"), Some("series-s"));
         assert_eq!(value(&p, "upscaler_mode"), Some("quality"));
     }
 
     #[test]
-    fn a_16_gb_card_keeps_its_console_and_gets_quality_with_frame_generation() {
+    fn a_16_gb_card_keeps_its_console_and_gets_quality() {
         for (name, vendor) in [("NVIDIA GeForce RTX 4070 Ti SUPER", Vendor::Nvidia), ("AMD Radeon RX 7800 XT", Vendor::Amd), ("AMD Radeon RX 9070 XT", Vendor::Amd)] {
             let p = propose(&pc(name, vendor, 16200), None);
             assert_eq!(value(&p, "console"), None, "{name}");
             assert_eq!(value(&p, "upscaler_mode"), Some("quality"), "{name}");
-            assert_eq!(value(&p, "frame_generation"), Some("2x"), "{name}");
             assert_eq!(value(&p, "resolution"), Some("2560x1440"), "{name}");
         }
     }
@@ -973,10 +956,6 @@ mod tests {
         let with = |mb: &'static str| move |_: Place, key: &str| if key == "stream_budget" { mb.to_owned() } else { String::new() };
         assert!(!keys(&changes(&p, &with("4000"))).contains(&"stream_budget"));
         assert!(keys(&changes(&p, &with("7000"))).contains(&"stream_budget"));
-        // Frame generation the player turned off stays off.
-        let off = |_: Place, key: &str| if key == "frame_generation" { "off".to_owned() } else { String::new() };
-        assert!(!keys(&changes(&p, &off)).contains(&"frame_generation"));
-        assert!(keys(&changes(&p, &nothing_set)).contains(&"frame_generation"));
         let p = propose(&pc("AMD Radeon RX 9070 XT", Vendor::Amd, 16300), None);
         let ultra = |_: Place, key: &str| if key == "global_illumination_quality" { "ultra".to_owned() } else { String::new() };
         assert!(keys(&changes(&p, &ultra)).contains(&"global_illumination_quality"));

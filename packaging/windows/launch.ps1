@@ -50,10 +50,9 @@ $env:LARP_FSR_PATH = Join-Path $bin 'fsr'
 $env:LARP_DS_TRIGGERS = '1'
 $env:LARP_PROMPTS = 'auto'
 $env:LARP_TRAINER = '1'
-# larp-rtx: no log line is made unless options.ini says log = on (then logs\play.log, as LarpCity writes it).
+# larp-rtx: no log line is made unless options.ini says log = on (then logs\play.log).
 if ($opt['log'] -eq 'on') { $env:LARP_LOG = 'info' }
-# Optional: uncomment to enable MFGUnlocker (DLSS FG on RTX 30-series) or HDR10 output:
-# $env:LARP_MFG_UNLOCKER = '1'
+# Optional: uncomment to enable HDR10 output:
 # $env:LARP_HDR = '1'
 
 $logs = Join-Path $here 'logs'
@@ -65,9 +64,9 @@ if ($SeriesS) { $args_ += @('--console', 'series-s') }
 if ($opt['stream_budget'] -ne 'default') { $args_ += @('--stream-budget', $opt['stream_budget']) }
 $args_ += '--'
 if (-not $Intro) { $args_ += '-skipToIIS' }
-# LarpCity build line
+# LarpRTX build line
 $buildFile = Join-Path $here 'BUILD.txt'
-if (Test-Path -LiteralPath $buildFile) { Write-Host ((Get-Content -LiteralPath $buildFile -TotalCount 1) + ' - github.com/cixxwastaken/larp-rtx (not an official LarpCity build)') }
+if (Test-Path -LiteralPath $buildFile) { Write-Host ((Get-Content -LiteralPath $buildFile -TotalCount 1) + ' - github.com/cixxwastaken/larp-rtx (LarpRTX: an unofficial fork of larp by LarpCity)') }
 Write-Host "game: $title, as an Xbox Series $(if ($SeriesS) { 'S' } else { 'X' })"
 Write-Host "options.ini: $($opt['frame_rate']) frames a second, stream budget $($opt['stream_budget'])"
 if ($opt['log'] -eq 'on') { Write-Host "log:  $log" } else { Write-Host 'log:  off (log = on in options.ini writes logs\play.log)' }

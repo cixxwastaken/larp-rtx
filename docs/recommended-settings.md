@@ -13,7 +13,7 @@ larp can look at your PC and propose the settings that players with the same kin
 
 An option that an environment variable or the command line fixes (`LARP_UPSCALER_SCALE`, `--stream-budget`, the `--console` the `series-s.cmd` / `series-x.cmd` launchers pass) is shown as fixed and left alone; for the console the advice names the launcher to start instead.
 
-Only options you can see in F10 and `settings.ini` are proposed. Everything outside larp (the NVIDIA driver's shader heap, OptiScaler, MFG Unlocker, Lossless Scaling, the Windows page file) is **advice text**, never an action.
+Only options you can see in F10 and `settings.ini` are proposed. Everything outside larp (the NVIDIA driver's shader heap, OptiScaler, Lossless Scaling, the Windows page file) is **advice text**, never an action.
 
 ## What is detected
 
@@ -31,12 +31,12 @@ The one finding that shapes it: **the game runs at about 20 to 30 frames a secon
 
 Confidence: **high** = 6 or more independent reports or larp's own measurements; **medium** = 3 to 5; **low** = 1 or 2, or carried over from the neighbouring class.
 
-| Card memory | Console profile | Output size | Upscaler mode | Texture detail | Frame generation | Stream budget | Shader heap (NVIDIA, advice) |
-|---|---|---|---|---|---|---|---|
-| **under 6 GB / 6 GB** (RTX 2060, 3060 laptop) | Series S — *low*, 3 reports + docs | 4K → 1080p | left at default (performance) | 2 levels down — *low* | left off (base rate under 20) | default — *high* | 1024 |
-| **8 GB** (RTX 3060 Ti, 3070, 4060, 5060, RX 6600, 9060 XT 8 GB) | Series S — *high*, 10+ reports; Series X gives 2 to 12 fps | 4K → 1080p — *medium* | balanced — *high*, pinned preset + 6 confirmations + 4 | 1 level down — *high* | left as it is (2 reports of a lower base rate with it) | default — *high* (larp findings) | 1024 — *high*, 5 reports, 2 fixed crashes |
-| **10–12 GB** (RTX 3080, 3080 Ti, 3060 12 GB, 4070, RX 6700 XT) | Series S — *medium*, 5 reports (2 run Series X on an RTX 4070) | 1440p on a 16:9 1440p+ display — *high*, 7 reports | quality — *high*, 8 reports | left as it is | 2x on RTX 40/50 and Radeon, if not set — *medium*, 6 reports | default if above half the card | 1024 under 11 GB, else 2048 — *low* |
-| **16 GB and more** (RTX 4070 Ti Super, 4080, 4090, 5070 Ti, 5080, RX 7800 XT, 9070 XT) | left as it is (reports split) | 1440p on a 16:9 1440p+ display | quality | left as it is | 2x on RTX 40/50 and Radeon, if not set | default if above half the card | 2048 — *low*, 2 reports |
+| Card memory | Console profile | Output size | Upscaler mode | Texture detail | Stream budget | Shader heap (NVIDIA, advice) |
+|---|---|---|---|---|---|---|
+| **under 6 GB / 6 GB** (RTX 2060, 3060 laptop) | Series S — *low*, 3 reports + docs | 4K → 1080p | left at default (performance) | 2 levels down — *low* | default — *high* | 1024 |
+| **8 GB** (RTX 3060 Ti, 3070, 4060, 5060, RX 6600, 9060 XT 8 GB) | Series S — *high*, 10+ reports; Series X gives 2 to 12 fps | 4K → 1080p — *medium* | balanced — *high*, pinned preset + 6 confirmations + 4 | 1 level down — *high* | default — *high* (larp findings) | 1024 — *high*, 5 reports, 2 fixed crashes |
+| **10–12 GB** (RTX 3080, 3080 Ti, 3060 12 GB, 4070, RX 6700 XT) | Series S — *medium*, 5 reports (2 run Series X on an RTX 4070) | 1440p on a 16:9 1440p+ display — *high*, 7 reports | quality — *high*, 8 reports | left as it is | default if above half the card | 1024 under 11 GB, else 2048 — *low* |
+| **16 GB and more** (RTX 4070 Ti Super, 4080, 4090, 5070 Ti, 5080, RX 7800 XT, 9070 XT) | left as it is (reports split) | 1440p on a 16:9 1440p+ display | quality | left as it is | default if above half the card | 2048 — *low*, 2 reports |
 
 Rows that are the same for every class:
 
@@ -47,14 +47,12 @@ Rows that are the same for every class:
 | Reflex | none (default on) | disputed |
 | VRAM limit (`card_budget`) | default, if set above the card's memory | v1.3.0 release notes |
 | Global illumination | high, only if set to *ultra* on an RX 9000 | v1.3.0 release notes (triangle artifacts on cars) — *low*, 1 source |
-| Frame generator | none (the default picks DLSS where the card has it, else FSR) | — |
-| RTX 20 / 30 | no frame generation proposed | no DLSS frame generation of their own; reports of the built-in 2x at a base under 25 are poor |
 
 ### Never proposed
 
 - **A stream budget above the layer's own.** On 8 GB cards the community's values run from 2000 to 4500 MB and contradict each other; larp's own findings are that a budget above the card's share ends in eviction and a frame-rate collapse, and one under the title's pool starves streaming (stuck menus, a "TileHeap full" crash below about 2500). Left at default, larp takes a third of the card's memory.
-- **OptiScaler on Radeon.** It is the route several Radeon players use for frame generation, and also the source of device-removed crashes right after loading, an "upscaler off before loading" workaround, and black flicker when it runs beside larp's own frame generation. It is the player's own install: larp mentions it as a warning only.
-- **MFG Unlocker, OptiScaler, Lossless Scaling, DLSS presets forced from outside.** Not shipped with larp, so never part of a proposal.
+- **OptiScaler on Radeon.** It is the source of device-removed crashes right after loading and of an "upscaler off before loading" workaround. It is the player's own install: larp mentions it as a warning only.
+- **Frame generation of any kind, and OptiScaler, Lossless Scaling, DLSS presets forced from outside.** LarpRTX has no frame generation ([why](../README.md#raw-performance-not-generated-frames)); the rest are not shipped with larp, so never part of a proposal.
 - **Series X or 4K on 12 GB or less**, **ultra-performance upscaling** (blue shoreline artifacts reported), **1 screen-space sample** (blocky sun shadows reported).
 
 ### Cards without a proposal

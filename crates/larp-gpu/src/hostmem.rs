@@ -81,8 +81,6 @@ pub(crate) enum Pool {
     /// (`crate::descriptor::host`), the walks' directory and tables
     /// (`crate::memory`), buffers a list's copy goes through.
     Bind,
-    /// Frame generation's own textures (`crate::dlssfg`).
-    FrameGen,
     /// The sharpening pass's copy of the upscaled picture (`crate::sharpen`).
     Sharpen,
     /// Upload and staging memory the CPU fills for the card to read.
@@ -100,7 +98,7 @@ pub(crate) enum Pool {
 }
 
 /// Every pool, in [`Pool`]'s order.
-pub(crate) const POOLS: [Pool; 13] = [
+pub(crate) const POOLS: [Pool; 12] = [
     Pool::Streamed,
     Pool::Textures,
     Pool::Copies,
@@ -108,7 +106,6 @@ pub(crate) const POOLS: [Pool; 13] = [
     Pool::Geometry,
     Pool::RayTracing,
     Pool::Bind,
-    Pool::FrameGen,
     Pool::Sharpen,
     Pool::Upload,
     Pool::ReadBack,
@@ -128,7 +125,6 @@ impl Pool {
             Pool::Geometry => ("pool.geometry", "geometry pieces"),
             Pool::RayTracing => ("pool.ray_tracing", "ray tracing"),
             Pool::Bind => ("pool.bind", "bind scratch, tables"),
-            Pool::FrameGen => ("pool.frame_gen", "frame generation"),
             Pool::Sharpen => ("pool.sharpen", "sharpening"),
             Pool::Upload => ("pool.upload", "upload, staging"),
             Pool::ReadBack => ("pool.read_back", "read-backs"),

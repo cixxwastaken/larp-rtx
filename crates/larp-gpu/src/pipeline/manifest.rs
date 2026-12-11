@@ -72,13 +72,13 @@ const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["LARP_PRELOAD_", "LARP_LOG_"];
 /// Nor do these folders and files, which say where larp keeps or finds
 /// things outside the title's pipelines: its data, the blobs' folder (which
 /// is in the identity as the folder itself), captures, the input script,
-/// controls, and the upscaler, frame generation and pad libraries. Moving
+/// controls, and the upscaler and pad libraries. Moving
 /// one, or only quoting it differently, changed the hash and kept no
 /// manifest before (the paths themselves are still read by their own code,
 /// with its own rules). Not
 /// `LARP_SHADER_REPLACE`, whose replacements a description is made from, nor
 /// `LARP_GAME_DIR`, the title itself.
-const PLACES: [&str; 11] = [
+const PLACES: [&str; 9] = [
     "LARP_DATA_DIR",
     "LARP_CACHE_DIR",
     "LARP_CAPTURE",
@@ -87,9 +87,7 @@ const PLACES: [&str; 11] = [
     "LARP_DLSS_PATH",
     "LARP_FSR_PATH",
     "LARP_DITTOSR_PATH",
-    "LARP_STREAMLINE_DIR",
     "LARP_SDL_PATH",
-    "LARP_MFG_UNLOCKER_DLL",
 ];
 
 /// `LARP_WARM_MANIFEST`.
