@@ -295,7 +295,9 @@ mod tests {
 /// Starts the thread that watches for stalls, once.
 pub(crate) fn start() {
     static ONCE: std::sync::Once = std::sync::Once::new();
-    if after_s() == 0 {
+    // It only reports: no thread for it unless the run logs (larp-rtx).
+    static WANTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if after_s() == 0 || !*WANTED.get_or_init(larp_core::logging::wanted) {
         return;
     }
     ONCE.call_once(|| {
