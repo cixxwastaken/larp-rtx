@@ -1,5 +1,7 @@
 # LarpCity (`larp`)
 
+> **larp-rtx** is a personal fork of LarpCity v1.3.0 tuned for NVIDIA RTX with ray tracing on. See [FORK.md](FORK.md) for exactly what differs from upstream; everything below is upstream's README, unchanged.
+
 [![CI](https://github.com/larpcity/larp/actions/workflows/ci.yml/badge.svg)](https://github.com/larpcity/larp/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/larpcity/larp?label=latest%20stable)](https://github.com/larpcity/larp/releases/latest)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
