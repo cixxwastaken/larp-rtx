@@ -809,7 +809,7 @@ mod tests {
         let aux = crate::aux_sources();
         assert!(!core.is_empty());
         assert_eq!(scoped.len(), 8);
-        assert_eq!(aux.len(), 4);
+        assert_eq!(aux.len(), 5);
         for s in scoped {
             assert!(!core.contains(s), "scoped source leaked into core sources");
             assert!(!aux.contains(s), "scoped source overlapped aux sources");
@@ -1119,6 +1119,27 @@ mod tests {
         }
         rows.clear();
     }
+
+    /// The decoration blur's two programs, and no other, read their table's SRV with bounds.
+    #[test]
+    fn bounded_scalar_reads_name_the_decoration_blur_only() {
+        for h in [0xfd67_a8f1_ed9d_bd52, 0x99c7_7b68_6a2d_332c] {
+            let on = Lowering { bounded_scalar_reads: true, ..Lowering::default() };
+            assert_eq!(lowering_of(h), on, "{h:016x}");
+        }
+        assert!(!lowering_of(0xfd67_a8f1_ed9d_bd53).bounded_scalar_reads);
+        assert_eq!(BOUNDED_SCALAR_READS.len(), 2);
+    }
+
+    #[test]
+    fn cull_water_patches_calming_info_uses_idle_lds_guard() {
+        assert!(idle_lds_reads_of(0xcbf9b65f2249ba96));
+    }
+
+    #[test]
+    fn plane_shot_uses_idle_lds_guard() {
+        assert!(idle_lds_reads_of(0xbad01f53f53248e5));
+    }
 }
 
 #[cfg(test)]
@@ -1148,27 +1169,4 @@ mod tiled_shadow_tests {
             assert!(stripped_gone_of(h), "{h:#018x}");
         }
     }
-
-    /// The decoration blur's two programs, and no other, read their table's SRV with bounds.
-    #[test]
-    fn bounded_scalar_reads_name_the_decoration_blur_only() {
-        for h in [0xfd67_a8f1_ed9d_bd52, 0x99c7_7b68_6a2d_332c] {
-            let on = Lowering { bounded_scalar_reads: true, ..Lowering::default() };
-            assert_eq!(lowering_of(h), on, "{h:016x}");
-        }
-        assert!(!lowering_of(0xfd67_a8f1_ed9d_bd53).bounded_scalar_reads);
-        assert_eq!(BOUNDED_SCALAR_READS.len(), 2);
-    }
-
-    #[test]
-    fn cull_water_patches_calming_info_uses_idle_lds_guard() {
-        assert!(idle_lds_reads_of(0xcbf9b65f2249ba96));
-    }
-
-    #[test]
-    fn plane_shot_uses_idle_lds_guard() {
-        assert!(idle_lds_reads_of(0xbad01f53f53248e5));
-    }
-    }
-
 }
