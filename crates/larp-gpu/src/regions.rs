@@ -384,6 +384,14 @@ impl OwnedIndex {
         meeting(&self.read().map, at, end).next().is_some()
     }
 
+    /// Whether `[at, at + len)` may meet a taken buffer, from the published
+    /// bounds alone (lock-free; true when they cannot say).
+    #[inline]
+    fn may_touch_taken(&self, at: usize, len: usize) -> bool {
+        let end = at.saturating_add(len.max(1));
+        self.fast.snapshot().is_none_or(|snap| snap.taken_count != 0 && snap.taken_min < end && at < snap.taken_max)
+    }
+
     #[inline]
     fn touches_taken(&self, at: usize, len: usize) -> bool {
         let end = at.saturating_add(len.max(1));
@@ -908,18 +916,15 @@ pub(crate) fn in_taken(at: usize, len: usize) -> bool {
     OWNED.in_taken(at, len)
 }
 
-/// Taken-buffer sub-ranges intersecting `[from, to)`, clipped to `[from, to)`, sorted ascending.
+/// Taken-buffer sub-ranges intersecting `[from, to)`, clipped to `[from, to)`,
+/// highest first. Lock-free and without allocating when the taken buffers'
+/// bounds lie outside `[from, to)`.
 pub(crate) fn taken_in(from: usize, to: usize) -> Vec<(usize, usize)> {
-    if !ANY_TAKEN.load(Relaxed) || from >= to {
+    if from >= to || !OWNED.may_touch_taken(from, to - from) {
         return Vec::new();
     }
     let owned = owned_map();
-    let mut out: Vec<(usize, usize)> = meeting(&owned, from, to)
-        .filter(|r| r.2 == Owner::Taken)
-        .map(|(s, e, _)| (s.max(from), e.min(to)))
-        .collect();
-    out.reverse();
-    out
+    meeting(&owned.map, from, to).filter(|r| r.2 == Owner::Taken).map(|(s, e, _)| (s.max(from), e.min(to))).collect()
 }
 
 /// Clamps candidate loose window `[start, start + len)` to the maximal gap
@@ -939,10 +944,17 @@ fn clamp_in_map(
     if meeting(owned, address, end).any(|r| r.2 == Owner::Taken) {
         return None;
     }
+    // The ranges do not overlap, so walking down from the ask their ends
+    // fall: the first taken one ending above the window's start bounds the
+    // gap, and one ending at or below it ends the walk.
     let mut gap_lo = start;
-    for (_, &(e, o)) in owned.range(..address) {
-        if o == Owner::Taken && e > gap_lo && e <= address {
+    for (_, &(e, o)) in owned.range(..address).rev() {
+        if e <= gap_lo {
+            break;
+        }
+        if o == Owner::Taken && e <= address {
             gap_lo = e;
+            break;
         }
     }
     let mut gap_hi = win_end;
@@ -969,11 +981,23 @@ fn clamp_in_map(
     Some((gap_lo, gap_hi - gap_lo))
 }
 
-pub(crate) fn clamp_outside_taken(address: usize, end: usize, start: usize, len: usize) -> Option<(usize, usize)> {
-    if !ANY_TAKEN.load(Relaxed) || address >= end {
-        return None;
+/// The loose window `[start, start + len)` for the ask `[address, end)`,
+/// clamped clear of taken buffers where it can be ([`clamp_in_map`]), and
+/// whether the result still meets one (only when the ask itself does).
+/// Both from one read of the map, so a buffer taken meanwhile cannot make
+/// a window clamped clear of the old map count as over a taken one.
+pub(crate) fn window_clear_of_taken(address: usize, end: usize, start: usize, len: usize) -> (usize, usize, bool) {
+    if !OWNED.touches_taken(start, len) {
+        return (start, len, false);
     }
-    clamp_in_map(&owned_map(), address, end, start, len)
+    let owned = owned_map();
+    if !meeting(&owned.map, start, start.saturating_add(len)).any(|r| r.2 == Owner::Taken) {
+        return (start, len, false);
+    }
+    match clamp_in_map(&owned.map, address, end, start, len) {
+        Some((s, l)) => (s, l, false),
+        None => (start, len, true),
+    }
 }
 
 /// The starts of the taken buffers sharing a byte with `[at, at + len)`.
@@ -2667,6 +2691,20 @@ mod clamp_tests {
         assert_eq!(
             clamp_in_map(&tight, 0x2000_2200, 0x2000_2400, 0x2000_0000, 0x40_0000),
             Some((0x2000_2000, 0x3000))
+        );
+    }
+
+    #[test]
+    fn clamp_walks_down_past_a_pool_range_to_the_nearest_taken_one() {
+        let mut map = BTreeMap::new();
+        // Below the window: ignored.
+        map.insert(0x4000_0000 - 0x2000, (0x4000_0000 - 0x1000, Owner::Taken));
+        // In the window, below the ask: a taken buffer, then a pool range.
+        map.insert(0x4001_0000, (0x4002_0000, Owner::Taken));
+        map.insert(0x4003_0000, (0x4003_8000, Owner::Pool));
+        assert_eq!(
+            clamp_in_map(&map, 0x4005_0000, 0x4005_0100, 0x4000_0000, 0x40_0000),
+            Some((0x4002_0000, 0x4040_0000 - 0x4002_0000))
         );
     }
 
