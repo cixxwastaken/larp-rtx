@@ -1329,7 +1329,7 @@ pub(super) mod gpu {
         #[test]
         fn bitmask_isolates_each_fast_path_in_emitted_dxil() {
             // 1. FMax/FMin: only bit 0 changes emitted DXIL.
-            let max_body = [vop2(0x10, 0, 2, vgpr(1))];
+            let max_body = [vop2(0x10, 0, 2, 242)]; // max(1.0, v2): a constant side takes the native form
             let dxil_0 = with_float_bits(0, || build_valu_cs(&max_body).dxil);
             let dxil_1 = with_float_bits(1, || build_valu_cs(&max_body).dxil);
             let dxil_2 = with_float_bits(2, || build_valu_cs(&max_body).dxil);
@@ -1415,6 +1415,35 @@ pub(super) mod gpu {
                             assert!(
                                 bits_match_nan_aware(g1, g0),
                                 "{label_f} {name} mismatch at ({a:#010x}, {b:#010x}): fast={g1:#010x}, base={g0:#010x}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        /// With a constant side, bit 0's native form must give the baseline's exact bits on
+        /// every backend, signed zeros included (only two dynamic sides keep the full form).
+        #[test]
+        fn fmax_fmin_bit0_with_a_constant_side_matches_baseline_bit_for_bit() {
+            let single_cases: Vec<[u32; 4]> = EDGE_F32.iter().map(|&a| [a, 0, 0, 0]).collect();
+            for (op, name) in [(0x10u32, "v_max_f32"), (0x0F, "v_min_f32")] {
+                for (cname, cbits) in [
+                    ("+0", 0x0000_0000),
+                    ("-0", 0x8000_0000),
+                    ("1.0", 1.0f32.to_bits()),
+                    ("-2.0", (-2.0f32).to_bits()),
+                    ("qNaN", 0x7FC0_0000),
+                ] {
+                    let body = [vop2(op, 0, 1, 0xFF), cbits];
+                    let base = eval_shader(0, &body, &single_cases);
+                    let fast = eval_shader(1, &body, &single_cases);
+                    for ((label_b, b_res), (label_f, f_res)) in base.iter().zip(fast.iter()) {
+                        assert_eq!(label_b, label_f);
+                        for (&[a, ..], (&g0, &g1)) in single_cases.iter().zip(b_res.iter().zip(f_res.iter())) {
+                            assert!(
+                                bits_match_nan_aware(g1, g0),
+                                "{label_f} {name}(const {cname}, {a:#010x}): fast={g1:#010x}, base={g0:#010x}"
                             );
                         }
                     }
@@ -1704,7 +1733,7 @@ pub(super) mod gpu {
             assert_eq!(crate::emit::lower::resolve_host_float_bits(0b111, true), 0b111);
             assert_eq!(crate::emit::lower::resolve_host_float_bits(0b101, true), 0b101);
 
-            let max_body = [vop2(0x10, 0, 2, vgpr(1))];
+            let max_body = [vop2(0x10, 0, 2, 242)]; // max(1.0, v2): a constant side takes the native form
             let prev_wave = crate::emit::lower::TEST_HOST_WAVE32.replace(Some(true));
             let base_w32 = with_float_bits(0, || build_valu_cs(&max_body).dxil);
             let non_nv_w32 = with_float_bits(

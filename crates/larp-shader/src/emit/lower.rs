@@ -7948,9 +7948,8 @@ impl<'a> Lower<'a> {
     fn max_min(&mut self, max: bool, a: V, b: V) -> V {
         let c = self.cur;
         let r = self.binary(if max { 35 } else { 36 }, a, b);
-        // NVIDIA native FMax/FMin (ported from longroad 630bdb4 / VIctory-RTX 7ef45ba4).
-        // Also unconditionally skip the 9-op -0/+0 ordering fixup whenever (-0, +0) is
-        // impossible: identical operands, either operand a non-zero non-subnormal constant,
+        // Skip the 9-op -0/+0 ordering fixup whenever (-0, +0) is impossible:
+        // identical operands, either operand a non-zero non-subnormal constant,
         // or both operands provably non-negative (sign bit 0).
         let nonzero_const = |x: V| {
             self.s
@@ -7958,13 +7957,33 @@ impl<'a> Lower<'a> {
                 .float_k(x)
                 .is_some_and(|k| k.is_normal() || k.is_infinite() || k.is_nan())
         };
-        if host_float_bits() & 1 != 0
-            || a == b
+        // Exact in every case (from LarpCity main): no (-0, +0) pair can occur.
+        if a == b
             || nonzero_const(a)
             || nonzero_const(b)
             || (self.s.m.is_provably_nonneg_f32(a, 4) && self.s.m.is_provably_nonneg_f32(b, 4))
         {
             return r;
+        }
+        // NVIDIA native FMax/FMin, kept exact: the zero ordering only matters when both are
+        // zeros, so a constant side decides it (a non-zero one never needs it; a zero one
+        // fixes it with one compare). Two dynamic sides keep the full form below.
+        if host_float_bits() & 1 != 0 {
+            let k = |x: V| self.s.m.float_k(x).map(f32::to_bits);
+            if let Some((v, kb)) = k(b).map(|kb| (a, kb)).or_else(|| k(a).map(|kb| (b, kb))) {
+                if kb & 0x7FFF_FFFF != 0 {
+                    return r;
+                }
+                // A zero pair (the other side's bits a zero, as below) gives the constant's
+                // zero for max with +0 and min with -0, else the other side's own zero.
+                let iv = self.as_int(v);
+                let magnitude = self.s.m.i32(0x7FFF_FFFF);
+                let mv = self.s.m.bin(c, Bin::And, iv, magnitude);
+                let zero = self.s.m.i32(0);
+                let v_zero = self.s.m.cmp(c, pred::EQ, mv, zero);
+                let pair = if max != (kb != 0) { self.s.m.f32(kb) } else { v };
+                return self.s.m.select(c, v_zero, pair, r);
+            }
         }
         let (ia, ib) = (self.as_int(a), self.as_int(b));
         let either = self.s.m.bin(c, Bin::Or, ia, ib);
