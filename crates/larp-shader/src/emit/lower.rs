@@ -2290,17 +2290,22 @@ pub(crate) fn set_test_host_float_bits(bits: Option<u32>) -> Option<u32> {
     TEST_HOST_FLOAT_BITS.replace(bits)
 }
 
+/// The bits of `LARP_HOST_FLOAT` there are.
+const HOST_FLOAT_MASK: u32 = 0b1111;
+
 pub(crate) fn resolve_host_float_bits(raw_bits: u32, is_nvidia: bool) -> u32 {
-    if is_nvidia { raw_bits & 0b111 } else { 0 }
+    if is_nvidia { raw_bits & HOST_FLOAT_MASK } else { 0 }
 }
 
 /// Bitmask of enabled host float fast-paths (bit 0: FMax/FMin, bit 1: legacy_mul,
-/// bit 2: med3 clamp). Opt-in on NVIDIA via `LARP_HOST_FLOAT=1` (or bitmask `1..7`);
-/// defaults to `0` (off) so existing shader caches and default lowering stay unchanged.
+/// bit 2: med3 clamp, bit 3: f32-to-f16 rounding by the adder, [`Lower::f16_bits_by_adder`]).
+/// On NVIDIA every one is on unless `LARP_HOST_FLOAT` says otherwise (larp-rtx): `0`/`off`
+/// turns them off, `1`/`on` is all of them, a bitmask `1..15` picks. Each gives the same bits
+/// as the full form (the GPU tests check it), so this changes cost, not results.
 pub fn host_float_bits() -> u32 {
     #[cfg(test)]
     if let Some(bits) = TEST_HOST_FLOAT_BITS.get() {
-        return bits & 0b111;
+        return bits & HOST_FLOAT_MASK;
     }
     static ASKED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     let bits = *ASKED.get_or_init(|| {
@@ -2309,11 +2314,11 @@ pub fn host_float_bits() -> u32 {
             if s == "0" || s.eq_ignore_ascii_case("off") {
                 Some(0)
             } else if s == "1" || s.eq_ignore_ascii_case("on") {
-                Some(0b111)
+                Some(HOST_FLOAT_MASK)
             } else {
-                s.parse::<u32>().ok().map(|b| b & 0b111)
+                s.parse::<u32>().ok().map(|b| b & HOST_FLOAT_MASK)
             }
-        }).unwrap_or(0)
+        }).unwrap_or(HOST_FLOAT_MASK)
     });
     resolve_host_float_bits(bits, HOST_NVIDIA.load(std::sync::atomic::Ordering::Relaxed))
 }
@@ -5292,12 +5297,78 @@ impl<'a> Lower<'a> {
         self.f16_bits(f, rtz)
     }
 
+    /// [`Self::f16_bits`]'s bits in under half the instructions (`LARP_HOST_FLOAT`
+    /// bit 3), by the host's f32 adder, which rounds to nearest even everywhere (D3D asks it
+    /// of every host). `|f| + M - M`, `M` 1.5 x 2^13 the unit of the half's last place in
+    /// `|f|`'s binade (that of 2^-14 below it: the halves' denormals), is `|f|` rounded to
+    /// nearest even at that place, exactly: a half's value. Its bits are then the host's
+    /// conversion of an exact value, which every rounding leaves as it is. Toward zero it
+    /// steps back one where that rounded up. The ends are as [`Self::f16_bits`] gives them,
+    /// by selects: past the largest half, infinity to nearest and the largest half toward
+    /// zero, infinity itself, and a NaN's payload; an f32 denormal becomes a zero both ways.
+    fn f16_bits_by_adder(&mut self, f: V, rtz: bool) -> V {
+        let c = self.cur;
+        let x = self.as_int(f);
+        let k = |l: &mut Self, v: u32| l.s.m.i32(v);
+        let (k16, magnitude) = (k(self, 16), k(self, 0x7FFF_FFFF));
+        let t = self.s.m.bin(c, Bin::LShr, x, k16);
+        let m = k(self, 0x8000);
+        let sign = self.s.m.bin(c, Bin::And, t, m);
+        let a = self.s.m.bin(c, Bin::And, x, magnitude);
+        let exponent = k(self, 0x7F80_0000);
+        let e = self.s.m.bin(c, Bin::And, a, exponent);
+        let floor = k(self, (127 - 14) << 23);
+        let low = self.s.m.cmp(c, pred::IULT, e, floor);
+        let e = self.s.m.select(c, low, floor, e);
+        // 1.5 x 2^(e + 13): the exponent 13 up, the mantissa's top bit. (Past the halves'
+        // range the sum is wrong and the selects below replace it.)
+        let step = k(self, (13 << 23) | 0x40_0000);
+        let mb = self.s.m.bin(c, Bin::Add, e, step);
+        let (af, mf) = (self.as_float(a), self.as_float(mb));
+        let up = self.s.m.bin(c, Bin::Add, af, mf);
+        let r = self.s.m.bin(c, Bin::Sub, up, mf);
+        let i32t = self.s.t.i32;
+        let h = self.s.op(c, "legacyF32ToF16", Attr::ReadNone, i32t, 130, &[r]);
+        let low15 = k(self, 0x7FFF);
+        let mut h = self.s.m.bin(c, Bin::And, h, low15);
+        let infinity = k(self, 0x7F80_0000);
+        let inf16 = k(self, 0x7C00);
+        if rtz {
+            let above = self.s.m.cmp(c, pred::OGT, r, af);
+            let back = self.s.m.cast(c, Cast::ZExt, above, i32t);
+            h = self.s.m.bin(c, Bin::Sub, h, back);
+            // From the largest half (65504) on: the largest half, infinity itself infinity.
+            let largest = k(self, 0x477F_E000);
+            let big = self.s.m.cmp(c, pred::IUGE, a, largest);
+            let max16 = k(self, 0x7BFF);
+            h = self.s.m.select(c, big, max16, h);
+            let is_inf = self.s.m.cmp(c, pred::EQ, a, infinity);
+            h = self.s.m.select(c, is_inf, inf16, h);
+        } else {
+            // From halfway past the largest half (65520) on, infinity itself included.
+            let halfway = k(self, 0x477F_F000);
+            let big = self.s.m.cmp(c, pred::IUGE, a, halfway);
+            h = self.s.m.select(c, big, inf16, h);
+        }
+        let is_nan = self.s.m.cmp(c, pred::IUGT, a, infinity);
+        let k13 = k(self, 13);
+        let payload = self.s.m.bin(c, Bin::LShr, a, k13);
+        let (low10, quiet) = (k(self, 0x3FF), k(self, 0x7E00));
+        let payload = self.s.m.bin(c, Bin::And, payload, low10);
+        let nan = self.s.m.bin(c, Bin::Or, payload, quiet);
+        let h = self.s.m.select(c, is_nan, nan, h);
+        self.s.m.bin(c, Bin::Or, h, sign)
+    }
+
     /// `f` as an f16 in the low bits, rounded toward zero (`rtz`) or to nearest even, on
     /// the bits: the host's own conversion rounds as it likes (D3D lets `f32tof16` round
     /// toward zero; NVIDIA's, AMD's and WARP's do). f32 denormals read as zero (they round
     /// to a zero either way); an overflow is infinity to nearest, the largest half toward
     /// zero; a NaN keeps the top of its payload, quieted (as RDNA2 converts).
     fn f16_bits(&mut self, f: V, rtz: bool) -> V {
+        if host_float_bits() & 8 != 0 {
+            return self.f16_bits_by_adder(f, rtz);
+        }
         let c = self.cur;
         let x = self.as_int(f);
         let k = |l: &mut Self, v: u32| l.s.m.i32(v);

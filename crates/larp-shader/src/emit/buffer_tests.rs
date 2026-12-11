@@ -1003,6 +1003,88 @@ mod gpu {
             }
         }
 
+        /// The value of the half `h` (finite), as an f32's bits.
+        fn half_value(h: u32) -> u32 {
+            let (e, m) = (h >> 10 & 0x1F, h & 0x3FF);
+            let v = if e == 0 { m as f32 * f32::from_bits(0x3380_0000) } else { f32::from_bits((e + 112) << 23 | m << 13) };
+            v.to_bits() | (h & 0x8000) << 16
+        }
+
+        /// f32 values where a rounding to 16 bits can go wrong: every third half's value,
+        /// the point halfway to the next one and the f32s either side of it (both signs,
+        /// by turns), and the ends: the halves' denormals and the f32's, the largest half,
+        /// halfway past it and the f32s around that, infinities, NaNs with payloads.
+        fn f16_rounding_cases() -> Vec<u32> {
+            let mut v = Vec::new();
+            for h in (0..0x7BFFu32).step_by(3).chain(0..64).chain(0x3FF..0x402) {
+                let (lo, hi) = (f32::from_bits(half_value(h)), f32::from_bits(half_value(h + 1)));
+                let mid = ((lo + hi) / 2.0).to_bits();
+                let s = if h % 2 == 0 { 0 } else { 0x8000_0000 };
+                for x in [lo.to_bits(), mid, mid - 1, mid + 1] {
+                    v.push(x | s);
+                }
+            }
+            for x in [
+                0x477F_E000, 0x477F_E001, 0x477F_EFFF, 0x477F_F000, 0x477F_F001, 0x4780_0000, 0x4780_0001,
+                0x5F00_0000, 0x7F7F_FFFF, 0x7F80_0000, 0x7F80_0001, 0x7FC0_0000, 0x7FBF_E000, 0x7FC0_2000,
+                0x7FFF_FFFF, 0x0000_0001, 0x007F_FFFF, 0x0080_0000, 0x3300_0000, 0x3300_0001, 0x32FF_FFFF,
+                0x3280_0000, 0x3380_0000, 0x387F_FFFF, 0x3880_0000, 0x3F80_0000, 0x3F7F_FFFF,
+            ] {
+                v.push(x);
+                v.push(x | 0x8000_0000);
+            }
+            v
+        }
+
+        /// Bit 3's rounding to 16 bits by the adder gives the baseline's bits on every
+        /// backend, toward zero (`v_cvt_pkrtz_f16_f32`, both halves of the word) and to
+        /// nearest even (`v_cvt_f16_f32`), across [`f16_rounding_cases`].
+        #[test]
+        fn f16_rounding_bit3_matches_baseline_bit_for_bit() {
+            let values = f16_rounding_cases();
+            let n = values.len();
+            let cases: Vec<[u32; 4]> = (0..n).map(|i| [values[i], values[(i * 7 + 3) % n], 0, 0]).collect();
+            for (name, body) in [
+                ("v_cvt_f16_f32", vec![vop1(0x0A, 0, vgpr(1))]),
+                ("v_cvt_pkrtz_f16_f32", vec![vop2(0x2F, 0, 2, vgpr(1))]),
+            ] {
+                let base = eval_shader(0, &body, &cases);
+                let fast = eval_shader(8, &body, &cases);
+                assert!(base.iter().any(|(l, _)| *l == "hardware"), "no hardware device ran {name}");
+                // The program converts: 1.0 is 0x3C00 in the low half.
+                let one = cases.iter().position(|c| c[0] == 0x3F80_0000).unwrap();
+                for (label, res) in &base {
+                    assert_eq!(res[one] & 0xFFFF, 0x3C00, "{label} {name}(1.0): {:#010x}", res[one]);
+                }
+                for ((label_b, b_res), (label_f, f_res)) in base.iter().zip(fast.iter()) {
+                    assert_eq!(label_b, label_f);
+                    let wrong: Vec<String> = cases
+                        .iter()
+                        .zip(b_res.iter().zip(f_res.iter()))
+                        .filter(|(_, (g0, g1))| g0 != g1)
+                        .take(12)
+                        .map(|(&[a, b, ..], (g0, g1))| format!("({a:#010x}, {b:#010x}): fast={g1:#010x} base={g0:#010x}"))
+                        .collect();
+                    assert!(wrong.is_empty(), "{label_f} {name}: {} of {n} differ, first: {wrong:#?}", wrong.len());
+                }
+            }
+        }
+
+        /// Bit 3 changes the rounding to 16 bits and nothing else, and makes it shorter.
+        #[test]
+        fn f16_rounding_bit3_changes_only_conversions() {
+            let cvt = [vop1(0x0A, 0, vgpr(1))];
+            let (c0, c8) = (with_float_bits(0, || build_valu_cs(&cvt).dxil), with_float_bits(8, || build_valu_cs(&cvt).dxil));
+            assert_ne!(c0, c8, "bit 3 must change v_cvt_f16_f32");
+            assert!(c8.len() < c0.len(), "bit 3's form must be the shorter: {} against {}", c8.len(), c0.len());
+            let max_body = [vop2(0x10, 0, 2, 242)];
+            assert_eq!(
+                with_float_bits(0, || build_valu_cs(&max_body).dxil),
+                with_float_bits(8, || build_valu_cs(&max_body).dxil),
+                "bit 3 must not affect v_max_f32"
+            );
+        }
+
         #[test]
         fn legacy_mul_bit1_matches_baseline_across_edge_cases_and_constants() {
             let mut pair_cases = Vec::new();
