@@ -72,7 +72,10 @@ neither has the crash so far;
 a rarer case of its errors still shows up now and then (a GPU-owned buffer taken inside a
 window made earlier). The float shortcuts pass their GPU tests and have run in game for several
 sessions. On the v1.3.0 base, v0.2.0 ran 40 minutes at a 32.4 fps median (RTX 4070, 1080p,
-DLSS Ultra Quality, ray tracing on). This build, on LarpCity main, has not been played yet.
+DLSS Ultra Quality, ray tracing on). v0.3.0, the first on LarpCity main, has been played in four
+sessions on the same route: 33 to 35 fps median with 2.5 to 3.1 ms of CPU preparing per frame
+(v0.2.1: 34.2 fps, 3.8 ms), no errors. `LARP_RT_FAST_TRACE=1` showed no gain there (33.1 fps over
+17 minutes), so it stays off.
 
 ## Possible future experiments
 

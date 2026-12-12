@@ -56,7 +56,9 @@ sooner.
 
 Measured on an RTX 4070 (12 GB) with a Ryzen 7 7800X3D, 1080p, DLSS Ultra Quality, ray tracing on:
 On the v1.3.0 base, v0.2.0 ran 40 minutes at a 32.4 fps median and 28.2 fps at the 95th percentile, the same frame
-rate as v0.1.0 with less CPU time per frame (4.2 ms preparing). The build on LarpCity main has not been measured yet.
+rate as v0.1.0 with less CPU time per frame (4.2 ms preparing). v0.3.0, on LarpCity main, drove the same route at
+33 to 35 fps median over four sessions (v0.2.1: 34.2), with 2.5 to 3.1 ms preparing instead of 3.8: the same frame
+rate, which the GPU sets, with less CPU time per frame.
 
 ---
 
