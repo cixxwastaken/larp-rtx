@@ -205,12 +205,9 @@ mod tests {
         assert_eq!(read(Some(""), None), DEFAULT);
         assert_eq!(read(Some("  "), None), DEFAULT);
         assert_eq!(read(Some(""), Some("warn")), "warn");
-        let off = filter(Some(String::new()), None).max_level_hint();
-        assert_ne!(
-            off,
-            Some(LevelFilter::OFF),
-            "an empty LARP_LOG must not silence every line"
-        );
+        // As unset: the default (off in release builds of LarpRTX), never a filter of its own.
+        let unset = filter(None, None).max_level_hint();
+        assert_eq!(filter(Some(String::new()), None).max_level_hint(), unset, "an empty LARP_LOG is as unset");
     }
 
     #[test]
@@ -324,12 +321,8 @@ mod tests {
         }
         assert_eq!(read(Some(","), Some("warn")), "warn");
         assert_eq!(read(Some("info,"), None), "info");
-        let level = filter(Some(",".into()), None).max_level_hint();
-        assert_ne!(
-            level,
-            Some(LevelFilter::OFF),
-            "a comma-only LARP_LOG must not silence every line"
-        );
+        let unset = filter(None, None).max_level_hint();
+        assert_eq!(filter(Some(",".into()), None).max_level_hint(), unset, "a comma-only LARP_LOG is as unset");
     }
 
     #[test]

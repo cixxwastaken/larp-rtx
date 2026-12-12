@@ -46,7 +46,7 @@ sooner.
 | | |
 |---|---|
 | **Base** | LarpCity `main` at `869d6b8a` (2026-12-12), which includes everything earlier LarpRTX versions took from the 1.3.1 pre-release. |
-| **NVIDIA float shortcuts, on by default** | Four exact shortcuts in the shader translator (same bits as the full form, checked by GPU tests). `LARP_HOST_FLOAT=0` turns them off. AMD and Intel are unaffected. |
+| **NVIDIA float shortcuts, on by default** | Three exact shortcuts in the shader translator (a fourth, bit 3, on request) (same bits as the full form, checked by GPU tests). `LARP_HOST_FLOAT=0` turns them off. AMD and Intel are unaffected. |
 | **Texture and stability fixes** | The memory-window fix (upstream #392) (stale bytes, title-code crashes), with our review fixes. |
 | **Upstream performance PRs** | Batched BC mip detiling (#5479) and tile-by-tile alias copies (#5693) on; submit ahead (#5706) and deferred lists (#3863) as opt-in switches. |
 | **A/B switches, off by default** | `LARP_GPU_DETILE`, `LARP_ALIAS_TILED`, `LARP_RT_FAST_TRACE`, `LARP_SEND_AS_PREPARED`, `LARP_SUBMIT_AHEAD`, `LARP_DEFER_LISTS`: each can be tried alone. See [FORK.md](FORK.md). |

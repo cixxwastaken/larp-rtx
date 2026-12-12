@@ -4810,14 +4810,18 @@ pub(crate) fn set_test_host_float_bits(bits: Option<u32>) -> Option<u32> {
 /// The bits of `LARP_HOST_FLOAT` there are.
 const HOST_FLOAT_MASK: u32 = 0b1111;
 
+/// The bits on unless `LARP_HOST_FLOAT` says otherwise: 0 to 2. Bit 3 is asked for only: on
+/// LarpCity main the forms it replaces are shorter than the adder's.
+const HOST_FLOAT_DEFAULT: u32 = 0b0111;
+
 pub(crate) fn resolve_host_float_bits(raw_bits: u32, is_nvidia: bool) -> u32 {
     if is_nvidia { raw_bits & HOST_FLOAT_MASK } else { 0 }
 }
 
 /// Bitmask of enabled host float fast-paths (bit 0: FMax/FMin, bit 1: legacy_mul,
 /// bit 2: med3 clamp, bit 3: f32-to-f16 rounding by the adder, [`Lower::f16_bits_by_adder`]).
-/// On NVIDIA every one is on unless `LARP_HOST_FLOAT` says otherwise (larp-rtx): `0`/`off`
-/// turns them off, `1`/`on` is all of them, a bitmask `1..15` picks. Each gives the same bits
+/// On NVIDIA bits 0 to 2 are on unless `LARP_HOST_FLOAT` says otherwise (larp-rtx): `0`/`off`
+/// turns them off, `1`/`on` is those three, a bitmask `1..15` picks (bit 3 only so). Each gives the same bits
 /// as the full form (the GPU tests check it), so this changes cost, not results.
 pub fn host_float_bits() -> u32 {
     #[cfg(test)]
@@ -4831,11 +4835,11 @@ pub fn host_float_bits() -> u32 {
             if s == "0" || s.eq_ignore_ascii_case("off") {
                 Some(0)
             } else if s == "1" || s.eq_ignore_ascii_case("on") {
-                Some(HOST_FLOAT_MASK)
+                Some(HOST_FLOAT_DEFAULT)
             } else {
                 s.parse::<u32>().ok().map(|b| b & HOST_FLOAT_MASK)
             }
-        }).unwrap_or(HOST_FLOAT_MASK)
+        }).unwrap_or(HOST_FLOAT_DEFAULT)
     });
     resolve_host_float_bits(bits, host_nvidia())
 }
@@ -8210,13 +8214,14 @@ impl<'a> Lower<'a> {
     /// to a zero either way); an overflow is infinity to nearest, the largest half toward
     /// zero; a NaN keeps the top of its payload, quieted (as RDNA2 converts).
     fn f16_bits(&mut self, f: V, rtz: bool) -> V {
-        if host_float_bits() & 8 != 0 {
-            return self.f16_bits_by_adder(f, rtz);
-        }
         if !rtz {
             // The nearest-even branches below are kept as the reference this
-            // conversion-free form must match; `rne_tests` compares them.
+            // conversion-free form must match; `rne_tests` compares them. It is
+            // shorter than the adder's form, so bit 3 does not take it over.
             return self.f16_bits_rne(f);
+        }
+        if host_float_bits() & 8 != 0 {
+            return self.f16_bits_by_adder(f, rtz);
         }
         let c = self.cur;
         let x = self.as_int(f);

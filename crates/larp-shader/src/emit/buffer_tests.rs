@@ -1329,7 +1329,7 @@ pub(super) mod gpu {
         #[test]
         fn bitmask_isolates_each_fast_path_in_emitted_dxil() {
             // 1. FMax/FMin: only bit 0 changes emitted DXIL.
-            let max_body = [vop2(0x10, 0, 2, 242)]; // max(1.0, v2): a constant side takes the native form
+            let max_body = [vop2(0x10, 0, 2, 128)]; // max(0.0, v2): a zero constant side (non-zero ones are exact without bit 0)
             let dxil_0 = with_float_bits(0, || build_valu_cs(&max_body).dxil);
             let dxil_1 = with_float_bits(1, || build_valu_cs(&max_body).dxil);
             let dxil_2 = with_float_bits(2, || build_valu_cs(&max_body).dxil);
@@ -1518,18 +1518,24 @@ pub(super) mod gpu {
             }
         }
 
-        /// Bit 3 changes the rounding to 16 bits and nothing else, and makes it shorter.
+        /// Bit 3 changes the rounding to 16 bits toward zero and nothing else (not on by default: on
+        /// LarpCity main the integer forms are shorter); nearest-even keeps the conversion-free form.
         #[test]
         fn f16_rounding_bit3_changes_only_conversions() {
-            let cvt = [vop1(0x0A, 0, vgpr(1))];
+            let cvt = [vop2(0x2F, 0, 2, vgpr(1))];
             let (c0, c8) = (with_float_bits(0, || build_valu_cs(&cvt).dxil), with_float_bits(8, || build_valu_cs(&cvt).dxil));
-            assert_ne!(c0, c8, "bit 3 must change v_cvt_f16_f32");
-            assert!(c8.len() < c0.len(), "bit 3's form must be the shorter: {} against {}", c8.len(), c0.len());
+            assert_ne!(c0, c8, "bit 3 must change v_cvt_pkrtz_f16_f32");
             let max_body = [vop2(0x10, 0, 2, 242)];
             assert_eq!(
                 with_float_bits(0, || build_valu_cs(&max_body).dxil),
                 with_float_bits(8, || build_valu_cs(&max_body).dxil),
                 "bit 3 must not affect v_max_f32"
+            );
+            let rne = [vop1(0x0A, 0, vgpr(1))];
+            assert_eq!(
+                with_float_bits(0, || build_valu_cs(&rne).dxil),
+                with_float_bits(8, || build_valu_cs(&rne).dxil),
+                "bit 3 must not affect v_cvt_f16_f32"
             );
         }
 
@@ -1815,7 +1821,7 @@ pub(super) mod gpu {
             assert_eq!(crate::emit::lower::resolve_host_float_bits(0b111, true), 0b111);
             assert_eq!(crate::emit::lower::resolve_host_float_bits(0b101, true), 0b101);
 
-            let max_body = [vop2(0x10, 0, 2, 242)]; // max(1.0, v2): a constant side takes the native form
+            let max_body = [vop2(0x10, 0, 2, 128)]; // max(0.0, v2): a zero constant side (non-zero ones are exact without bit 0)
             let prev_wave = crate::emit::lower::TEST_HOST_WAVE32.replace(Some(true));
             let base_w32 = with_float_bits(0, || build_valu_cs(&max_body).dxil);
             let non_nv_w32 = with_float_bits(
