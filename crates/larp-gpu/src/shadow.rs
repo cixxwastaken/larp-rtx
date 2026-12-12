@@ -2411,10 +2411,15 @@ impl Shadow {
         } else {
             match crate::poolheap::buffer(start as usize, size) {
                 None => (None, OWNED_COPY_POOL_BUFFER_NONE),
-                Some((heap, offset)) => {
-                    let buffer = host()?
-                        .owned_title_buffer(size, Some((&heap, offset)))
-                        .filter(|buffer| crate::poolheap::hold(buffer, &heap));
+                Some(place) => {
+                    let buffer = match &place {
+                        crate::poolheap::Where::Placed(heap, offset) => host()?
+                            .owned_title_buffer(size, Some((heap, *offset)))
+                            .filter(|buffer| crate::poolheap::hold(buffer, heap)),
+                        crate::poolheap::Where::Tiled(heap, tiles) => host()?
+                            .owned_title_buffer_reserved(size)
+                            .filter(|buffer| crate::poolheap::map(buffer, heap, tiles)),
+                    };
                     if buffer.is_none() {
                         crate::poolheap::refused();
                         (None, OWNED_COPY_POOL_FAILED)
