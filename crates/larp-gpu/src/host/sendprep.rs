@@ -414,13 +414,13 @@ mod tests {
     }
 }
 
-/// `LARP_SEND_AS_PREPARED=1` (LarpRTX, off by default; larpcity/larp #3326):
-/// split a large late submission into closed groups. Off, every submission
-/// goes as one group, as before. Read once.
+/// `LARP_SEND_AS_PREPARED` (larpcity/larp #3326): split a large late submission
+/// into closed groups. On, as LarpCity main ships it; `=0` sends every submission
+/// as one group, for A/B. Read once.
 fn wanted() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = larp_core::switch::on("LARP_SEND_AS_PREPARED");
+        let on = larp_core::switch::asked("LARP_SEND_AS_PREPARED").unwrap_or(true);
         tracing::info!(on, "split submissions sent as prepared (LARP_SEND_AS_PREPARED)");
         on
     })
