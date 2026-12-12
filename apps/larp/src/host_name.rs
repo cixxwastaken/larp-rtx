@@ -6,7 +6,7 @@
 //! and stay inactive in any other process. Windows takes that name from the
 //! loader's entry for the main module (`PEB.Ldr`, the entry whose base is
 //! `PEB.ImageBaseAddress`). While `mods::load_all` loads `winmm.dll` (a
-//! proxy beside `larp.exe`), MFG Unlocker and `mods\`, that entry's
+//! proxy beside `larp.exe`) and `mods\`, that entry's
 //! `FullDllName` and `BaseDllName` carry the configured file name, in the
 //! same folder; afterwards they are put back, so `larp.exe`'s own later
 //! uses of its path (`std::env::current_exe`, a relaunch) see the real one.

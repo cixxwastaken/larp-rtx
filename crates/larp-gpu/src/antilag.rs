@@ -165,8 +165,7 @@ fn wanted() -> bool {
 ///   for (`slfg::live() && dlssfg::asked_count() != 0`), since that backend
 ///   generates at each present without a count of ours.
 fn fg_enabled() -> bool {
-    crate::dlssfg::generated_each() != 0
-        || (crate::slfg::live() && crate::dlssfg::asked_count() != 0)
+    false // LarpRTX: no frame generation
 }
 
 /// The driver's interface, or why there is none; looked for at the first

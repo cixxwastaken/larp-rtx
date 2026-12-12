@@ -5,7 +5,7 @@
 //! `+0x50` the vertical field of view in degrees, near and far), copies it
 //! each tick and makes the main viewport from the copy. The one call that
 //! does that is redirected and the copy's field of view widened: the
-//! projection, culling, the upscaler's and frame generation's camera all
+//! projection, culling and the upscaler's camera all
 //! follow from the viewport, and the title's own frame is not written, so
 //! nothing compounds. Cutscenes and cinematic cameras are left alone.
 //!

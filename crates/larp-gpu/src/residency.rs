@@ -3,7 +3,7 @@
 //! By default every D3D12 heap and committed resource receives
 //! `D3D12_RESIDENCY_PRIORITY_NORMAL`. On 6–12 GiB GPUs under memory pressure,
 //! WDDM's video memory manager (`VidMm`) treats render targets, depth-stencil
-//! buffers, frame-generation surfaces, and GPU work heaps the same as cold
+//! buffers, upscaler surfaces, and GPU work heaps the same as cold
 //! streamed textures or system-memory staging buffers, causing eviction stalls
 //! when hot frame resources are paged out across PCIe.
 //!
@@ -45,7 +45,7 @@ const PRIORITY_ELEVATED: D3D12_RESIDENCY_PRIORITY = D3D12_RESIDENCY_PRIORITY(0x9
 /// Residency tier for a committed resource or `ID3D12Heap`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Priority {
-    /// Render targets, depth-stencil buffers, frame-gen/sharpening surfaces,
+    /// Render targets, depth-stencil buffers, sharpening surfaces,
     /// and card-local buffer heaps (`D3D12_RESIDENCY_PRIORITY_HIGH`).
     Critical,
     /// Shader-writable UAV textures, card UAV buffers, and CPU-visible VRAM

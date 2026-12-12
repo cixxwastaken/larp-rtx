@@ -27,7 +27,6 @@ mod advisor;
 mod agility;
 mod census;
 mod copyback;
-mod fgtools;
 mod header;
 mod heap_events;
 mod hooks;

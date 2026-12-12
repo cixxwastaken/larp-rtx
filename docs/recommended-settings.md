@@ -13,7 +13,7 @@ larp can look at your PC and propose the settings that players with the same kin
 
 An option that an environment variable or the command line fixes (`LARP_UPSCALER_SCALE`, `--stream-budget`, the `--console` the `series-s.cmd` / `series-x.cmd` launchers pass) is shown as fixed and left alone; for the console the advice names the launcher to start instead.
 
-Only options you can see in F10 and `settings.ini` are proposed. Everything outside larp (the NVIDIA driver's shader heap, OptiScaler, MFG Unlocker, Lossless Scaling, the Windows page file) is **advice text**, never an action.
+Only options you can see in F10 and `settings.ini` are proposed. Everything outside larp (the NVIDIA driver's shader heap, OptiScaler, Lossless Scaling, the Windows page file) is **advice text**, never an action.
 
 ## What is detected
 
@@ -47,14 +47,12 @@ Rows that are the same for every class:
 | Reflex | none (default on) | disputed |
 | VRAM limit (`card_budget`) | default, if set above the card's memory | v1.3.0 release notes |
 | Global illumination | high, only if set to *ultra* on an RX 9000 | v1.3.0 release notes (triangle artifacts on cars) — *low*, 1 source |
-| Frame generator | none (the default picks DLSS where the card has it, else FSR) | — |
-| RTX 20 / 30 | no frame generation proposed | no DLSS frame generation of their own; reports of the built-in 2x at a base under 25 are poor |
 
 ### Never proposed
 
 - **A stream budget above the layer's own.** On 8 GB cards the community's values run from 2000 to 4500 MB and contradict each other; larp's own findings are that a budget above the card's share ends in eviction and a frame-rate collapse, and one under the title's pool starves streaming (stuck menus, a "TileHeap full" crash below about 2500). Left at default, larp takes a third of the card's memory.
-- **OptiScaler on Radeon.** It is the route several Radeon players use for frame generation, and also the source of device-removed crashes right after loading, an "upscaler off before loading" workaround, and black flicker when it runs beside larp's own frame generation. It is the player's own install: larp mentions it as a warning only.
-- **MFG Unlocker, OptiScaler, Lossless Scaling, DLSS presets forced from outside.** Not shipped with larp, so never part of a proposal.
+- **OptiScaler on Radeon.** It is the source of device-removed crashes right after loading and of an "upscaler off before loading" workaround. It is the player's own install: larp mentions it as a warning only.
+- **Frame generation of any kind, and OptiScaler, Lossless Scaling, DLSS presets forced from outside.** LarpRTX has no frame generation ([why](../README.md#raw-performance-not-generated-frames)); the rest are not shipped with larp, so never part of a proposal.
 - **Series X or 4K on 12 GB or less**, **ultra-performance upscaling** (blue shoreline artifacts reported), **1 screen-space sample** (blocky sun shadows reported).
 
 ### Cards without a proposal

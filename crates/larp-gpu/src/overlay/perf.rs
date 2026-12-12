@@ -1,6 +1,5 @@
 //! The performance panel, in a corner of the output: the title's frame rate and frame time over
-//! the last second (with the rate frame generation presents at, while it runs, in brackets after
-//! the title's) and a graph of the last frames' times, the same pair for the slowest hundredth and
+//! the last second and a graph of the last frames' times, the same pair for the slowest hundredth and
 //! thousandth of the last minute's frames and for its longest frame, how busy the card is and what
 //! a frame copies, the process's and the card's memory (use / system budget, the layer's
 //! target and the remaining system budget), what of the card's memory each pool holds
@@ -137,18 +136,7 @@ fn session(t: u32) -> u32 {
 /// Frame generation now: frames shown for each of the title's (0: off), its name, and whether it
 /// is AMD's (one added to each).
 pub(super) fn generation() -> (u32, &'static str, bool) {
-    if crate::slfg::live() {
-        let n = crate::slfg::shown_per_frame();
-        return if n > 1 { (n, "DLSS", false) } else { (0, "", false) };
-    }
-    match crate::dlssfg::running() {
-        Some(g) => (
-            crate::dlssfg::generated_each() + 1,
-            g.name(),
-            matches!(g, crate::dlssfg::Generator::Fsr | crate::dlssfg::Generator::Ditto),
-        ),
-        None => (0, "", false),
-    }
+    (0, "", false) // LarpRTX: no frame generation
 }
 
 /// Swap chain presents so far, on either path (the title's frames, and
@@ -158,18 +146,6 @@ static PRESENTS: AtomicU64 = AtomicU64::new(0);
 /// A swap chain present was made.
 pub(crate) fn presented() {
     PRESENTS.fetch_add(1, Ordering::Relaxed);
-}
-
-/// Additional swap chain presents made by a frame generator (such as
-/// Streamline DLSS-G) on top of the title's own present.
-pub(crate) fn presented_more(count: u64) {
-    add_generated(&PRESENTS, count);
-}
-
-fn add_generated(counter: &AtomicU64, count: u64) {
-    if count > 0 {
-        counter.fetch_add(count, Ordering::Relaxed);
-    }
 }
 
 /// The presents counted so far.
@@ -391,7 +367,6 @@ mod sampler {
             Pool::Geometry => [184, 124, 255],
             Pool::RayTracing => [255, 98, 124],
             Pool::Bind => [80, 214, 214],
-            Pool::FrameGen => [244, 124, 206],
             Pool::Sharpen => [140, 232, 176],
             Pool::Upload => [168, 196, 92],
             Pool::ReadBack => [204, 164, 126],
@@ -400,8 +375,6 @@ mod sampler {
         }
     }
 
-    /// The rate frame generation presents at, in the head.
-    const GENERATED: [u8; 3] = [132, 204, 148];
 
     /// The free space of the layer's heaps, what is under [`ROW_LEAST`]
     /// together, and the card's memory no pool names.
@@ -520,8 +493,7 @@ mod sampler {
     impl Sampler {
         fn panel(&self) -> Panel {
             // The title's frames: the last second's rate, large, and its
-            // frame time; after the rate, in brackets, what the swap chain
-            // was given while frame generation runs.
+            // frame time.
             let (mut n, mut sum) = (0u32, 0.0f32);
             for &ms in self.times.iter().rev() {
                 if sum >= RATE_OVER_MS {
@@ -540,14 +512,8 @@ mod sampler {
             let mut head = Vec::new();
             if n > 0 {
                 let rate = format!("{:.0}", n as f32 * 1000.0 / sum);
-                let mut after = rate.chars().count() as u16 * 2 + 1;
+                let after = rate.chars().count() as u16 * 2 + 1;
                 head.push(span(0, rate, Tone::Heading));
-                if let Some(shown) = shown {
-                    let shown = format!("({shown:.0})");
-                    let width = shown.chars().count() as u16;
-                    head.push(span(after, shown, Tone::Rgb(GENERATED)));
-                    after += width + 1;
-                }
                 head.push(span(after, "fps", Tone::Dim));
                 head.push(right(format!("{:.1} ms", sum / n as f32), Tone::Value));
             } else {
@@ -667,19 +633,5 @@ mod sampler {
             assert!(total > 0);
             assert!(available <= total);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn presented_more_tracks_generated_swapchain_presents() {
-        let counter = AtomicU64::new(1);
-        add_generated(&counter, 0);
-        assert_eq!(counter.load(Ordering::Relaxed), 1);
-        add_generated(&counter, 2);
-        assert_eq!(counter.load(Ordering::Relaxed), 1 + 2);
     }
 }

@@ -42,15 +42,6 @@
 //! and every list of a submission that was waited for at once, which lands
 //! nothing.
 //!
-//! Frame generation's lists are no flight's either: with the sums on they
-//! keep their marks themselves ([`OwnerLanded`]), and their owner lands each
-//! once its fence says the list has run, when it next looks: at the title's
-//! next present, before the next list it records, where its pacer wakes,
-//! and when frame generation goes off. That is later than the flights
-//! around it land, so a list that ran right before a report is summed in
-//! the next one, and its time is in the time between lists of the first as
-//! well: at most the lists of one of the title's frames.
-//!
 //! The copy queue's lists take none. Its timestamps are a query heap of
 //! their own kind, and under vkd3d-proton the copy queue is the card's
 //! transfer-only queue family where it has one (`device.c`,
@@ -465,97 +456,6 @@ pub(crate) fn layer_close(list: &ID3D12GraphicsCommandList) {
 /// before it by ([`OnList::key`]).
 fn key(name: &'static str) -> u64 {
     name.as_ptr() as u64 | 1
-}
-
-/// Marks a list its owner lands keeps ([`OwnerLanded`]): frame generation's
-/// take two.
-const OWNER_LANDED_MARKS: usize = 2;
-
-/// The marks of a list of the layer's own that is no flight's (frame
-/// generation's, `crate::dlssfg`): its owner sends it to the graphics
-/// queue itself, and lands it once it knows the list has run. With the
-/// sums on only; nothing otherwise.
-#[derive(Default)]
-pub(crate) struct OwnerLanded {
-    zones: OnList,
-    /// How the list was sent, a submission of its own.
-    sent: Sending,
-}
-
-impl OwnerLanded {
-    /// At the start of `list`, open: its first timestamp, under `name`.
-    /// The marks of a run before it that did not land ([`Self::landed`])
-    /// are dropped.
-    pub(crate) fn begin(&mut self, list: &ID3D12GraphicsCommandList, name: &'static str) {
-        if !times() {
-            return;
-        }
-        self.zones.reset();
-        {
-            let mut m = self.zones.marks();
-            if m.stamps.is_none() {
-                // Its marks, the close's, and a measured read-back's.
-                m.stamps = stamps(OWNER_LANDED_MARKS as u32 + 2);
-            }
-            if m.stamps.is_none() {
-                return;
-            }
-        }
-        marked(list, &self.zones, key(name), None, Cow::Borrowed(name));
-    }
-
-    /// Before work of another kind is recorded into `list`: a mark under
-    /// `name`, if the last one was under another. Nothing if [`Self::begin`]
-    /// took no timestamp; a mark past [`OWNER_LANDED_MARKS`] is not taken
-    /// but counted ([`FULL`]).
-    pub(crate) fn mark(&self, list: &ID3D12GraphicsCommandList, name: &'static str) {
-        if !times() {
-            return;
-        }
-        let key = key(name);
-        if self.zones.key.load(Ordering::Relaxed) == key {
-            return;
-        }
-        let taken = self.zones.marks().marks.len();
-        if taken == 0 {
-            return;
-        }
-        if taken == OWNER_LANDED_MARKS {
-            FULL.fetch_add(1, Ordering::Relaxed);
-            return;
-        }
-        marked(list, &self.zones, key, None, Cow::Borrowed(name));
-    }
-
-    /// Before `list` is closed and sent to the graphics queue, behind
-    /// everything recorded into it: [`close`] for it, and how it is sent.
-    pub(crate) fn close(&mut self, host: &crate::host::Host, list: &ID3D12GraphicsCommandList) {
-        if !times() {
-            return;
-        }
-        close_on(list, &self.zones);
-        if self.zones.marks().closed != 0 {
-            self.sent = Sending::now(host, crate::queues::GRAPHICS);
-        }
-    }
-
-    /// The list was closed and not sent after all: nothing of it lands.
-    pub(crate) fn not_sent(&mut self) {
-        if times() {
-            self.zones.reset();
-        }
-    }
-
-    /// The card has run the list, which the caller knows by the fence it
-    /// signalled behind it: [`landed`] for it, once for each run. Lists of
-    /// one owner land in the order they ran.
-    pub(crate) fn landed(&mut self) {
-        if !times() {
-            return;
-        }
-        landed_on(crate::queues::GRAPHICS, &self.zones, self.sent);
-        self.zones.reset();
-    }
 }
 
 /// A wait a host queue was told to make before it runs what is sent to it
@@ -1182,18 +1082,14 @@ mod name_tests {
             crate::dlss::CARD_UPSCALING,
             crate::fsr::card_name(Library::Amd),
             crate::fsr::card_name(Library::Ditto),
-            crate::dlssfg::CARD_INPUTS,
             AFTER_UPSCALER,
-            crate::hudless::CARD_COPY,
         ];
         let wanted = [
             "list start, before a draw or dispatch",
             "layer: DLSS upscaling",
             "layer: FSR upscaling",
             "layer: DittoSR upscaling",
-            "layer: frame generation's copies of depth and motion vectors",
             "the title's work behind its upscaler dispatch",
-            "layer: frame generation's copy of the colour without the interface",
         ];
         assert_eq!(names, wanted);
     }

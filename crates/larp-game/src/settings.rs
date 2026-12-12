@@ -53,11 +53,6 @@ pub enum Target {
     HdrPeakNits,
     HudPlacement,
     HudScale,
-    /// The pictures frame generation makes to each of the title's frames
-    /// (`larp_gpu::dlssfg`): 0 none, 1 to 5.
-    FrameGeneration,
-    /// What generates them (`larp_gpu::dlssfg`): 1 DLSS, 2 FSR.
-    FrameGenerator,
     /// The levels below the title's choice every streamed texture is asked
     /// for (`larp_gpu::cardmem` `ask_texture_drop`): 0 to 2.
     TextureDetail,
@@ -109,8 +104,6 @@ impl Target {
             Target::HudScale => Some("100%"),
             Target::Reflex => Some("on"),
             Target::AntiLag2 => Some("off"),
-            Target::FrameGeneration => Some("off"),
-            Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
             Target::TextureDetail => Some("full"),
             Target::NvapiCvv => Some("off"),
             Target::Language => Some("auto"),
@@ -137,8 +130,6 @@ impl Target {
             | Target::HdrOutput
             | Target::HdrPaperWhite
             | Target::HdrPeakNits
-            | Target::FrameGeneration
-            | Target::FrameGenerator
             | Target::TextureDetail
             | Target::WeatherFix
             | Target::NvapiCvv
@@ -558,26 +549,6 @@ pub const SETTINGS: &[Setting] = &[
         ],
         when: When::Start("the display is told to the title once, at start"),
         env: Some("LARP_HDR_MAX_NITS"),
-    },
-    Setting {
-        key: "frame_generation",
-        page: Page::Picture,
-        label: "Frame generation",
-        about: "Pictures generated between the title's frames: one to five to each (2x to 6x; FSR and DittoSR make one). Needs DLSS, FSR or DittoSR upscaling.",
-        target: Target::FrameGeneration,
-        choices: &[c("off", 0.0), c("2x", 1.0), c("3x", 2.0), c("4x", 3.0), c("5x", 4.0), c("6x", 5.0)],
-        when: When::Now,
-        env: Some("LARP_FRAME_GENERATION"),
-    },
-    Setting {
-        key: "frame_generator",
-        page: Page::Picture,
-        label: "Frame generator",
-        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation, AMD FSR's, MVFG, the layer's own (any card, up to 6x), or DittoSR's (its ini's frame_gen=1). Each works with each upscaler.",
-        target: Target::FrameGenerator,
-        choices: &[c("dlss", 1.0), c("fsr", 2.0), c("mvfg", 3.0), c("ditto", 4.0)],
-        when: When::Now,
-        env: Some("LARP_FRAME_GENERATOR"),
     },
     Setting {
         key: "reflex",

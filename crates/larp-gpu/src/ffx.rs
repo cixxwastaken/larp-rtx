@@ -1,13 +1,13 @@
 //! AMD's FidelityFX runtime on the host: the loader
 //! `amd_fidelityfx_loader_dx12.dll` and the effect libraries beside it
-//! (`amd_fidelityfx_upscaler_dx12.dll`, `amd_fidelityfx_framegeneration_dx12.dll`),
-//! from the folder `LARP_FSR_PATH` names. FSR upscaling ([`crate::dlss`])
-//! and FSR frame generation ([`crate::dlssfg`]) call it through [`api`].
+//! (`amd_fidelityfx_upscaler_dx12.dll`), from the folder `LARP_FSR_PATH`
+//! names. FSR upscaling ([`crate::dlss`]) calls it through [`api`]. (larp-rtx
+//! has no frame generation: AMD's frame generation library is never loaded.)
 //!
 //! The runtime is loaded and called by function pointer, not linked:
 //! nothing of AMD's is part of this program. Its API is the public one of
-//! the SDK's headers (`ffx_api.h`, `dx12/ffx_api_dx12.h`, `ffx_upscale.h`,
-//! `ffx_framegeneration.h`): five calls taking chains of descriptions, each
+//! the SDK's headers (`ffx_api.h`, `dx12/ffx_api_dx12.h`, `ffx_upscale.h`):
+//! five calls taking chains of descriptions, each
 //! headed by its type and the next in the chain. The loader picks, for each
 //! effect, the newest version the device has (FSR 4 on the AMD cards that
 //! have it, else FSR 3.1); [`prepare`] says which versions it offers.
@@ -15,9 +15,7 @@
 //! A second runtime of the same API is DittoSR ([`Library::Ditto`]): one
 //! DLL, `amd_fidelityfx_dx12.dll` of its build, from the folder
 //! `LARP_DITTOSR_PATH` names, else `dittosr\` beside `larp.exe`. It answers
-//! the upscaler itself and, with `frame_gen=1` in the `dittosr.ini` beside
-//! it, frame generation with a context of its own (prepare and dispatch
-//! alone, as [`crate::fsrfg`] drives it). Without AMD's DLL beside it (as
+//! the upscaler. Without AMD's DLL beside it (as
 //! `amd_fidelityfx_dx12.orig.dll`) it is DittoSR alone. Its menu and its
 //! keys are left off in that ini (`menu_key=0`: no hook of the swap chain or
 //! the queues; `reload_key=0`, `toggle_key=0`: F9 and F10 are the layer's).
@@ -33,8 +31,7 @@ pub const ERROR: u32 = 1;
 pub const UNKNOWN_DESCTYPE: u32 = 2;
 pub const PARAMETER: u32 = 6;
 
-/// Description types (`ffx_api.h`, `ffx_api_dx12.h`, `ffx_upscale.h`,
-/// `ffx_framegeneration.h`).
+/// Description types (`ffx_api.h`, `ffx_api_dx12.h`, `ffx_upscale.h`).
 pub const QUERY_GET_VERSIONS: u64 = 4;
 pub const QUERY_GET_PROVIDER_VERSION: u64 = 6;
 pub const CREATE_BACKEND_DX12: u64 = 0x0000_0002;
@@ -573,12 +570,7 @@ fn load(library: Library) -> Result<String, String> {
     };
     let upscaler = names(CREATE_UPSCALE);
     match library {
-        Library::Amd => {
-            let framegeneration = names(CREATE_FRAMEGENERATION);
-            Ok(format!("FidelityFX loader {path}; upscaler versions {upscaler}; frame generation versions {framegeneration}"))
-        }
-        // (DittoSR lists no frame generation versions: its own context is
-        // made where its ini has `frame_gen=1`.)
+        Library::Amd => Ok(format!("FidelityFX loader {path}; upscaler versions {upscaler}")),
         Library::Ditto => Ok(format!("DittoSR {path}; upscaler versions {upscaler}")),
     }
 }

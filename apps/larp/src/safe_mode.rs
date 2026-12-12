@@ -308,21 +308,6 @@ pub fn plan(safe: bool, strict: bool, cache_dir: &Path, given: Given) -> Plan {
             why: "no mods are loaded; a mod can crash the title",
         },
         Override {
-            var: "LARP_MFG_UNLOCKER",
-            value: "0".to_owned(),
-            why: "MFG Unlocker off: its loader is not asked",
-        },
-        Override {
-            var: "LARP_MFG_UNLOCKER_DLL",
-            value: String::new(),
-            why: "no external MFG Unlocker DLL is named",
-        },
-        Override {
-            var: "LARP_FRAME_GENERATION",
-            value: "off".to_owned(),
-            why: "frame generation off; its path touches the upscaler and reflex hooks",
-        },
-        Override {
             var: "LARP_DISPLAY_MODE",
             value: "windowed".to_owned(),
             why: "windowed, so a swap-chain or fullscreen mode is not the cause",
@@ -498,9 +483,6 @@ mod tests {
     fn safe_turns_off_the_optional_pieces() {
         let plan = safe_plan();
         assert_eq!(value(&plan, "LARP_NO_MODS"), Some("1"));
-        assert_eq!(value(&plan, "LARP_MFG_UNLOCKER"), Some("0"));
-        assert_eq!(value(&plan, "LARP_MFG_UNLOCKER_DLL"), Some(""));
-        assert_eq!(value(&plan, "LARP_FRAME_GENERATION"), Some("off"));
         assert_eq!(value(&plan, "LARP_DISPLAY_MODE"), Some("windowed"));
         assert_eq!(
             value(&plan, "LARP_PIPELINE_CACHE_DIR"),
@@ -522,7 +504,7 @@ mod tests {
         assert_eq!(
             plan.overrides
                 .iter()
-                .filter(|o| o.var == "LARP_MFG_UNLOCKER")
+                .filter(|o| o.var == "LARP_NO_MODS")
                 .count(),
             1
         );
@@ -562,7 +544,6 @@ mod tests {
         assert_eq!(plan.console, Some(Console::SeriesX));
         // Every safe override is still applied.
         assert_eq!(value(&plan, "LARP_NO_MODS"), Some("1"));
-        assert_eq!(value(&plan, "LARP_FRAME_GENERATION"), Some("off"));
     }
 
     #[test]
@@ -580,8 +561,6 @@ mod tests {
         for important in [
             "SAFE MODE",
             "LARP_NO_MODS=1",
-            "LARP_MFG_UNLOCKER=0",
-            "LARP_FRAME_GENERATION=off",
             "LARP_DISPLAY_MODE=windowed",
             "safe-pipelines",
             "2000 MB",

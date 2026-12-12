@@ -932,125 +932,6 @@ fn copy_runs_core(n: usize, get: impl Fn(usize) -> (usize, u64, u64)) -> Vec<Vec
 }
 
 #[cfg(test)]
-mod oversized_generation_tests {
-    use super::{downscaled, fitting_size, generation_warning, oversized_generation_warning};
-
-    fn close(a: f64, b: f64) -> bool {
-        (a - b).abs() < 1e-9
-    }
-
-    #[test]
-    fn an_output_larger_than_its_window_names_the_downscale() {
-        // #2445: 4K frames in a 1440p window (a 1440p monitor's whole
-        // screen, or a 1440p window on a 4K monitor): two thirds each way,
-        // 56% more pixels made than shown.
-        let (kw, kh, surplus) = downscaled((3840, 2160), (2560, 1440)).unwrap();
-        assert!(close(kw, 2.0 / 3.0) && close(kh, 2.0 / 3.0) && close(surplus, 5.0 / 9.0));
-        let said = oversized_generation_warning((3840, 2160), (2560, 1440), OFFERED).unwrap();
-        assert!(
-            said.starts_with(
-                "frame generation is making 3840x2160 frames shown in a 2560x1440 window, which scales them down (to 67% of their width and 67% of their height): 56% of each generated frame's pixels"
-            ),
-            "{said}"
-        );
-        assert!(said.contains("LARP_RESOLUTION=2560x1440"), "{said}");
-        // 4K in a 1080p window: three quarters.
-        assert!(close(
-            downscaled((3840, 2160), (1920, 1080)).unwrap().2,
-            0.75
-        ));
-    }
-
-    /// The resolution setting's choices (`larp_game::settings`).
-    const OFFERED: &[(u32, u32)] =
-        &[(3840, 2160), (5120, 1440), (3440, 1440), (2560, 1440), (1920, 1080), (1664, 936), (1280, 720)];
-
-    #[test]
-    fn the_advice_names_a_size_the_setting_takes_that_the_window_shows_whole() {
-        // A framed window on a 1440p screen: the client is not a size the
-        // setting takes, and 2560x1440 does not fit in it.
-        let said = oversized_generation_warning((3840, 2160), (2560, 1377), OFFERED).unwrap();
-        assert!(said.contains("LARP_RESOLUTION=1920x1080 or the F10 Resolution row (#2445)"), "{said}");
-        assert!(!said.contains("2560x1377 or"), "{said}");
-        // A 1366x768 screen: 1280x720.
-        let said = oversized_generation_warning((1920, 1080), (1366, 768), OFFERED).unwrap();
-        assert!(said.contains("LARP_RESOLUTION=1280x720"), "{said}");
-        // An exact fit is named as it is.
-        assert_eq!(fitting_size(OFFERED, (2560, 1440)), Some((2560, 1440)));
-        // A wide client takes the widest that fits, by pixels.
-        assert_eq!(fitting_size(OFFERED, (5120, 1440)), Some((5120, 1440)));
-    }
-
-    #[test]
-    fn a_window_no_offered_size_fits_in_is_told_so() {
-        let said = oversized_generation_warning((3840, 2160), (1000, 600), OFFERED).unwrap();
-        assert!(said.contains("No output size the title offers fits in this window"), "{said}");
-        assert!(!said.contains("LARP_RESOLUTION="), "{said}");
-        // Sizes not known yet: no number is named.
-        let said = oversized_generation_warning((3840, 2160), (2560, 1377), &[]).unwrap();
-        assert!(said.contains("a size no larger than the window: LARP_RESOLUTION or"), "{said}");
-    }
-
-    #[test]
-    fn a_stretched_window_scales_down_only_one_axis() {
-        // 4K stretched across a 5120x1440 ultrawide client: scaled up across
-        // (all its columns' samples shown), two thirds down.
-        let (kw, kh, surplus) = downscaled((3840, 2160), (5120, 1440)).unwrap();
-        assert!(close(kw, 1.0) && close(kh, 2.0 / 3.0) && close(surplus, 1.0 / 3.0));
-        let said = oversized_generation_warning((3840, 2160), (5120, 1440), OFFERED).unwrap();
-        assert!(
-            said.contains("(to 100% of their width and 67% of their height): 33%"),
-            "{said}"
-        );
-        // A 5120x1440 output in a 3440x1440 window: across only.
-        let (kw, kh, _) = downscaled((5120, 1440), (3440, 1440)).unwrap();
-        assert!(close(kw, 3440.0 / 5120.0) && close(kh, 1.0));
-    }
-
-    #[test]
-    fn an_output_that_fits_its_window_or_an_unknown_size_says_nothing() {
-        assert_eq!(downscaled((2560, 1440), (2560, 1440)), None);
-        // A 1440p output in a 4K window is scaled up: nothing to say.
-        assert_eq!(downscaled((2560, 1440), (3840, 2160)), None);
-        assert_eq!(downscaled((3840, 2160), (0, 0)), None);
-        assert_eq!(
-            oversized_generation_warning((1920, 1080), (2560, 1440), OFFERED),
-            None
-        );
-
-    }
-
-    /// The gate `frames_generated` consults, with its inputs explicit
-    /// (`hwnd`/`size` as the statics hold them, `client` as read from the
-    /// window, `offered` as the setting offers): no window, no output size,
-    /// an unreadable client, or an output the window shows whole all say
-    /// nothing, and only an oversized output in a readable window warns.
-    /// The generator-off and generator-supported states never reach the
-    /// gate (no frame is generated there); this pins every distinction the
-    /// gate itself makes, without writing the process-wide statics.
-    #[test]
-    fn the_generation_warning_gate_takes_explicit_inputs() {
-        fn packed(w: u32, h: u32) -> u64 {
-            (u64::from(w) << 32) | u64::from(h)
-        }
-        // No window yet: nothing to warn into.
-        assert_eq!(generation_warning(0, packed(3840, 2160), Some((2560, 1440)), OFFERED), None);
-        // A window, but the swap chain has no size yet.
-        assert_eq!(generation_warning(1, 0, Some((2560, 1440)), OFFERED), None);
-        // Window and size, but the client area cannot be read.
-        assert_eq!(generation_warning(1, packed(3840, 2160), None, OFFERED), None);
-        // An output the window shows whole (scaled up, or exact fit): the
-        // supported case says nothing.
-        assert_eq!(generation_warning(1, packed(2560, 1440), Some((3840, 2160)), OFFERED), None);
-        assert_eq!(generation_warning(1, packed(2560, 1440), Some((2560, 1440)), OFFERED), None);
-        // Oversized output in a readable window: the warning, naming the
-        // largest offered size the window shows whole.
-        let said = generation_warning(1, packed(3840, 2160), Some((2560, 1440)), OFFERED).unwrap();
-        assert!(said.contains("LARP_RESOLUTION=2560x1440"), "{said}");
-    }
-}
-
-#[cfg(test)]
 mod copy_runs_tests {
     use super::*;
 
@@ -3612,11 +3493,6 @@ fn create() -> windows::core::Result<Host> {
                 tracing::warn!("device-removed data asked (LARP_D3D12_DRED) but this D3D12 gave no settings for it");
             }
         }
-        // Streamline, only on explicit opt-in (`LARP_FG_BACKEND=streamline`):
-        // loaded before the device. Unset, nothing of it is loaded or run.
-        if crate::slfg::backend_streamline() {
-            crate::slfg::init();
-        }
         tracing::info!(build = build_name(), "LarpCity (github.com/larpcity/larp): larp build {}", build_name());
         let native = !on_wine();
         // Under Wine, vkd3d-proton's dxil-spirv reads the translated code: one
@@ -3665,18 +3541,13 @@ fn create() -> windows::core::Result<Host> {
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
             .flatten();
-        // With Streamline's frame generation the direct queue is made through
-        // its device proxy (the native queue behind it is ours to submit on).
-        let queue: ID3D12CommandQueue = match crate::slfg::device_made(&device) {
-            Some(queue) => queue,
-            None => step(
-                "creating the direct queue",
-                device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
-                    Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
-                    ..Default::default()
-                }),
-            )?,
-        };
+        let queue: ID3D12CommandQueue = step(
+            "creating the direct queue",
+            device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+                Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
+                ..Default::default()
+            }),
+        )?;
         let compute: ID3D12CommandQueue = step(
             "creating the compute queue",
             device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
@@ -3937,12 +3808,6 @@ unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
             match created {
                 Ok(dev) => match enhanced_barriers(&dev) {
                     Ok(()) => {
-                        if let Some(ref d) = desc {
-                            crate::mfg::set_device_adapter(d.AdapterLuid);
-                        } else {
-                            // SAFETY: live D3D12 device.
-                            crate::mfg::set_device_adapter(unsafe { dev.GetAdapterLuid() });
-                        }
                         tracing::info!(
                             adapter = %name,
                             vendor = format_args!("{vendor:#06x}"),
@@ -3979,8 +3844,6 @@ unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
     unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) }.map_err(|e| last_err.clone().unwrap_or(e))?;
     let device = device.ok_or_else(|| last_err.clone().unwrap_or_else(windows::core::Error::empty))?;
     enhanced_barriers(&device).map_err(|e| last_err.unwrap_or(e))?;
-    // SAFETY: live D3D12 device.
-    crate::mfg::set_device_adapter(unsafe { device.GetAdapterLuid() });
     Ok(device)
 }
 
@@ -4133,8 +3996,6 @@ pub(crate) struct HostList {
     /// What the title's list holds that this host list does not show, as
     /// [`Repeat`] bits; set when a submission takes it ([`HostList::mark`]).
     repeat: std::sync::atomic::AtomicU8,
-    /// The hudless copy this list recorded (`crate::hudless`), taken at its submission.
-    hudless: std::sync::atomic::AtomicU64,
     /// With [`fill_late`]: fills of this submission done on the card, in its
     /// prelude: the scratch chunk and the offset in it, the host copy and
     /// the offset in its buffer, the bytes.
@@ -8819,7 +8680,6 @@ impl Host {
                 rt_read: std::sync::atomic::AtomicBool::new(false),
                 rt_write: std::sync::atomic::AtomicBool::new(false),
                 repeat: std::sync::atomic::AtomicU8::new(0),
-                hudless: std::sync::atomic::AtomicU64::new(0),
                 card_fills: Mutex::default(),
                 card_declared: Mutex::default(),
                 card_closed: Mutex::default(),
@@ -11745,14 +11605,11 @@ impl Host {
 
     /// Keep a split submission atomic. Frame generation may submit again,
     /// so report the total only once the submission lock has been released.
-    fn send_late(&self, queue: usize, send: impl FnOnce(&mut [u64; 2]) -> usize) {
+    fn send_late(&self, _queue: usize, send: impl FnOnce(&mut [u64; 2]) -> usize) {
         self.sweep(true);
         let mut submitted = self.submitted.lock().unwrap_or_else(|e| e.into_inner());
-        let n_lists = send(&mut submitted);
+        let _ = send(&mut submitted);
         drop(submitted);
-        if queue == crate::queues::GRAPHICS && n_lists != 0 {
-            crate::dlssfg::graphics_submitted(self, n_lists);
-        }
     }
 
     /// [`Host::execute_late`] with `self.submitted` already held by the caller
@@ -11862,16 +11719,6 @@ impl Host {
             // SAFETY: valid swap chain created on `self.queues[GRAPHICS]`.
             unsafe { swap_chain.Present(0, present_flags()) }
         })
-    }
-
-    pub(crate) fn run_own(&self, list: &ID3D12GraphicsCommandList, fence: &ID3D12Fence, value: u64) -> windows::core::Result<()> {
-        // SAFETY: a closed list, our queue and the caller's fence.
-        self.with_queue(crate::queues::GRAPHICS, |queue| unsafe {
-            queue.ExecuteCommandLists(&[Some(list.cast()?)]);
-            queue.Signal(fence, value)
-        })?;
-        self.card_sent(crate::queues::GRAPHICS);
-        Ok(())
     }
 
     /// Sends `list`, a closed list of ours (the present's copy), as a
@@ -12265,7 +12112,6 @@ impl Host {
                 #[cfg(feature = "diagnostics")]
                 crate::allocators::skipped_untouched();
                 crate::cardzones::discard(list);
-                crate::hudless::submitted(list.take_hudless());
             } else {
                 // Include reads that needed no barrier. A skipped list never
                 // runs, so its names cannot end an execution scope.
@@ -12275,9 +12121,6 @@ impl Host {
                 }
                 list.layouts_submitted();
                 lists.push(list.list.cast().ok());
-                // Frame generation's colour without the interface: a copy this list recorded
-                // before the title's interface composite is the frame's (`crate::hudless`).
-                crate::hudless::submitted(list.take_hudless());
             }
             // A list that ends at a bottom-of-pipe value write a queue may
             // wait for ends a group: the fence is signalled behind it, and
@@ -13185,7 +13028,6 @@ impl HostList {
         self.rt_read.store(false, Ordering::Relaxed);
         self.rt_write.store(false, Ordering::Relaxed);
         self.repeat.store(0, Ordering::Relaxed);
-        self.hudless.store(0, Ordering::Relaxed);
         if let Some(c) = self.card_constants.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             // Every submission of the list has run: the buffer is free, and
             // in the common state again.
@@ -13333,18 +13175,6 @@ impl HostList {
         for (copy, sub, layout) in self.entries.lock().unwrap_or_else(|e| e.into_inner()).iter() {
             copy.stated(*sub, *layout);
         }
-    }
-
-    /// The host layout `copy` is in at this point of the list's recording:
-    /// the layouts the lists submitted so far left it in
-    /// ([`crate::resource::HostTexture::layouts`]) with this list's own
-    /// barrier entries of it applied in order. Only a texture of one
-    /// subresource (a presented frame's): `None` for any other.
-    pub(crate) fn layout_now(&self, copy: &std::sync::Arc<crate::resource::HostTexture>) -> Option<u32> {
-        if copy.shape() != [1, 1, 1] {
-            return None;
-        }
-        self.layout_of_now(copy, 0)
     }
 
     /// The host layout of flattened subresource `subresource` of `copy` at
@@ -13709,22 +13539,6 @@ impl HostList {
     fn repeat(&self) -> Repeat {
         let bits = self.repeat.load(Ordering::Relaxed);
         Repeat { syncs: bits & 1 != 0, again: bits & 2 != 0, worked: bits & 4 != 0 }
-    }
-
-    /// A hudless copy of the colour without the interface was recorded into the list
-    /// (`crate::hudless` `before_target_draw`): its id, taken at the submission.
-    pub(crate) fn mark_hudless(&self, id: u64) {
-        self.hudless.store(id, Ordering::Relaxed);
-    }
-
-    /// The hudless copy the list recorded, if any.
-    pub(crate) fn hudless(&self) -> u64 {
-        self.hudless.load(Ordering::Relaxed)
-    }
-
-    /// As [`HostList::hudless`], taken.
-    pub(crate) fn take_hudless(&self) -> u64 {
-        self.hudless.swap(0, Ordering::Relaxed)
     }
 
     /// Marks this host list as title-owned so `Host::submit` may skip it when untouched.
@@ -15801,9 +15615,6 @@ const BUFFERS: u32 = 2;
 /// generation as the settings ask for it (`settings.ini`, the menu or
 /// `LARP_FRAME_GENERATION`) or run it.
 fn buffers() -> u32 {
-    if crate::slfg::ready() {
-        return crate::slfg::buffers();
-    }
     static ASKED: OnceLock<Option<u32>> = OnceLock::new();
     let asked = *ASKED.get_or_init(|| {
         let asked = asked_buffers(std::env::var("LARP_SWAP_BUFFERS").ok().as_deref());
@@ -15830,16 +15641,7 @@ fn buffers() -> u32 {
 
 /// Whether frame generation runs or the settings ask for it.
 fn frame_generation_wanted() -> bool {
-    generation_wanted(
-        crate::dlssfg::generated_each(),
-        crate::dlssfg::asked_count(),
-    )
-}
-
-/// Whether frame generation counts for the back buffers: `running` frames
-/// generated to each of the title's now, `asked` asked for by the settings.
-fn generation_wanted(running: u32, asked: u32) -> bool {
-    running > 0 || asked > 0
+    false // LarpRTX: no frame generation
 }
 
 /// The back buffers for a swap chain larp owns: the count `LARP_SWAP_BUFFERS`
@@ -15906,134 +15708,6 @@ static PRESENT_WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::Atomi
 /// The swap chain's size now, `w << 32 | h`: set where it is made and at
 /// every resize.
 static OUTPUT_SIZE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// How an `output`-sized picture is shown in a `client`-sized window, if it
-/// is scaled down there along either axis: the scale of each axis (at most
-/// 1, what is kept of its samples) and the share of the picture's pixels
-/// beyond what the window shows, 1 - kept width x kept height. The swap
-/// chain resamples its whole picture into the client area
-/// (`DXGI_SCALING_STRETCH`, the default), each axis by itself: nothing is cut
-/// off, but along an axis it scales down, fewer samples are shown than were
-/// made. A 3840x2160 picture in a 5120x1440 window is scaled up across and
-/// to two thirds down: a third more pixels made than shown.
-fn downscaled(output: (u32, u32), client: (u32, u32)) -> Option<(f64, f64, f64)> {
-    let (ow, oh) = output;
-    let (cw, ch) = client;
-    if ow == 0 || oh == 0 || cw == 0 || ch == 0 || (ow <= cw && oh <= ch) {
-        return None;
-    }
-    let kept = |c: u32, o: u32| (f64::from(c) / f64::from(o)).min(1.0);
-    let (kw, kh) = (kept(cw, ow), kept(ch, oh));
-    Some((kw, kh, 1.0 - kw * kh))
-}
-
-/// The largest of the `offered` output sizes (by pixels) that a `client`-sized
-/// window shows whole, if one does.
-fn fitting_size(offered: &[(u32, u32)], client: (u32, u32)) -> Option<(u32, u32)> {
-    offered
-        .iter()
-        .copied()
-        .filter(|&(w, h)| w > 0 && h > 0 && w <= client.0 && h <= client.1)
-        .max_by_key(|&(w, h)| u64::from(w) * u64::from(h))
-}
-
-/// The warning for frame generation making `output`-sized frames shown in a
-/// `client`-sized window, if it scales them down (#2445). Its advice names
-/// a size the resolution setting takes (`offered`, its choices): the
-/// largest the window shows whole, or that none does. A window's client
-/// area is seldom one of them (a framed window is the screen less its
-/// title bar), and `LARP_RESOLUTION` refuses other sizes.
-fn oversized_generation_warning(output: (u32, u32), client: (u32, u32), offered: &[(u32, u32)]) -> Option<String> {
-    let (kw, kh, surplus) = downscaled(output, client)?;
-    let advice = match fitting_size(offered, client) {
-        Some((w, h)) => format!("Set the output to a size the window shows whole: LARP_RESOLUTION={w}x{h} or the F10 Resolution row"),
-        None if offered.is_empty() => "Set the output to a size no larger than the window: LARP_RESOLUTION or the F10 Resolution row".to_owned(),
-        None => "No output size the title offers fits in this window: make the window larger, or use borderless or fullscreen".to_owned(),
-    };
-    Some(format!(
-        "frame generation is making {}x{} frames shown in a {}x{} window, which scales them down (to {:.0}% of their width and {:.0}% of their height): {:.0}% of each generated frame's pixels are made beyond what the window shows, and generating them can lower the frame rate instead of raising it. {advice} (#2445)",
-        output.0,
-        output.1,
-        client.0,
-        client.1,
-        kw * 100.0,
-        kh * 100.0,
-        surplus * 100.0,
-    ))
-}
-
-/// The client area of window `hwnd` in its own pixels (as the swap chain's
-/// are, whatever DPI awareness the process declared), if it can be read.
-fn client_size(hwnd: isize) -> Option<(u32, u32)> {
-    use windows::Win32::Foundation::{HWND, RECT};
-    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn SetThreadDpiAwarenessContext(context: isize) -> isize;
-    }
-    /// `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`.
-    const PER_MONITOR: isize = -4;
-    let mut rect = RECT::default();
-    // SAFETY: plain queries; the window may be gone, which only fails them.
-    let read = unsafe {
-        let was = SetThreadDpiAwarenessContext(PER_MONITOR);
-        let read = GetClientRect(HWND(hwnd as *mut std::ffi::c_void), &mut rect).is_ok();
-        if was != 0 {
-            SetThreadDpiAwarenessContext(was);
-        }
-        read
-    };
-    read.then(|| {
-        (
-            (rect.right - rect.left).max(0) as u32,
-            (rect.bottom - rect.top).max(0) as u32,
-        )
-    })
-}
-
-/// The decision [`frames_generated`] acts on, with every input explicit so
-/// it can be tested without the statics or a window: `hwnd` is
-/// `PRESENT_WINDOW` (0 before the swap chain is made), `size` is
-/// `OUTPUT_SIZE` (`w << 32 | h`, 0 before the swap chain has a size),
-/// `client` is that window's client area as read by [`client_size`]
-/// (`None` when it cannot be read), and `offered` is the resolution
-/// setting's choices. No window, no size, or no client: nothing to say.
-/// Otherwise [`oversized_generation_warning`] decides, and it too says
-/// nothing when the window shows the output whole (the supported case).
-fn generation_warning(
-    hwnd: isize,
-    size: u64,
-    client: Option<(u32, u32)>,
-    offered: &[(u32, u32)],
-) -> Option<String> {
-    if hwnd == 0 || size == 0 {
-        return None;
-    }
-    let output = ((size >> 32) as u32, size as u32);
-    client.and_then(|client| oversized_generation_warning(output, client, offered))
-}
-
-/// Called when frame generation made a frame: once a run, warns if the
-/// swap chain is larger than the window it is shown in
-/// ([`generation_warning`]), the window read every 256th frame
-/// (it may be resized, or made the whole screen, while frames are made).
-pub(crate) fn frames_generated() {
-    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    if SAID.load(Ordering::Relaxed) || !CALLS.fetch_add(1, Ordering::Relaxed).is_multiple_of(256) {
-        return;
-    }
-    let (hwnd, size) = (
-        PRESENT_WINDOW.load(Ordering::Relaxed),
-        OUTPUT_SIZE.load(Ordering::Relaxed),
-    );
-    let client = (hwnd != 0 && size != 0).then(|| client_size(hwnd)).flatten();
-    if let Some(warning) = generation_warning(hwnd, size, client, crate::output_mode::output_sizes())
-        && !SAID.swap(true, Ordering::Relaxed)
-    {
-        tracing::warn!("{warning}");
-    }
-}
 
 /// The swap chain's flags, at its making and at every resize (which must
 /// name them again).
@@ -18924,8 +18598,6 @@ impl Host {
             );
             // As before a resize: nothing of ours still holds a back buffer.
             settle_now(WHY_SYNC);
-            crate::dlssfg::before_resize();
-            crate::slfg::resizing();
             // Also retire windows whose destruction we did not observe.
             window_destroyed(p.hwnd.0);
             *presenter = None;
@@ -18943,8 +18615,6 @@ impl Host {
         if (p.width, p.height, p.format) != (width, height, format) {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
-            crate::dlssfg::before_resize();
-            crate::slfg::resizing();
             let count = buffers();
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
@@ -18975,19 +18645,8 @@ impl Host {
                 }
             }
         }
-        // Frame generation shows the frame itself, behind the frames it
-        // generates before it, unless the frame is read back at once.
+        // A frame read back at once (saved or listed) is not sent ahead.
         let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
-        let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
-        // Streamline's frame generation (`crate::slfg`): the swap chain is
-        // its own and generates at our present; larp's own stays out.
-        let streamline = crate::slfg::live();
-        if !streamline
-            && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now)
-        {
-            p.meter.frame(p.hwnd);
-            return Some(false);
-        }
         // SAFETY: our swap chain, list and a live source texture.
         unsafe {
             let index = p.swap_chain.GetCurrentBackBufferIndex();
@@ -19103,13 +18762,7 @@ impl Host {
             {
                 let _zone = larp_tracy::zone!("swap chain Present");
                 let called = std::time::Instant::now();
-                if streamline {
-                    crate::slfg::before_present(crate::reflex::presenting(), [width, height]);
-                }
                 presented(self.present_swap_chain(&p.swap_chain));
-                if streamline {
-                    crate::slfg::after_present();
-                }
                 if flown != 0 {
                     present_ahead(flown, air, called.elapsed());
                 }
@@ -19213,26 +18866,9 @@ impl Host {
                 Flags: swap_chain_flags().0 as u32,
                 ..Default::default()
             };
-            // With Streamline's frame generation: through its factory proxy
-            // and on its queue proxy, so the swap chain is its proxy.
-            let proxied = crate::slfg::swap_chain_factory(&factory).map(|(proxy, queue)| {
-                proxy.CreateSwapChainForHwnd(&queue, hwnd, &desc, None, None).and_then(|s| s.cast::<IDXGISwapChain3>())
-            });
-            let swap_chain = match proxied {
-                Some(Ok(swap_chain)) => {
-                    crate::slfg::swap_chain_made(true, None);
-                    swap_chain
-                }
-                Some(Err(e)) => {
-                    crate::slfg::swap_chain_made(false, Some(&e));
-                    factory
-                        .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
-                        .cast::<IDXGISwapChain3>()?
-                }
-                None => factory
-                    .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
-                    .cast::<IDXGISwapChain3>()?,
-            };
+            let swap_chain = factory
+                .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
+                .cast::<IDXGISwapChain3>()?;
             crate::hdr::apply_swap_chain(&swap_chain, format);
             // DXGI's own Alt+Enter puts the swap chain into its full-screen
             // state, where a flip-model swap chain presents nothing until
@@ -21940,7 +21576,6 @@ pub(crate) mod pix_test_support {
             rt_read: std::sync::atomic::AtomicBool::new(false),
             rt_write: std::sync::atomic::AtomicBool::new(false),
             repeat: std::sync::atomic::AtomicU8::new(0),
-            hudless: std::sync::atomic::AtomicU64::new(0),
             card_fills: Mutex::default(),
             card_declared: Mutex::default(),
             card_closed: Mutex::default(),
@@ -22056,34 +21691,7 @@ fn desc_amd(desc: &DXGI_ADAPTER_DESC1) -> bool {
 
 #[cfg(test)]
 mod swap_buffer_tests {
-    use super::{asked_buffers, frame_generation_wanted, generation_wanted, swap_buffers};
-
-    /// Frame generation turned on in the settings (`settings.ini` or the
-    /// menu), with no `LARP_FRAME_GENERATION` in the environment, counts
-    /// before its first generated picture; turned off, it does not. No
-    /// other test in this crate asks for frame generation or reads what was
-    /// asked; this one puts back what it found.
-    #[test]
-    fn frame_generation_counts_as_the_settings_ask_for_it() {
-        assert_eq!(crate::dlssfg::generated_each(), 0);
-        let before = crate::dlssfg::asked_count();
-        crate::dlssfg::ask(1);
-        let asked = frame_generation_wanted();
-        crate::dlssfg::ask(0);
-        let not_asked = frame_generation_wanted();
-        crate::dlssfg::ask(before);
-        assert!(asked);
-        assert!(!not_asked);
-    }
-
-    #[test]
-    fn frame_generation_counts_while_it_runs_or_is_asked_for() {
-        assert!(generation_wanted(1, 0));
-        assert!(generation_wanted(0, 1));
-        assert!(generation_wanted(2, 2));
-        assert!(!generation_wanted(0, 0));
-    }
-
+    use super::{asked_buffers, swap_buffers};
     #[test]
     fn three_back_buffers_on_a_wine_uma_host_with_frame_generation() {
         assert_eq!(swap_buffers(None, true, true), 3);

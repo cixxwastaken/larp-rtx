@@ -118,13 +118,6 @@ pub(super) const STARTS: &[Start] = &[
         ],
         first: Some("LARP_HAPTICS_GAIN_DB"),
     },
-    Start { key: "mfg_unlocker", store: Store::Menu, values: OFF_ON, first: Some("LARP_MFG_UNLOCKER") },
-    Start {
-        key: "fg_backend",
-        store: Store::Menu,
-        values: &[("ngx", "look.fg_backend.larp"), ("streamline", "Streamline")],
-        first: Some("LARP_FG_BACKEND"),
-    },
     Start {
         key: "perf_overlay",
         store: Store::Menu,
@@ -319,11 +312,6 @@ fn match_first_value(o: &Start, raw: &str) -> Option<usize> {
     }
 
     match o.key {
-        "fg_backend" => match lower.as_str() {
-            "sl" => find("streamline"),
-            "larp" => find("ngx"),
-            _ => None,
-        },
         "perf_overlay" => match lower.as_str() {
             "medium" | "on" | "true" | "yes" => find("1"),
             "small" => find("mini"),
@@ -805,12 +793,6 @@ mod tests {
             match_first_value(o, raw).map(|idx| o.values[idx].0)
         };
 
-        assert_eq!(val("fg_backend", "streamline"), Some("streamline"));
-        assert_eq!(val("fg_backend", " STREAMLINE "), Some("streamline"));
-        assert_eq!(val("fg_backend", "sl"), Some("streamline"));
-        assert_eq!(val("fg_backend", "ngx"), Some("ngx"));
-        assert_eq!(val("fg_backend", "larp"), Some("ngx"));
-        assert_eq!(val("fg_backend", "unknown"), None);
 
         for raw in ["nintendo", "switch", "switch-pro", " SWITCH-PRO "] {
             assert_eq!(val("prompts", raw), Some("nintendo"), "{raw}");
@@ -825,8 +807,6 @@ mod tests {
         assert_eq!(val("advisor", "0"), Some("1"));
         assert_eq!(val("advisor", "off"), Some("1"));
 
-        assert_eq!(val("mfg_unlocker", "1"), Some("1"));
-        assert_eq!(val("mfg_unlocker", "true"), Some("1"));
         assert_eq!(val("perf_overlay", "medium"), Some("1"));
         assert_eq!(val("perf_overlay", "small"), Some("mini"));
         assert_eq!(val("panel_scale", "120%"), Some("120"));
@@ -843,35 +823,5 @@ mod tests {
             cli_arg_value(args(&["larp", "run", "--card-budget", "8192"]), "--card-budget").as_deref(),
             Some("8192")
         );
-    }
-
-    #[test]
-    fn current_shows_env_override_when_fixed_by_environment() {
-        let fg_idx = start("fg_backend").expect("fg_backend");
-        let dir = std::env::temp_dir().join(format!("larp-extra-env-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("a scratch folder");
-        let s = State {
-            path: dir.join("settings.ini"),
-            file: super::super::file::File::parse(""),
-            opts: Vec::new(),
-            menu: super::super::menu::Menu::default(),
-            manager: None,
-            live: false,
-            applied: false,
-        };
-
-        let prev = std::env::var_os("LARP_FG_BACKEND");
-        // SAFETY: isolated single-var test, restored before returning.
-        unsafe { std::env::set_var("LARP_FG_BACKEND", "streamline") };
-        let shown = STARTS[fg_idx].values[current(&s, fg_idx)].0;
-        let is_fixed = fixed(fg_idx);
-        match prev {
-            Some(v) => unsafe { std::env::set_var("LARP_FG_BACKEND", v) },
-            None => unsafe { std::env::remove_var("LARP_FG_BACKEND") },
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-
-        assert!(is_fixed);
-        assert_eq!(shown, "streamline");
     }
 }
