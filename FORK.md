@@ -1,7 +1,7 @@
 # LarpRTX: how it differs from LarpCity
 
 LarpRTX (`larp-rtx`) is a personal fork of [LarpCity](https://github.com/larpcity/larp), tuned for
-NVIDIA RTX cards with ray tracing on. It is **LarpCity `main` at `869d6b8a` (2026-12-12)** plus the
+NVIDIA RTX cards with ray tracing on. It is **LarpCity `main` at `342140d2` (2026-12-12)** plus the
 changes below, and nothing else: every other file is upstream's. It contains no game files, code
 or assets, and is GPL-3.0-or-later like upstream (see [LICENSE](LICENSE)).
 
@@ -31,8 +31,10 @@ now, so it comes with the base and is no longer listed here.
 | 12 | **Deferred multi-threaded command lists** (`LARP_DEFER_LISTS`, off by default) | Upstream PR [#3863](https://github.com/larpcity/larp/pull/3863), open upstream; ported without its frame generation part | Records command lists on worker threads. |
 | 13 | **A/B switches** | This fork | `LARP_RT_FAST_TRACE` (top-level RT structures built for fast tracing, from vodka; off by default) and `LARP_SEND_AS_PREPARED` (upstream's send-as-prepared path, #3326: on as upstream ships it, `=0` turns it off). With #9 to #12, each can be tried alone, and none of them changes the pipeline cache's identity. |
 | 14 | **Fat LTO, one codegen unit** | This fork | Release builds link the whole program at once. Slower to build. |
+| 15 | **Targeted barriers** (`LARP_TARGETED_BARRIERS`, off by default) | Upstream PR [#3569](https://github.com/larpcity/larp/pull/3569), open upstream; ported onto main, its barrier coalescing left out (main's own is stricter) | The layer's own copy waits and UAV barriers name their buffers instead of draining the GPU. |
+| 16 | **Shared BLAS buffers held once** | Upstream PR [#6124](https://github.com/larpcity/larp/pull/6124), open upstream; taken as is (behaviour-identical, no switch) | Less CPU work each time the set of ray-tracing structures changes. |
 
-Changes 1, 9, 10, 11 and 12 are upstream work; credit for them belongs to their authors.
+Changes 1, 9, 10, 11, 12, 15 and 16 are upstream work; credit for them belongs to their authors.
 
 ## Left out on purpose
 
@@ -71,3 +73,7 @@ a rarer case of its errors still shows up now and then (a GPU-owned buffer taken
 window made earlier). The float shortcuts pass their GPU tests and have run in game for several
 sessions. On the v1.3.0 base, v0.2.0 ran 40 minutes at a 32.4 fps median (RTX 4070, 1080p,
 DLSS Ultra Quality, ray tracing on). This build, on LarpCity main, has not been played yet.
+
+## Possible future experiments
+
+- Upstream PR [#2890](https://github.com/larpcity/larp/pull/2890) (draft): HLSL replacements for two clustered deferred lighting pixel shaders (standard PBR `1cd9bc634417a981`, sheen/fuzz `78a7a69c077ecfdc`). Its author reports +1.1% native fps and 19% / 49% less GPU time on those passes. Not taken yet: still a draft, and replacement shaders need a visual check.

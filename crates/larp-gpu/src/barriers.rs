@@ -913,10 +913,17 @@ impl Read {
             }
         };
         if let Some(twin) = twin {
+            let [from, to] = r.layout;
             // The twin has its own transitions around the generated copy. A
             // global barrier cannot express a depth-to-colour layout change.
-            self.take(Global { sync: r.sync, access: r.access });
-            let [from, to] = r.layout;
+            // With `LARP_TARGETED_BARRIERS` (#3569): the twin is only read and
+            // written in UNORDERED_ACCESS (and its entry/exit copies), so a
+            // non-UAV depth transition (DEPTH_STENCIL_WRITE <-> SHADER_RESOURCE)
+            // takes no global barrier, which would otherwise widen to a
+            // full-GPU cache flush.
+            if !targeted() || from == LAYOUT_UNORDERED_ACCESS || to == LAYOUT_UNORDERED_ACCESS {
+                self.take(Global { sync: r.sync, access: r.access });
+            }
             if to == LAYOUT_UNORDERED_ACCESS && !matches!(from, LAYOUT_UNORDERED_ACCESS | LAYOUT_UNDEFINED) {
                 self.twins.push((true, at, twin, r.sub));
             } else if from == LAYOUT_UNORDERED_ACCESS && !matches!(to, LAYOUT_UNORDERED_ACCESS | LAYOUT_UNDEFINED) {
@@ -1135,6 +1142,98 @@ impl Wait {
             Wait::Dump => stats::SITE_DUMP,
         }
     }
+}
+
+/// `LARP_TARGETED_BARRIERS` (larpcity/larp #3569, off by default): the layer's
+/// own copy waits and UAV barriers name the buffers they order instead of
+/// being global, and a depth twin's non-UAV transitions take no global
+/// barrier. Read once.
+pub(crate) fn targeted() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = larp_core::switch::asked("LARP_TARGETED_BARRIERS").unwrap_or(false);
+        if on {
+            tracing::info!("barriers: copy waits scoped to their buffers (LARP_TARGETED_BARRIERS)");
+        }
+        on
+    })
+}
+
+/// Records a targeted `D3D12_BARRIER_TYPE_BUFFER` barrier for `wait` scoped
+/// strictly to `buffers` (deduplicated by raw COM pointer) instead of a full
+/// global barrier, so unrelated GPU render/RT work is not stalled. Without
+/// [`targeted`], the global barrier of [`wait`] as before.
+pub(crate) fn wait_buffers(
+    list: &HostList,
+    wait: Wait,
+    buffers: &[&windows::Win32::Graphics::Direct3D12::ID3D12Resource],
+) {
+    if !targeted() {
+        self::wait(list, wait);
+        return;
+    }
+    if buffers.is_empty() {
+        return;
+    }
+    let g = wait.global();
+    #[cfg(feature = "diagnostics")]
+    {
+        let line = || format!("wait (ours, {}): {} buffer barriers {}", wait.name(), buffers.len(), g.text());
+        list.note_op(line);
+        recorded(list, wait.site());
+        crate::passes::by(wait.site());
+    }
+    #[repr(C)]
+    struct BufferBarrier {
+        sync: [u32; 2],
+        access: [u32; 2],
+        resource: *mut std::ffi::c_void,
+        offset: u64,
+        size: u64,
+    }
+    const _: () = assert!(
+        std::mem::size_of::<BufferBarrier>()
+            == std::mem::size_of::<windows::Win32::Graphics::Direct3D12::D3D12_BUFFER_BARRIER>()
+    );
+    let mut entries = [const {
+        BufferBarrier {
+            sync: [0; 2],
+            access: [0; 2],
+            resource: std::ptr::null_mut(),
+            offset: 0,
+            size: u64::MAX,
+        }
+    }; 4];
+    let mut count = 0usize;
+    for res in buffers {
+        let raw = res.as_raw();
+        if entries[..count].iter().any(|e| e.resource == raw) {
+            continue;
+        }
+        if count < entries.len() {
+            entries[count] = BufferBarrier {
+                sync: g.sync,
+                access: g.access,
+                resource: raw,
+                offset: 0,
+                size: u64::MAX,
+            };
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return;
+    }
+    let group = D3D12_BARRIER_GROUP {
+        Type: windows::Win32::Graphics::Direct3D12::D3D12_BARRIER_TYPE_BUFFER,
+        NumBarriers: count as u32,
+        Anonymous: D3D12_BARRIER_GROUP_0 {
+            pBufferBarriers: entries.as_ptr().cast(),
+        },
+    };
+    // SAFETY: an open list; `BufferBarrier` matches `D3D12_BUFFER_BARRIER`
+    // layout (checked at compile time) and `buffers` outlive the call.
+    unsafe { list.list7.Barrier(&[group]) };
 }
 
 /// Records the wait `wait` of the layer's own into `list`: its global

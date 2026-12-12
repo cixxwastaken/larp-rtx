@@ -45,10 +45,10 @@ sooner.
 
 | | |
 |---|---|
-| **Base** | LarpCity `main` at `869d6b8a` (2026-12-12), which includes everything earlier LarpRTX versions took from the 1.3.1 pre-release. |
+| **Base** | LarpCity `main` at `342140d2` (2026-12-12), which includes everything earlier LarpRTX versions took from the 1.3.1 pre-release. |
 | **NVIDIA float shortcuts, on by default** | Three exact shortcuts in the shader translator (a fourth, bit 3, on request) (same bits as the full form, checked by GPU tests). `LARP_HOST_FLOAT=0` turns them off. AMD and Intel are unaffected. |
 | **Texture and stability fixes** | The memory-window fix (upstream #392) (stale bytes, title-code crashes), with our review fixes. |
-| **Upstream performance PRs, opt-in** | Batched BC mip detiling (#5479, `LARP_GPU_DETILE`), tile-by-tile alias copies (#5693, `LARP_ALIAS_TILED`), submit ahead (#5706, `LARP_SUBMIT_AHEAD`) and deferred lists (#3863, `LARP_DEFER_LISTS`), each off until set to `1`. |
+| **Upstream performance PRs, opt-in** | Batched BC mip detiling (#5479, `LARP_GPU_DETILE`), tile-by-tile alias copies (#5693, `LARP_ALIAS_TILED`), submit ahead (#5706, `LARP_SUBMIT_AHEAD`) and deferred lists (#3863, `LARP_DEFER_LISTS`) and targeted barriers (#3569, `LARP_TARGETED_BARRIERS`), each off until set to `1`; shared RT structure buffers held once (#6124). |
 | **A/B switches** | `LARP_RT_FAST_TRACE=1` (fast-trace RT structures, from vodka) and `LARP_SEND_AS_PREPARED=0` (turns off upstream's split submissions): each can be tried alone. See [FORK.md](FORK.md). |
 | **No frame generation** | See above. |
 | **No logging unless you ask** | A release build writes no log, no `crashes.log` and starts no stall-watcher thread. Turn it on only when something needs looking into (see [Logging](#logging)). |
