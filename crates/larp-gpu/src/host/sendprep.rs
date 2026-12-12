@@ -298,7 +298,7 @@ pub(crate) fn execute(host: &super::Host, lists: &[This], queue: usize) {
 
 fn execute_locked(host: &super::Host, submitted: &mut [u64; 2], lists: &[This], queue: usize) -> usize {
     let n = lists.len();
-    if n < 2 || (1..n).any(|i| !lists[i].is_null() && lists[..i].contains(&lists[i])) {
+    if !wanted() || n < 2 || (1..n).any(|i| !lists[i].is_null() && lists[..i].contains(&lists[i])) {
         let (taken, order) = crate::list::detach(lists);
         return host.execute_late_locked(submitted, taken, order, queue, [0; 2]);
     }
@@ -412,4 +412,16 @@ mod tests {
         cross[1].reads.push((0xBBB, 0x60000, 0x61000, K_REFRESH));
         assert_eq!(plan_bounds(&cross), vec![0, 2]);
     }
+}
+
+/// `LARP_SEND_AS_PREPARED=1` (LarpRTX, off by default; larpcity/larp #3326):
+/// split a large late submission into closed groups. Off, every submission
+/// goes as one group, as before. Read once.
+fn wanted() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = larp_core::switch::on("LARP_SEND_AS_PREPARED");
+        tracing::info!(on, "split submissions sent as prepared (LARP_SEND_AS_PREPARED)");
+        on
+    })
 }
