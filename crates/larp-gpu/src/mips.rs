@@ -1084,7 +1084,7 @@ pub fn landed(into: Destination, ok: bool) {
         }
         Work::Change { id, shape, hosted, new, cpu, image, origin } => {
             let image = shifted_image(image);
-            let d = detile(&shape, &hosted, new, b.offset, bytes, cpu, image.as_ref(), DETILED_BYTES, kept_check(), true);
+            let d = detile(&shape, &hosted, new, b.offset, bytes, cpu, image.as_ref(), DETILED_BYTES, kept_check(), crate::detile_gpu::wanted());
             (id, d, shape, new, origin)
         }
     };
