@@ -2685,6 +2685,45 @@ fn describe(g: u64, stand_in: u64) -> Result<Described, Refusal> {
     Ok(Described { desc, index_format, vertex_format, transform, indices, vertices, ib, vb, stride, swap })
 }
 
+/// `LARP_RT_FAST_TRACE` (from VODKA, off by default in LarpRTX): builds the
+/// top-level structures (`1`/`tlas`), or those and the bottom levels the
+/// title never updates in place (`all`), with `PREFER_FAST_TRACE` in place
+/// of `PREFER_FAST_BUILD`: slower builds, faster rays. Prebuild and build
+/// both come through [`host_inputs`], so their flags always agree.
+fn fast_trace_flags(top: bool, flags: u32) -> u32 {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mode {
+        Off,
+        TlasOnly,
+        All,
+    }
+    static MODE: std::sync::OnceLock<Mode> = std::sync::OnceLock::new();
+    let mode = *MODE.get_or_init(|| {
+        let mode = match std::env::var("LARP_RT_FAST_TRACE").ok().as_deref().map(str::trim) {
+            Some("1" | "on" | "tlas") => Mode::TlasOnly,
+            Some("all" | "blas") => Mode::All,
+            _ => Mode::Off,
+        };
+        if mode != Mode::Off {
+            tracing::info!(all = mode == Mode::All, "ray tracing: structures built for fast tracing (LARP_RT_FAST_TRACE)");
+        }
+        mode
+    });
+    let allow_update = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE.0 as u32;
+    let promote = match mode {
+        Mode::Off => false,
+        Mode::TlasOnly => top,
+        Mode::All => top || flags & allow_update == 0,
+    };
+    if promote {
+        let fast_build = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD.0 as u32;
+        let fast_trace = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE.0 as u32;
+        (flags & !fast_build) | fast_trace
+    } else {
+        flags
+    }
+}
+
 /// D3D12 inputs of a structure: `count` instances at `instances` for a top level, `geometries`
 /// for a bottom level. The prebuild and the build make theirs here.
 fn host_inputs(
@@ -2700,7 +2739,7 @@ fn host_inputs(
         } else {
             D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL
         },
-        Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS(flags as i32),
+        Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS(fast_trace_flags(top, flags) as i32),
         NumDescs: if top { count } else { geometries.len() as u32 },
         DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
         Anonymous: if top {
