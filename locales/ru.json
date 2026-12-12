@@ -533,7 +533,6 @@
     "share.import_failed": "Не импортировано: {0}",
     "share.imported": "Импорт: применено {0}, пропущено {1}, проигнорировано {2}.",
     "share.restart": "Часть настроек требует перезапуска.",
-    "status.antilag2_frame_generation": "Отключено при генерации кадров.",
     "status.antilag2_next_tick": "Будет передано драйверу на следующем игровом такте.",
     "status.ditto_answers": "DittoSR активен.",
     "status.ditto_version_answers": "{0} активен.",

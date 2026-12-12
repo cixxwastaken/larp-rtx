@@ -536,7 +536,6 @@
         "share.import_failed": "Non importato: {0}",
         "share.imported": "Importate: {0} applicate, {1} saltate, {2} ignorate.",
         "share.restart": "Alcune richiedono un riavvio.",
-        "status.antilag2_frame_generation": "Disattivato durante la generazione di fotogrammi.",
         "status.antilag2_next_tick": "Passato al driver al prossimo tick di gioco del titolo.",
         "status.ditto_answers": "DittoSR risponde.",
         "status.ditto_version_answers": "{0} risponde.",

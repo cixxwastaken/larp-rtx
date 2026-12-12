@@ -138,9 +138,6 @@ pub fn status() -> String {
     if let Some(Err(why)) = API.get() {
         return larp_core::i18n::format("status.not_there", &[why]);
     }
-    if fg_enabled() {
-        return larp_core::i18n::text("status.antilag2_frame_generation").to_owned();
-    }
     match API.get() {
         Some(Ok(_)) if GIVEN.load(Relaxed) == MODE_ON => String::new(),
         _ => larp_core::i18n::text("status.antilag2_next_tick").to_owned(),
@@ -153,19 +150,6 @@ pub(crate) fn should_run(wanted: bool, fg_enabled: bool) -> bool {
 
 fn wanted() -> bool {
     WANTED.load(Relaxed)
-}
-
-/// Whether frames are being generated: the same condition `crate::dlssfg`
-/// takes its generation gate by, so Anti-Lag yields exactly while a
-/// generated frame is pacing the queue.
-///
-/// - larp's own NGX/FSR path: a count was taken at a present
-///   (`generated_each() != 0`);
-/// - Streamline's DLSS-G: it owns the frame generation and a count is asked
-///   for (`slfg::live() && dlssfg::asked_count() != 0`), since that backend
-///   generates at each present without a count of ours.
-fn fg_enabled() -> bool {
-    false // LarpRTX: no frame generation
 }
 
 /// The driver's interface, or why there is none; looked for at the first
@@ -237,7 +221,7 @@ pub fn tick_start() {
     if !wanted && GIVEN.load(Relaxed) != MODE_ON {
         return;
     }
-    let run = should_run(wanted, fg_enabled());
+    let run = should_run(wanted, false);
     let mode = if run { MODE_ON } else { MODE_OFF };
     let _one = GIVING.lock().unwrap_or_else(PoisonError::into_inner);
     let given = GIVEN.load(Relaxed);
