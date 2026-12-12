@@ -45,24 +45,24 @@ sooner.
 
 | | |
 |---|---|
-| **Base** | LarpCity v1.3.0, plus selected changes from the LarpCity v1.3.1 pre-release (rc.4). |
+| **Base** | LarpCity `main` at `869d6b8a` (2026-12-12), which includes everything earlier LarpRTX versions took from the 1.3.1 pre-release. |
 | **NVIDIA float shortcuts, on by default** | Four exact shortcuts in the shader translator (same bits as the full form, checked by GPU tests). `LARP_HOST_FLOAT=0` turns them off. AMD and Intel are unaffected. |
-| **Texture and stability fixes** | The mesh-shader stale-data fix (missing or flickering textures) and the memory-window fix (stale bytes, title-code crashes), with our review fixes. |
-| **1.3.1 NVIDIA and performance work** (v0.2.0) | Shader optimizer passes, no duplicate shader compiles, a proper wait instead of a fence spin, exact tiled shadows on NVIDIA, ray-tracing fixes, leaf and foliage fixes. |
-| **1.3.1 input, settings, weather and launcher features** (v0.2.1) | See [What's new in v0.2.1](#whats-new-in-v021). |
-| **No frame generation** (v0.2.1) | See above. |
+| **Texture and stability fixes** | The memory-window fix (upstream #392) (stale bytes, title-code crashes), with our review fixes. |
+| **Upstream performance PRs** | Batched BC mip detiling (#5479) and tile-by-tile alias copies (#5693) on; submit ahead (#5706) and deferred lists (#3863) as opt-in switches. |
+| **A/B switches, off by default** | `LARP_GPU_DETILE`, `LARP_ALIAS_TILED`, `LARP_RT_FAST_TRACE`, `LARP_SEND_AS_PREPARED`, `LARP_SUBMIT_AHEAD`, `LARP_DEFER_LISTS`: each can be tried alone. See [FORK.md](FORK.md). |
+| **No frame generation** | See above. |
 | **No logging unless you ask** | A release build writes no log, no `crashes.log` and starts no stall-watcher thread. Turn it on only when something needs looking into (see [Logging](#logging)). |
-| **LarpRTX naming** (v0.2.1) | The `F10` menu, window title, log and launcher say LarpRTX. The program and its files keep their names: `larp.exe`, the `Larp\` folder, `settings.ini` and every `LARP_*` variable. |
+| **LarpRTX naming** | The `F10` menu, window title, log and launcher say LarpRTX. The program and its files keep their names: `larp.exe`, the `Larp\` folder, `settings.ini` and every `LARP_*` variable. |
 
 Measured on an RTX 4070 (12 GB) with a Ryzen 7 7800X3D, 1080p, DLSS Ultra Quality, ray tracing on:
-v0.2.0 ran 40 minutes at a 32.4 fps median and 28.2 fps at the 95th percentile, the same frame
-rate as v0.1.0 with less CPU time per frame (4.2 ms preparing).
+On the v1.3.0 base, v0.2.0 ran 40 minutes at a 32.4 fps median and 28.2 fps at the 95th percentile, the same frame
+rate as v0.1.0 with less CPU time per frame (4.2 ms preparing). The build on LarpCity main has not been measured yet.
 
 ---
 
-## What's new in v0.2.1
+## From LarpCity 1.3.1 (now in the base)
 
-Taken from LarpCity 1.3.1 (rc.4), commit by commit; credit belongs to their LarpCity authors.
+These came to LarpRTX v0.2.1 from the 1.3.1 pre-release and are part of LarpCity main now; credit belongs to their LarpCity authors.
 
 - **Input:** keyboard-driving switch takes effect live; configurable right-stick keyboard keys in
   `F10`; every keyboard and mouse press arrives through hitches; DualSense triggers read fully
@@ -182,7 +182,7 @@ The guides in `docs\` are LarpCity's, updated where LarpRTX differs.
 
 ## Building from source
 
-Requirements: Windows 10/11 x64, Rust (`stable`), Visual Studio 2022 C++ Build Tools and the
+Requirements: Windows 10/11 x64, Rust through rustup (the version pinned in `rust-toolchain.toml`), Visual Studio 2022 C++ Build Tools and the
 Windows 10/11 SDK (`dxc.exe`).
 
 ```powershell
