@@ -178,3 +178,24 @@ mod tests {
         }
     }
 }
+
+/// Buffer objects' and taken buffers' copies in card memory the CPU maps,
+/// written at the title's events (`LARP_BUFOBJ_MAPPED`; LarpRTX A/B, off
+/// unless `1` / `on`; `crate::shadow` `upload_mapped_for`): no upload
+/// memory, no copy on the copy queue, no host queue waiting for one. Where
+/// the host has no such memory (no Resizable BAR) the copies stay. Ported
+/// from ka1qux/clancy-larp b7352bf0 (`CLANCY_BUFOBJ_MAPPED`, on there),
+/// measured there on an RX 7800 XT: the card idle behind the copy queue
+/// 0.33 -> 0.003 ms a frame, about 3% more fps at 1280x720.
+#[inline]
+pub(crate) fn bufobj_mapped() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = larp_core::switch::asked("LARP_BUFOBJ_MAPPED") == Some(true);
+        tracing::info!(
+            on,
+            "perf: buffer objects' and taken buffers' copies in card memory the CPU maps (LARP_BUFOBJ_MAPPED)"
+        );
+        on
+    })
+}
