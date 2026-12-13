@@ -172,6 +172,10 @@ struct Ready {
     counts_gpu: u64,
     #[cfg(feature = "diagnostics")]
     counts_data: usize,
+    /// Release builds: the instance pass's count of instances naming no host structure, in
+    /// memory the CPU maps (LarpRTX, `crate::shortcuts`; `counts` is the card's own there).
+    #[cfg(not(feature = "diagnostics"))]
+    misses: (ID3D12Resource, u64, usize),
     copies: Copies,
 }
 
@@ -260,6 +264,16 @@ fn make_ready() -> Option<Ready> {
         CountsHeap::CpuShared => unreachable!(),
     };
     crate::host::name(&counts, || "host ray tracing counts".into());
+    #[cfg(not(feature = "diagnostics"))]
+    let misses = {
+        let (buffer, data) = host.shared_buffer(crate::hostmem::Pool::RayTracing, 256)?;
+        // SAFETY: the mapping of a buffer of 256 bytes.
+        unsafe { std::ptr::write_bytes(data, 0, 256) };
+        crate::host::name(&buffer, || "host ray tracing misses".into());
+        // SAFETY: a live buffer owned by `Ready`.
+        let gpu = unsafe { buffer.GetGPUVirtualAddress() };
+        (buffer, gpu, data as usize)
+    };
     let empty = make_empty(host, &device)?;
     // SAFETY: live buffers owned by `Ready` for the process lifetime.
     let empty_gpu = unsafe { empty.GetGPUVirtualAddress() };
@@ -274,6 +288,8 @@ fn make_ready() -> Option<Ready> {
         counts_gpu,
         #[cfg(feature = "diagnostics")]
         counts_data,
+        #[cfg(not(feature = "diagnostics"))]
+        misses,
         copies,
     })
 }
@@ -508,6 +524,7 @@ fn allocate(len: u64, triangles: u64, array: bool) -> Option<Arc<Range>> {
     });
     if r.is_none() {
         POS[if array { X_ARRAYS_REFUSED } else { X_REFUSED }].fetch_add(1, Ordering::Relaxed);
+        crate::shortcuts::RT_NO_ROOM.fetch_add(1, Ordering::Relaxed);
     }
     r
 }
@@ -840,6 +857,7 @@ impl Refusal {
     /// A build refused.
     fn count(self) {
         C[C_REFUSED + self.index()].fetch_add(1, Ordering::Relaxed);
+        crate::shortcuts::RT_REFUSED.fetch_add(1, Ordering::Relaxed);
     }
 
     /// A prebuild answered 0.
@@ -3338,17 +3356,22 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             l.list.SetComputeRootShaderResourceView(2, table_gpu);
             l.list.SetComputeRootShaderResourceView(3, offsets_gpu);
             l.list.SetComputeRootUnorderedAccessView(4, out.GetGPUVirtualAddress());
-            l.list.SetComputeRootUnorderedAccessView(
-                5,
-                ready.counts_gpu + u64::from(larp_shader::emit::sites::RT_COUNTS) * 4,
-            );
+            #[cfg(feature = "diagnostics")]
+            let misses_gpu = ready.counts_gpu + u64::from(larp_shader::emit::sites::RT_COUNTS) * 4;
+            #[cfg(not(feature = "diagnostics"))]
+            let misses_gpu = ready.misses.1;
+            l.list.SetComputeRootUnorderedAccessView(5, misses_gpu);
             l.list.SetComputeRootUnorderedAccessView(6, array_gpu);
             // The array and counts may be written again in place: order writes into
             // `ready.copies.pool` and `ready.counts` without a global UAV barrier.
             l.list.ResourceBarrier(&[uav_barrier_for(&ready.copies.pool), uav_barrier_for(&ready.counts)]);
+            #[cfg(not(feature = "diagnostics"))]
+            l.list.ResourceBarrier(&[uav_barrier_for(&ready.misses.0)]);
             l.list.Dispatch(job.count.div_ceil(64), 1, 1);
         }
         l.keep(&ready.counts);
+        #[cfg(not(feature = "diagnostics"))]
+        l.keep(&ready.misses.0);
         POS[X_ARRAYS].fetch_add(1, Ordering::Relaxed);
         passes = true;
         tables.push((k, (out.clone(), holds, ranges)));
@@ -3358,6 +3381,8 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         let mut barriers = Vec::with_capacity(written.len() + 2);
         barriers.push(uav_barrier_for(&ready.copies.pool));
         barriers.push(uav_barrier_for(&ready.counts));
+        #[cfg(not(feature = "diagnostics"))]
+        barriers.push(uav_barrier_for(&ready.misses.0));
         barriers.extend(written.iter().map(|w| {
             transition(w, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
         }));
@@ -6487,4 +6512,20 @@ mod barrier_after_copies_tests {
     fn other_vendors_under_wine_put_none() {
         assert!(!barrier_after_copies(true, true, false));
     }
+}
+
+/// Instances the card found naming no host structure (given mask 0: rays
+/// pass them), since the start (LarpRTX, `crate::shortcuts`): the patch
+/// pass's counter, which only grows. `None` before ray tracing runs.
+pub(crate) fn instances_without_structure() -> Option<u64> {
+    let ready = made()?;
+    // SAFETY: the counts buffer's mapping, COUNTS_DWORDS dwords; shaders add to it while it
+    // is read (a count may be one behind).
+    #[cfg(feature = "diagnostics")]
+    let at = (ready.counts_data as *const u32).wrapping_add(larp_shader::emit::sites::RT_COUNTS as usize);
+    #[cfg(not(feature = "diagnostics"))]
+    let at = ready.misses.2 as *const u32;
+    // SAFETY: as above, or the misses buffer's mapping of 256 bytes.
+    let n = unsafe { at.read_volatile() };
+    Some(u64::from(n))
 }

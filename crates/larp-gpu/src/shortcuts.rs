@@ -9,6 +9,8 @@
 //!   (`crate::queue`): a fence's, and a memory value's;
 //! - mesh dispatches whose group count is in GPU memory, dropped, and those
 //!   with y or z groups, run with their x groups alone (`crate::list`);
+//! - ray tracing: instances naming no host structure (given mask 0),
+//!   structure builds refused, and copies refused for want of room;
 //! - translated loops stopped by the iteration limit, counted only where
 //!   `LARP_LOOP_REPORT` is on (`crate::loopreport`): the count needs the
 //!   shaders translated with it.
@@ -40,6 +42,13 @@ pub(crate) static CLAMP_CHANGED: AtomicU64 = AtomicU64::new(0);
 /// records ran empty).
 pub(crate) static BUDGET_FULL: AtomicU64 = AtomicU64::new(0);
 
+/// Ray-tracing structure builds refused (`crate::rt`'s `Refusal`: a
+/// format, an alignment, no host copy, ...): rays miss what they hold.
+pub(crate) static RT_REFUSED: AtomicU64 = AtomicU64::new(0);
+/// Positions or instance arrays refused for want of room: their
+/// structures go unbuilt.
+pub(crate) static RT_NO_ROOM: AtomicU64 = AtomicU64::new(0);
+
 /// Adds what the frame-rate line took since the last one.
 pub(crate) fn add_dropped(draws: u64, indirect: u64) {
     DRAWS.fetch_add(draws, Relaxed);
@@ -56,7 +65,8 @@ pub(crate) fn line() {
         "shortcuts since the start: draws and dispatches not run {}, indirect executions dropped {}; waits run past \
          unmet at a present: fence {}, memory value {}; mesh dispatches: indirect ones dropped {}, ones with y or z \
          groups run as x only {}; indirect records whose counts the clamp changed {}, list runs out of indirect \
-         budget {}; loops stopped by the iteration limit {loops}",
+         budget {}; ray tracing: instances naming no host structure (rays pass them) {}, structure builds refused {}, \
+         refused for want of room {}; loops stopped by the iteration limit {loops}",
         DRAWS.load(Relaxed),
         INDIRECT.load(Relaxed),
         PRESENT_FENCES.load(Relaxed),
@@ -65,5 +75,8 @@ pub(crate) fn line() {
         MESH_YZ.load(Relaxed),
         CLAMP_CHANGED.load(Relaxed),
         BUDGET_FULL.load(Relaxed),
+        crate::rt::instances_without_structure().map_or_else(|| "not running".to_owned(), |n| n.to_string()),
+        RT_REFUSED.load(Relaxed),
+        RT_NO_ROOM.load(Relaxed),
     );
 }
