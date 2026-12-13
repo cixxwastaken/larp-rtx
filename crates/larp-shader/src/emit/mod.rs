@@ -201,7 +201,8 @@ pub fn loop_report() -> bool {
 }
 
 fn w32_requested(value: Option<&std::ffi::OsStr>) -> bool {
-    larp_core::switch::asked_in("LARP_W32_BARRIER_OPT", value) == Some(true)
+    // LarpRTX: on unless turned off (LarpCity #772 ships it opt-in).
+    larp_core::switch::asked_in("LARP_W32_BARRIER_OPT", value) != Some(false)
 }
 
 #[cfg(test)]
@@ -227,7 +228,7 @@ pub fn ushort_mod4() -> bool {
     *ON.get_or_init(|| larp_core::switch::asked("LARP_USHORT_MOD4") == Some(true))
 }
 
-/// `LARP_W32_BARRIER_OPT` (opt-in, default off / `0`; `1`/`on`/`true`/`yes` enables):
+/// `LARP_W32_BARRIER_OPT` (LarpRTX: on by default; `0`/`off`/`false`/`no` turns it off):
 /// compiler-level Wave32 dead `barrier(9)` and redundant LDS synchronization
 /// elimination (intra-block covered/RAR/dead-tail TGSM barriers in
 /// `bitcode::opt::W34_BARRIERS`, same-constant full-word `ds_write` and identical
@@ -3075,14 +3076,14 @@ mod w32_switch_tests {
     use super::*;
 
     #[test]
-    fn w32_barrier_opt_defaults_off_and_honors_enable_values() {
-        assert!(!w32_requested(None));
-        assert!(!w32_requested(Some("".as_ref())));
+    fn w32_barrier_opt_defaults_on_and_honors_disable_values() {
+        assert!(w32_requested(None));
+        assert!(w32_requested(Some("".as_ref())));
         assert!(!w32_requested(Some("0".as_ref())));
         assert!(!w32_requested(Some("off".as_ref())));
         assert!(!w32_requested(Some("FALSE".as_ref())));
         assert!(!w32_requested(Some(" no ".as_ref())));
-        assert!(!w32_requested(Some("invalid".as_ref())));
+        assert!(w32_requested(Some("invalid".as_ref())));
         assert!(w32_requested(Some("1".as_ref())));
         assert!(w32_requested(Some("on".as_ref())));
         assert!(w32_requested(Some("TRUE".as_ref())));

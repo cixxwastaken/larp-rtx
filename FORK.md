@@ -1,7 +1,7 @@
 # LarpRTX: how it differs from LarpCity
 
 LarpRTX (`larp-rtx`) is a personal fork of [LarpCity](https://github.com/larpcity/larp), tuned for
-NVIDIA RTX cards with ray tracing on. It is **LarpCity `main` at `342140d2` (2026-12-12)** plus the
+NVIDIA RTX cards with ray tracing on. It is **LarpCity `main` at `0e8a70cc` (2026-12-13)** plus the
 changes below, and nothing else: every other file is upstream's. It contains no game files, code
 or assets, and is GPL-3.0-or-later like upstream (see [LICENSE](LICENSE)).
 
@@ -32,9 +32,12 @@ now, so it comes with the base and is no longer listed here.
 | 13 | **A/B switches** | This fork | `LARP_RT_FAST_TRACE` (top-level RT structures built for fast tracing, from vodka; off by default) and `LARP_SEND_AS_PREPARED` (upstream's send-as-prepared path, #3326: on as upstream ships it, `=0` turns it off). With #9 to #12, each can be tried alone, and none of them changes the pipeline cache's identity. |
 | 14 | **Fat LTO, one codegen unit** | This fork | Release builds link the whole program at once. Slower to build. |
 | 15 | **Targeted barriers** (`LARP_TARGETED_BARRIERS`, off by default) | Upstream PR [#3569](https://github.com/larpcity/larp/pull/3569), open upstream; ported onto main, its barrier coalescing left out (main's own is stricter) | The layer's own copy waits and UAV barriers name their buffers instead of draining the GPU. |
-| 16 | **Shared BLAS buffers held once** | Upstream PR [#6124](https://github.com/larpcity/larp/pull/6124), open upstream; taken as is (behaviour-identical, no switch) | Less CPU work each time the set of ray-tracing structures changes. |
+| 16 | **Shared BLAS buffers held once** | Upstream PR [#6124](https://github.com/larpcity/larp/pull/6124), now merged into LarpCity main (behaviour-identical, no switch) | Less CPU work each time the set of ray-tracing structures changes. |
+| 17 | **Fewer shader sync points on NVIDIA** (`LARP_W32_BARRIER_OPT`, **on by default**; `0` turns it off) | Upstream PR [#772](https://github.com/larpcity/larp/pull/772), open and opt-in upstream; taken as is, default turned on here | On 32-lane cards, removes group barriers and repeated LDS writes the console's 64-lane shaders need but a 32-lane host does not. Measured: lighting 6.9 to 6.2 ms per frame, two heavy compute shaders about half their time; same picture. |
+| 18 | **Masked-select elision** (`LARP_SHADER_OPT=1151`, off by default) | Upstream PR [#3505](https://github.com/larpcity/larp/pull/3505), open upstream | Removes selects whose false value is never seen. No measurable gain on top of #772. |
+| 19 | **16-bit loads without the straddle load** (`LARP_USHORT_MOD4`, off by default) | Upstream PR [#5517](https://github.com/larpcity/larp/pull/5517), open upstream (always on there); behind a switch here | Skips the second dword of a 16-bit buffer access proven not to cross one. No measurable gain on top of #772. |
 
-Changes 1, 9, 10, 11, 12, 15 and 16 are upstream work; credit for them belongs to their authors.
+Changes 1, 9, 10, 11, 12 and 15 to 19 are upstream work; credit for them belongs to their authors.
 
 ## Left out on purpose
 
