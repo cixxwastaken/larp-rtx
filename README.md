@@ -45,7 +45,8 @@ sooner.
 
 | | |
 |---|---|
-| **Base** | LarpCity `main` at `342140d2` (2026-12-12), which includes everything earlier LarpRTX versions took from the 1.3.1 pre-release. |
+| **Base** | LarpCity `main` at `0e8a70cc` (2026-12-13), which includes everything earlier LarpRTX versions took from the 1.3.1 pre-release. |
+| **Fewer shader sync points on NVIDIA, on by default** | Upstream PR #772 (opt-in there): removes group barriers and repeated shared-memory writes that the console's 64-lane shaders need and a 32-lane card does not. Same picture; lighting about 0.6 ms a frame cheaper. `LARP_W32_BARRIER_OPT=0` turns it off. |
 | **NVIDIA float shortcuts, on by default** | Three exact shortcuts in the shader translator (a fourth, bit 3, on request) (same bits as the full form, checked by GPU tests). `LARP_HOST_FLOAT=0` turns them off. AMD and Intel are unaffected. |
 | **Texture and stability fixes** | The memory-window fix (upstream #392) (stale bytes, title-code crashes), with our review fixes. |
 | **Upstream performance PRs, opt-in** | Batched BC mip detiling (#5479, `LARP_GPU_DETILE`), tile-by-tile alias copies (#5693, `LARP_ALIAS_TILED`), submit ahead (#5706, `LARP_SUBMIT_AHEAD`) and deferred lists (#3863, `LARP_DEFER_LISTS`) and targeted barriers (#3569, `LARP_TARGETED_BARRIERS`), each off until set to `1`; shared RT structure buffers held once (#6124). |
@@ -58,7 +59,9 @@ Measured on an RTX 4070 (12 GB) with a Ryzen 7 7800X3D, 1080p, DLSS Ultra Qualit
 On the v1.3.0 base, v0.2.0 ran 40 minutes at a 32.4 fps median and 28.2 fps at the 95th percentile, the same frame
 rate as v0.1.0 with less CPU time per frame (4.2 ms preparing). v0.3.0, on LarpCity main, drove the same route at
 33 to 35 fps median over four sessions (v0.2.1: 34.2), with 2.5 to 3.1 ms preparing instead of 3.8: the same frame
-rate, which the GPU sets, with less CPU time per frame.
+rate, which the GPU sets, with less CPU time per frame. v0.3.1 (a visual stability hotfix on LarpCity main
+of 2026-12-13) drove it at 34.2 fps median with fewer dips: 29.7 fps at the 5th percentile against 27.6, and 2.9 ms
+preparing against 3.3. The card is about 96% busy there, so the frame rate stays where the GPU sets it.
 
 ---
 
