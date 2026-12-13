@@ -405,7 +405,7 @@ fn present_x_keeps_other_fence_waits() {
 }
 
 #[test]
-fn present_x_overrides_only_its_own_wait() {
+fn present_x_waits_for_its_own_fence_wait() {
     let _guard = QUEUE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
     let producer = fence();
     let presenting_done = fence();
@@ -428,18 +428,28 @@ fn present_x_overrides_only_its_own_wait() {
         (0, 0)
     );
 
+    // LarpRTX: the present does not run its queue past the unmet wait; it
+    // waits until the producer signals (here from another thread, later),
+    // and then everything behind the fence runs.
+    // SAFETY: as in `fence_signal`.
+    let signal: extern "system" fn(This, u64) -> i32 = unsafe { transmute(producer.slot(10)) };
+    let at = producer.0 as usize;
+    let writer = std::thread::spawn(move || {
+        sleep(Duration::from_millis(30));
+        assert_eq!(signal(at as This, 1), S_OK);
+    });
+    let began = Instant::now();
     present_x(&presenting);
+    let waited = began.elapsed();
+    writer.join().unwrap();
     let after_present = (completed(&presenting_done), completed(&consumer_done));
     let progress_at_present = completed(&progress);
-    assert_eq!(completed(&producer), 0);
-    fence_signal(&producer, 1);
-    let after_producer = (completed(&presenting_done), completed(&consumer_done));
     println!(
-        "(presenting, consumer): {after_present:?} after PresentX with progress {progress_at_present}, {after_producer:?} after Signal(F, 1)"
+        "(presenting, consumer): {after_present:?} after PresentX, which waited {waited:?}, with progress {progress_at_present}"
     );
-    assert_eq!(after_present, (5, 0));
+    assert!(waited >= Duration::from_millis(20), "the present returned before its queue's wait was met");
+    assert_eq!(after_present, (5, 7));
     assert_eq!(progress_at_present, 3);
-    assert_eq!(after_producer, (5, 7));
 }
 
 #[test]

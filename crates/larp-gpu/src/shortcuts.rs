@@ -5,8 +5,8 @@
 //! - draws, mesh dispatches and dispatches not run on the host
 //!   (`crate::draw`: no host pipeline, among others), and indirect
 //!   executions dropped (`crate::list`);
-//! - waits a present lets the presenting queue past unmet
-//!   (`crate::queue`): a fence's, and a memory value's;
+//! - presents that waited for the presenting queue's waits to be met
+//!   (`crate::queue`: none is passed unmet), and the longest such wait;
 //! - mesh dispatches whose group count is in GPU memory, dropped, and those
 //!   with y or z groups, run with their x groups alone (`crate::list`);
 //! - ray tracing: instances naming no host structure (given mask 0),
@@ -25,10 +25,10 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 static DRAWS: AtomicU64 = AtomicU64::new(0);
 /// Indirect executions dropped, since the start.
 static INDIRECT: AtomicU64 = AtomicU64::new(0);
-/// Fence waits a present ran the presenting queue past, unmet.
-pub(crate) static PRESENT_FENCES: AtomicU64 = AtomicU64::new(0);
-/// Memory-value waits a present ran the presenting queue past, unmet.
-pub(crate) static PRESENT_VALUES: AtomicU64 = AtomicU64::new(0);
+/// Presents that waited for the presenting queue's fences or memory values.
+pub(crate) static PRESENT_WAITED: AtomicU64 = AtomicU64::new(0);
+/// The longest such wait, microseconds.
+pub(crate) static PRESENT_WAITED_US: AtomicU64 = AtomicU64::new(0);
 /// `DispatchMeshX` with indirect arguments, dropped.
 pub(crate) static MESH_INDIRECT: AtomicU64 = AtomicU64::new(0);
 /// `DispatchMesh` with y or z groups, run with x groups only.
@@ -62,15 +62,15 @@ pub(crate) fn line() {
         None => "not counted (LARP_LOOP_REPORT=1 counts them)".to_owned(),
     };
     tracing::info!(
-        "shortcuts since the start: draws and dispatches not run {}, indirect executions dropped {}; waits run past \
-         unmet at a present: fence {}, memory value {}; mesh dispatches: indirect ones dropped {}, ones with y or z \
+        "shortcuts since the start: draws and dispatches not run {}, indirect executions dropped {}; presents that \
+         waited for their queue's waits {} (longest {:.1} ms; none is run past unmet); mesh dispatches: indirect ones dropped {}, ones with y or z \
          groups run as x only {}; indirect records whose counts the clamp changed {}, list runs out of indirect \
          budget {}; ray tracing: instances naming no host structure (rays pass them) {}, structure builds refused {}, \
          refused for want of room {}; loops stopped by the iteration limit {loops}",
         DRAWS.load(Relaxed),
         INDIRECT.load(Relaxed),
-        PRESENT_FENCES.load(Relaxed),
-        PRESENT_VALUES.load(Relaxed),
+        PRESENT_WAITED.load(Relaxed),
+        PRESENT_WAITED_US.load(Relaxed) as f64 / 1000.0,
         MESH_INDIRECT.load(Relaxed),
         MESH_YZ.load(Relaxed),
         CLAMP_CHANGED.load(Relaxed),
