@@ -14893,10 +14893,12 @@ impl HostList {
                 BUDGET_SPENT[0].fetch_max(spent, Ordering::Relaxed);
                 if spent >= 1 << 27 {
                     BUDGET_SPENT[1].fetch_add(1, Ordering::Relaxed);
+                    crate::shortcuts::BUDGET_FULL.fetch_add(1, Ordering::Relaxed);
                 }
                 for (k, note) in CLAMP_NOTES.iter().enumerate() {
                     note.fetch_add(u64::from(words.add(5 + k).read_volatile()), Ordering::Relaxed);
                 }
+                crate::shortcuts::CLAMP_CHANGED.fetch_add(u64::from(words.add(5).read_volatile()), Ordering::Relaxed);
                 // Words 7 and 8: the check of records executed as made
                 // (`crate::indirect::record_check`).
                 #[cfg(feature = "diagnostics")]
@@ -16858,9 +16860,11 @@ impl Meter {
         let [back_ms, back_mb] = [0, 1].map(|i| {
             COPY_BACK[i].swap(0, Ordering::Relaxed) as f64 / [1e3, 1e6][i] / frames
         });
-        let dropped = crate::draw::take_dropped() as f64 / frames;
+        let dropped = crate::draw::take_dropped();
         self.plots.taken(&TAKEN_EACH_SECOND);
-        let indirect = crate::list::take_indirect() as f64 / frames;
+        let indirect = crate::list::take_indirect();
+        crate::shortcuts::add_dropped(dropped, indirect);
+        let (dropped, indirect) = (dropped as f64 / frames, indirect as f64 / frames);
         let mesh_largest = MESH_GROUPS[0].swap(0, Ordering::Relaxed);
         let mesh_groups = MESH_GROUPS[1].swap(0, Ordering::Relaxed) as f64 / frames;
         let [spent, full] = [0, 1].map(|i| BUDGET_SPENT[i].swap(0, Ordering::Relaxed));
@@ -17145,6 +17149,8 @@ impl Meter {
                 tracing::info!("{line}");
             }
             crate::reflex::line();
+            crate::loopreport::report();
+            crate::shortcuts::line();
             if let Some(line) = pipelines_line(crate::pipeline::since_report()) {
                 tracing::info!("{line}");
             }

@@ -2664,6 +2664,7 @@ mod state {
         let _zone = larp_tracy::zone_fine!("list: mesh dispatch");
         super::count_draw();
         if y * z != 1 {
+            crate::shortcuts::MESH_YZ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| tracing::warn!(x, y, z, "mesh dispatches: one with y or z groups; only x is run (said once)"));
         }
@@ -2682,6 +2683,7 @@ mod state {
         let _zone = larp_tracy::zone_fine!("list: mesh dispatch");
         super::count_draw();
         if indirect != 0 {
+            crate::shortcuts::MESH_INDIRECT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| tracing::warn!("mesh dispatches: an indirect one dropped (said once)"));
             return;

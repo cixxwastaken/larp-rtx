@@ -431,7 +431,21 @@ fn drain_held_with(presenting: Option<usize>, mut on_pix: impl FnMut(&Queue, Pix
                     Some(_) => None,
                 };
                 match held.remove(0) {
-                    Held::Wait(..) => {}
+                    Held::Wait(fence, value) => {
+                        // Passed at a present without being met (LarpRTX: counted,
+                        // `crate::shortcuts`, and said as a memory value's is).
+                        if force && crate::fence::value(fence.as_this()) < value {
+                            crate::shortcuts::PRESENT_FENCES.fetch_add(1, Ordering::Relaxed);
+                            static SEEN: AtomicU64 = AtomicU64::new(0);
+                            if SEEN.fetch_add(1, Ordering::Relaxed) < 16 {
+                                tracing::warn!(
+                                    queue = format_args!("{q:#x}"),
+                                    value,
+                                    "queues: a wait for a fence was not met at a present; the queue runs on"
+                                );
+                            }
+                        }
+                    }
                     Held::Value(wait) => {
                         // The part behind the wait goes behind the write
                         // that meets it, on whichever host queue.
@@ -445,6 +459,7 @@ fn drain_held_with(presenting: Option<usize>, mut on_pix: impl FnMut(&Queue, Pix
                         // Passed at a present without being met: what the
                         // queue stood at.
                         if force && met.is_none() {
+                            crate::shortcuts::PRESENT_VALUES.fetch_add(1, Ordering::Relaxed);
                             static SEEN: AtomicU64 = AtomicU64::new(0);
                             if SEEN.fetch_add(1, Ordering::Relaxed) < 16 {
                                 tracing::warn!(

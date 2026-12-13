@@ -111,3 +111,14 @@ pub(crate) fn report() {
          since the last report, entries read in the middle of a store"
     );
 }
+
+/// The loops found stopped by the limit since the start, and their
+/// programs (LarpRTX, `crate::shortcuts`): `None` with the switch off.
+pub(crate) fn totals() -> Option<(usize, usize)> {
+    if !larp_shader::emit::loop_report() {
+        return None;
+    }
+    let found = FOUND.lock().unwrap_or_else(|e| e.into_inner());
+    let programs = found.keys().map(|k| k.0).collect::<std::collections::BTreeSet<_>>().len();
+    Some((found.len(), programs))
+}

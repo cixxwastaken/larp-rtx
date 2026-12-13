@@ -116,10 +116,10 @@ mod host;
 pub mod nvapi;
 mod indirect;
 pub mod list;
-#[cfg(feature = "diagnostics")]
 mod loopreport;
 pub mod object;
 pub mod overlay;
+mod shortcuts;
 mod output_mode;
 pub mod pipeline;
 mod primitive;

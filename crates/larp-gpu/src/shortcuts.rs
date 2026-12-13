@@ -1,0 +1,69 @@
+//! Totals since the start of the shortcuts LarpRTX inherits from LarpCity
+//! (LarpRTX), said with every frame-rate line so a run's last line is the
+//! whole run's count, for a reviewer to check each one never fired:
+//!
+//! - draws, mesh dispatches and dispatches not run on the host
+//!   (`crate::draw`: no host pipeline, among others), and indirect
+//!   executions dropped (`crate::list`);
+//! - waits a present lets the presenting queue past unmet
+//!   (`crate::queue`): a fence's, and a memory value's;
+//! - mesh dispatches whose group count is in GPU memory, dropped, and those
+//!   with y or z groups, run with their x groups alone (`crate::list`);
+//! - translated loops stopped by the iteration limit, counted only where
+//!   `LARP_LOOP_REPORT` is on (`crate::loopreport`): the count needs the
+//!   shaders translated with it.
+//!
+//! Each count is an atomic add on a path that is not taken in a normal
+//! frame: nothing is measured or sent, and the line is in the log only
+//! where logging is on.
+
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+/// Draws, mesh dispatches and dispatches not run, since the start.
+static DRAWS: AtomicU64 = AtomicU64::new(0);
+/// Indirect executions dropped, since the start.
+static INDIRECT: AtomicU64 = AtomicU64::new(0);
+/// Fence waits a present ran the presenting queue past, unmet.
+pub(crate) static PRESENT_FENCES: AtomicU64 = AtomicU64::new(0);
+/// Memory-value waits a present ran the presenting queue past, unmet.
+pub(crate) static PRESENT_VALUES: AtomicU64 = AtomicU64::new(0);
+/// `DispatchMeshX` with indirect arguments, dropped.
+pub(crate) static MESH_INDIRECT: AtomicU64 = AtomicU64::new(0);
+/// `DispatchMesh` with y or z groups, run with x groups only.
+pub(crate) static MESH_YZ: AtomicU64 = AtomicU64::new(0);
+
+/// Indirect records (draws, dispatches, mesh dispatches) whose counts the
+/// clamp changed: emptied or bounded, by the record or the list's budget
+/// (`crate::indirect`, noted on the card, read a run late).
+pub(crate) static CLAMP_CHANGED: AtomicU64 = AtomicU64::new(0);
+/// Runs of a list that spent all of its indirect budget (their later
+/// records ran empty).
+pub(crate) static BUDGET_FULL: AtomicU64 = AtomicU64::new(0);
+
+/// Adds what the frame-rate line took since the last one.
+pub(crate) fn add_dropped(draws: u64, indirect: u64) {
+    DRAWS.fetch_add(draws, Relaxed);
+    INDIRECT.fetch_add(indirect, Relaxed);
+}
+
+/// The line, with the loop report's totals when it is on.
+pub(crate) fn line() {
+    let loops = match crate::loopreport::totals() {
+        Some((loops, programs)) => format!("{loops} (in {programs} programs)"),
+        None => "not counted (LARP_LOOP_REPORT=1 counts them)".to_owned(),
+    };
+    tracing::info!(
+        "shortcuts since the start: draws and dispatches not run {}, indirect executions dropped {}; waits run past \
+         unmet at a present: fence {}, memory value {}; mesh dispatches: indirect ones dropped {}, ones with y or z \
+         groups run as x only {}; indirect records whose counts the clamp changed {}, list runs out of indirect \
+         budget {}; loops stopped by the iteration limit {loops}",
+        DRAWS.load(Relaxed),
+        INDIRECT.load(Relaxed),
+        PRESENT_FENCES.load(Relaxed),
+        PRESENT_VALUES.load(Relaxed),
+        MESH_INDIRECT.load(Relaxed),
+        MESH_YZ.load(Relaxed),
+        CLAMP_CHANGED.load(Relaxed),
+        BUDGET_FULL.load(Relaxed),
+    );
+}

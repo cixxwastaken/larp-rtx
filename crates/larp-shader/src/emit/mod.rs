@@ -196,7 +196,9 @@ pub fn loop_limit() -> u32 {
 pub fn loop_report() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        cfg!(feature = "diagnostics") && loop_report_enabled(std::env::var_os("LARP_LOOP_REPORT").as_deref())
+        // LarpRTX: in every build (LarpCity: diagnostics builds only), for a
+        // full-run count of the loops the limit stops (`larp-gpu`'s `shortcuts`).
+        loop_report_enabled(std::env::var_os("LARP_LOOP_REPORT").as_deref())
     })
 }
 
