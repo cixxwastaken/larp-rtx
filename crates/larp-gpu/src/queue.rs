@@ -2281,7 +2281,7 @@ mod tests {
         crate::fence::set(gate, 1);
         {
             let _guard = releasing(Releaser::Fence);
-            drain_held_with(false, |_, _| {});
+            drain_held_with(None, |_, _| {});
         }
         assert_eq!(crate::fence::value(progress), 9);
 

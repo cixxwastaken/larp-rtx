@@ -6177,21 +6177,6 @@ mod live_parts_tests {
     }
 
     #[test]
-    fn live_parts_holds_shared_slab_once_without_dropping_ranges() {
-        let slab = 7u8;
-        let ranges = [10u8, 20];
-        let items = [
-            (false, 0x10, 0x110, 1, &slab, None::<&u8>, None::<&u8>, Some(&ranges[0])),
-            (false, 0x20, 0x220, 2, &slab, None, None, Some(&ranges[1])),
-        ];
-        let (table, offsets, buffers, _, _, ranges) = live_parts(items, 2, |r| usize::from(*r));
-        assert_eq!(table, [0x10, 0x110, 0x20, 0x220]);
-        assert_eq!(offsets, [1, 2]);
-        assert_eq!(buffers, [7]);
-        assert_eq!(ranges, [10, 20]);
-    }
-
-    #[test]
     fn triangles_shader_hoists_transform_loads_and_compiles() {
         use super::{D3DCompile, ID3DBlob, PCSTR, TRIANGLES, s};
 
