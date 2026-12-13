@@ -1318,7 +1318,7 @@ mod tests {
             ("LARP_SHADER_OPT", "0", true),
             ("LARP_MESH_EDGE_FLAGS", "1", true),
             ("LARP_MESH_EDGE_FLAGS", "0", false),
-            ("LARP_SHADER_LOOP_LIMIT", "16", larp_shader::emit::sites::counted()),
+            ("LARP_SHADER_LOOP_LIMIT", "16", true), // LarpRTX: in every build
             ("LARP_LOOP_REPORT", "1", true), // LarpRTX: in every build
             ("LARP_LOOP_REPORT", "0", false),
         ] {

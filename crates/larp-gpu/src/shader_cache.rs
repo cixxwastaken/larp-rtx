@@ -266,7 +266,7 @@ fn build() -> &'static [u8; 32] {
             if limit != larp_shader::emit::DEFAULT_LOOP_LIMIT {
                 tracing::info!(
                     limit,
-                    "LARP_SHADER_LOOP_LIMIT: translated loops stop sooner"
+                    "LARP_SHADER_LOOP_LIMIT: translated loops stop at this many iterations in every stage"
                 );
             }
             build_digest(&BuildKeyInputs {

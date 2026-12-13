@@ -158,13 +158,20 @@ pub use shader::{
 };
 pub use shader::{LOOP_REPORT_ENTRIES, loop_report_read, loop_report_slot};
 
-/// The loop limit without an override: 2^20.
-pub const DEFAULT_LOOP_LIMIT: u32 = lower::LOOP_LIMIT;
+/// The loop limit without an override: 0, the per-stage limits (128 pixel,
+/// 256 vertex or mesh, 4,096 compute; `lower`'s `iteration_limit`).
+/// LarpRTX: any other value, 2^20 among them, applies to every stage
+/// (LarpCity: 2^20 selected the per-stage limits).
+pub const DEFAULT_LOOP_LIMIT: u32 = 0;
+
+/// The translator's own limit, 2^20 (`lower`'s `LOOP_LIMIT`): what
+/// `LARP_SHADER_LOOP_LIMIT=1048576` gives every stage.
+pub const SENTINEL_LOOP_LIMIT: u32 = lower::LOOP_LIMIT;
 
 /// The iteration count after which a translated loop is left, per lane and
 /// per entry into the loop: [`DEFAULT_LOOP_LIMIT`].
 ///
-/// With the `diagnostics` feature, `LARP_SHADER_LOOP_LIMIT` (decimal or
+/// In every build (LarpRTX; LarpCity: diagnostics builds), `LARP_SHADER_LOOP_LIMIT` (decimal or
 /// `0x` hex, at least 1) sets it instead. A loop that hits the limit in
 /// every lane of a full-screen pass still runs for seconds (2^20 times a
 /// 4K screen is about 10^13 iterations); a much lower limit shows whether
@@ -173,11 +180,7 @@ pub const DEFAULT_LOOP_LIMIT: u32 = lower::LOOP_LIMIT;
 pub fn loop_limit() -> u32 {
     static LIMIT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *LIMIT.get_or_init(|| {
-        if cfg!(feature = "diagnostics") {
-            parse_loop_limit(std::env::var("LARP_SHADER_LOOP_LIMIT").ok().as_deref())
-        } else {
-            lower::LOOP_LIMIT
-        }
+        parse_loop_limit(std::env::var("LARP_SHADER_LOOP_LIMIT").ok().as_deref())
     })
 }
 
@@ -428,7 +431,7 @@ fn parse_shader_opt(value: Option<&str>) -> u32 {
 fn parse_loop_limit(value: Option<&str>) -> u32 {
     match parse_shader_number(value) {
         Some(n) if n > 0 => n.min(u128::from(u32::MAX)) as u32,
-        _ => lower::LOOP_LIMIT,
+        _ => DEFAULT_LOOP_LIMIT,
     }
 }
 
@@ -490,6 +493,9 @@ mod shader_env_tests {
         assert_eq!(parse_loop_limit(Some("0")), DEFAULT_LOOP_LIMIT);
         assert_eq!(parse_loop_limit(None), DEFAULT_LOOP_LIMIT);
         assert_eq!(parse_loop_limit(Some("junk")), DEFAULT_LOOP_LIMIT);
+        // LarpRTX: 2^20 is a limit for every stage, not the per-stage ones.
+        assert_eq!(parse_loop_limit(Some("1048576")), super::SENTINEL_LOOP_LIMIT);
+        assert_ne!(parse_loop_limit(Some("0x100000")), DEFAULT_LOOP_LIMIT);
     }
 }
 
