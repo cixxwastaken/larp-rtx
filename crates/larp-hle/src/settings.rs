@@ -163,6 +163,19 @@ impl Opt {
         let t = format!("{v:.3}");
         t.trim_end_matches('0').trim_end_matches('.').to_owned()
     }
+
+    /// [`Self::number`] for the log: a value the title alone carries
+    /// (`custom`, `special`: no choice of ours) with the number it is in
+    /// the title's block, as `custom (4)`, so a reader comparing with the
+    /// console's numbers finds it. Every other value is as the menu says.
+    fn logged(&self, v: f64) -> String {
+        let text = self.number(v);
+        if self.def.choices.iter().any(|c| (c.value - v).abs() < 1e-4) || self.def.title_only_choice(v).is_none() {
+            return text;
+        }
+        let n = format!("{v:.3}");
+        format!("{text} ({})", n.trim_end_matches('0').trim_end_matches('.'))
+    }
 }
 
 struct State {
@@ -1268,7 +1281,7 @@ pub unsafe fn applying(block: *mut u8) {
             continue;
         };
         if first {
-            own.push((o.def.key, o.number(was)));
+            own.push((o.def.key, o.logged(was)));
         }
         match o.written() {
             None => o.title = Some(was),
@@ -1282,8 +1295,8 @@ pub unsafe fn applying(block: *mut u8) {
                     ours.push(format!(
                         "{} {} (the title's {})",
                         o.def.key,
-                        o.number(v),
-                        o.number(was)
+                        o.logged(v),
+                        o.logged(was)
                     ));
                 }
                 if o.def.env == Some("LARP_FRAME_RATE") && o.env.is_some() && was != v {
@@ -1425,7 +1438,7 @@ unsafe fn hand_over(manager: usize) {
         {
             // SAFETY: our copy, BLOCK_SIZE bytes.
             unsafe { put(block, o.def.target, v) };
-            given.push(format!("{}={}", o.def.key, o.number(v)));
+            given.push(format!("{}={}", o.def.key, o.logged(v)));
         }
     }
     QUEUED.store(false, Ordering::Release);
@@ -2033,6 +2046,11 @@ mod tests {
         assert_eq!(vol_special.text(None), "title (special)");
         assert_eq!(ssro.number(4.0), "4");
         assert_eq!(ssro.text(None), "title (4)");
+        // The log names them with their number too (LarpRTX), and nothing else.
+        assert_eq!(vol_custom.logged(4.0), "custom (4)");
+        assert_eq!(vol_special.logged(5.0), "special (5)");
+        assert_eq!(vol_custom.logged(2.0), "high");
+        assert_eq!(ssro.logged(4.0), "4");
 
         // Custom (4) and Special (5) stay title-only, never accepted as user choices.
         assert_eq!(parse(vol_custom.def, "custom"), None);
