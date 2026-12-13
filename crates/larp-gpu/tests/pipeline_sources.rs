@@ -49,6 +49,7 @@ const NON_DESCRIPTOR_MODULES: &[(&str, &str)] = &[
     ("residency", "MakeResident / Evict paging manager"),
     ("safecopy", "diagnostics-only safe buffer copy helpers"),
     ("shadow", "title address shadow table bookkeeping"),
+    ("shortcuts", "since-start counters of inherited shortcuts for the log (LarpRTX)"),
     ("shows", "diagnostics-only descriptor inspection formatting"),
     ("skinstat", "diagnostics-only skinned mesh draw counters"),
     ("slotfree", "deferred view slot recycling across frames in flight"),

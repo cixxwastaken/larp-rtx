@@ -2658,21 +2658,22 @@ mod state {
         super::count_dispatch();
         with_state(this, |list, s| s.dispatch(list, x, y, z, threads));
     }
-    /// `DispatchMesh(x, y, z)` (the PC method of List6); the title's mesh
-    /// programs take `x` groups only.
+    /// `DispatchMesh(x, y, z)` (the PC method of List6): all three run
+    /// (LarpRTX; LarpCity ran `x` alone). The title's mesh programs read the
+    /// x index only.
     pub(super) extern "system" fn dispatch_mesh(this: This, x: u32, y: u32, z: u32) {
         let _zone = larp_tracy::zone_fine!("list: mesh dispatch");
         super::count_draw();
-        if y * z != 1 {
-            crate::shortcuts::MESH_YZ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            static ONCE: std::sync::Once = std::sync::Once::new();
-            ONCE.call_once(|| tracing::warn!(x, y, z, "mesh dispatches: one with y or z groups; only x is run (said once)"));
-        }
-        with_state(this, |list, s| s.dispatch_mesh(list, x));
+        with_state(this, |list, s| s.dispatch_mesh(list, x, y, z));
     }
-    /// `DispatchMeshX(x, flags, indirect arguments, payload)`.
-    /// shortcut: dispatches whose group count is in GPU memory (indirect)
-    /// are dropped; make them ExecuteIndirect when the title uses them.
+    /// `DispatchMeshX(x, flags, indirect arguments, payload)`. With indirect
+    /// arguments (LarpRTX; LarpCity dropped them), the group counts are read
+    /// on the card from that address: one record of D3D12's mesh dispatch
+    /// (three group counts, 12 bytes, as the title's own ExecuteIndirect mesh
+    /// records), run through the host's indirect execution, `x` unread. Not
+    /// seen from this title (0 in every counted run), so the layout is
+    /// D3D12's and not checked against the console's; one that cannot run
+    /// is dropped and counted (`crate::shortcuts`).
     pub(super) extern "system" fn dispatch_mesh_x(
         this: This,
         x: u32,
@@ -2683,12 +2684,22 @@ mod state {
         let _zone = larp_tracy::zone_fine!("list: mesh dispatch");
         super::count_draw();
         if indirect != 0 {
-            crate::shortcuts::MESH_INDIRECT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            static ONCE: std::sync::Once = std::sync::Once::new();
-            ONCE.call_once(|| tracing::warn!("mesh dispatches: an indirect one dropped (said once)"));
+            const MESH: u32 = 10;
+            let mut outcome = crate::draw::Prepare::Dropped;
+            with_state(this, |list, s| {
+                outcome = s.execute_indirect(list, (MESH, 12, 1), indirect, None);
+                if outcome != crate::draw::Prepare::MaskedOut {
+                    s.queried(list, outcome == crate::draw::Prepare::Ready);
+                }
+            });
+            if outcome == crate::draw::Prepare::Dropped {
+                crate::shortcuts::MESH_INDIRECT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                static ONCE: std::sync::Once = std::sync::Once::new();
+                ONCE.call_once(|| tracing::warn!("mesh dispatches: an indirect one could not run (said once)"));
+            }
             return;
         }
-        with_state(this, |list, s| s.dispatch_mesh(list, x));
+        with_state(this, |list, s| s.dispatch_mesh(list, x, 1, 1));
     }
     pub(super) extern "system" fn draw_indexed(
         this: This,

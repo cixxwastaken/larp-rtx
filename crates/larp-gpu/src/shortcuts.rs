@@ -7,8 +7,8 @@
 //!   executions dropped (`crate::list`);
 //! - presents that waited for the presenting queue's waits to be met
 //!   (`crate::queue`: none is passed unmet), and the longest such wait;
-//! - mesh dispatches whose group count is in GPU memory, dropped, and those
-//!   with y or z groups, run with their x groups alone (`crate::list`);
+//! - mesh dispatches with indirect arguments that could not run, and mesh
+//!   dispatches cut to D3D12's group limits (`crate::list`, `crate::draw`);
 //! - ray tracing: instances naming no host structure (given mask 0),
 //!   structure builds refused, and copies refused for want of room;
 //! - translated loops stopped by the iteration limit, counted only where
@@ -29,10 +29,11 @@ static INDIRECT: AtomicU64 = AtomicU64::new(0);
 pub(crate) static PRESENT_WAITED: AtomicU64 = AtomicU64::new(0);
 /// The longest such wait, microseconds.
 pub(crate) static PRESENT_WAITED_US: AtomicU64 = AtomicU64::new(0);
-/// `DispatchMeshX` with indirect arguments, dropped.
+/// `DispatchMeshX` with indirect arguments that could not run, dropped.
 pub(crate) static MESH_INDIRECT: AtomicU64 = AtomicU64::new(0);
-/// `DispatchMesh` with y or z groups, run with x groups only.
-pub(crate) static MESH_YZ: AtomicU64 = AtomicU64::new(0);
+/// Mesh dispatches cut to D3D12's limits (65,535 groups a dimension, 2^22
+/// in all).
+pub(crate) static MESH_CUT: AtomicU64 = AtomicU64::new(0);
 
 /// Indirect records (draws, dispatches, mesh dispatches) whose counts the
 /// clamp changed: emptied or bounded, by the record or the list's budget
@@ -63,8 +64,8 @@ pub(crate) fn line() {
     };
     tracing::info!(
         "shortcuts since the start: draws and dispatches not run {}, indirect executions dropped {}; presents that \
-         waited for their queue's waits {} (longest {:.1} ms; none is run past unmet); mesh dispatches: indirect ones dropped {}, ones with y or z \
-         groups run as x only {}; indirect records whose counts the clamp changed {}, list runs out of indirect \
+         waited for their queue's waits {} (longest {:.1} ms; none is run past unmet); mesh dispatches: indirect ones not run {}, ones cut to D3D12's group \
+         limits {}; indirect records whose counts the clamp changed {}, list runs out of indirect \
          budget {}; ray tracing: instances naming no host structure (rays pass them) {}, structure builds refused {}, \
          refused for want of room {}; loops stopped by the iteration limit {loops}",
         DRAWS.load(Relaxed),
@@ -72,7 +73,7 @@ pub(crate) fn line() {
         PRESENT_WAITED.load(Relaxed),
         PRESENT_WAITED_US.load(Relaxed) as f64 / 1000.0,
         MESH_INDIRECT.load(Relaxed),
-        MESH_YZ.load(Relaxed),
+        MESH_CUT.load(Relaxed),
         CLAMP_CHANGED.load(Relaxed),
         BUDGET_FULL.load(Relaxed),
         crate::rt::instances_without_structure().map_or_else(|| "not running".to_owned(), |n| n.to_string()),

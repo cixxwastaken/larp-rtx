@@ -5548,18 +5548,25 @@ impl State {
 
     /// Runs a mesh dispatch of `x` groups on the host (the title's mesh
     /// programs are one-dimensional).
-    pub(crate) fn dispatch_mesh(&mut self, list: &HostList, x: u32) {
-        if self.masked_out() {
+    /// A mesh dispatch of `x` by `y` by `z` groups (LarpRTX: all three run;
+    /// LarpCity ran `x` alone). The title's mesh programs read the x index
+    /// only (`groupId.x` times the stride), so each x group runs `y * z`
+    /// times, as D3D12 asks. A count of 0 in any dimension runs nothing.
+    pub(crate) fn dispatch_mesh(&mut self, list: &HostList, x: u32, y: u32, z: u32) {
+        if self.masked_out() || x == 0 || y == 0 || z == 0 {
             return;
         }
-        // More than 65,535 groups in a dimension is undefined on the host
-        // (D3D12's limit); cut to that, said once.
-        let x = if x > 65_535 {
-            static SAID: std::sync::Once = std::sync::Once::new();
-            SAID.call_once(|| tracing::warn!(groups = x, "a mesh dispatch over 65,535 groups is cut to 65,535"));
-            65_535
-        } else {
-            x
+        // More than 65,535 groups in a dimension, or 2^22 in all, is
+        // undefined on the host (D3D12's limits): cut to them, said once and
+        // counted (`crate::shortcuts`).
+        let (x, y, z) = {
+            let (cx, cy, cz) = mesh_groups_within_limits(x, y, z);
+            if (cx, cy, cz) != (x, y, z) {
+                crate::shortcuts::MESH_CUT.fetch_add(1, Ordering::Relaxed);
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| tracing::warn!(x, y, z, "a mesh dispatch over D3D12's group limits is cut to them"));
+            }
+            (cx, cy, cz)
         };
         #[cfg(feature = "diagnostics")]
         self.trace("mesh", x, 0);
@@ -5579,7 +5586,7 @@ impl State {
             #[cfg(feature = "diagnostics")]
             let recorded = self.record_before(list, false, || format!("mesh {x}"));
             // SAFETY: an open list7 (inherits ID3D12GraphicsCommandList6) with everything set.
-            unsafe { list.list7.DispatchMesh(x, 1, 1) };
+            unsafe { list.list7.DispatchMesh(x, y, z) };
             #[cfg(feature = "diagnostics")]
             crate::passrec::after(list, recorded);
             #[cfg(feature = "diagnostics")]
@@ -9478,4 +9485,42 @@ fn indirect_compute_drop_records_the_list_and_its_roots() {
         roots[0].contains(&format!("{:#x}", &list as *const _ as usize)),
         "{capture}"
     );
+}
+
+/// A mesh dispatch's group counts within D3D12's limits: 65,535 a
+/// dimension and 2^22 in all, z cut before y (LarpRTX; `State::dispatch_mesh`).
+fn mesh_groups_within_limits(x: u32, y: u32, z: u32) -> (u32, u32, u32) {
+    const ALL: u64 = 1 << 22;
+    let all = |a: u32, b: u32, c: u32| u64::from(a) * u64::from(b) * u64::from(c);
+    let [cx, mut cy, mut cz] = [x, y, z].map(|d| d.min(65_535));
+    if all(cx, cy, cz) > ALL {
+        cz = (ALL / (u64::from(cx) * u64::from(cy))).max(1) as u32;
+    }
+    if all(cx, cy, cz) > ALL {
+        cy = (ALL / u64::from(cx)) as u32;
+    }
+    (cx, cy, cz)
+}
+
+#[cfg(test)]
+mod mesh_group_tests {
+    use super::mesh_groups_within_limits as fit;
+
+    #[test]
+    fn mesh_groups_keep_what_fits_and_cut_only_past_d3d12_limits() {
+        // What fits runs as asked, y and z included (LarpRTX).
+        assert_eq!(fit(100, 1, 1), (100, 1, 1));
+        assert_eq!(fit(64, 4, 2), (64, 4, 2));
+        assert_eq!(fit(65_535, 64, 1), (65_535, 64, 1));
+        // A dimension past 65,535.
+        assert_eq!(fit(70_000, 1, 1), (65_535, 1, 1));
+        // Past 2^22 in all: z first, then y.
+        assert_eq!(fit(65_535, 64, 2), (65_535, 64, 1));
+        assert_eq!(fit(65_535, 65_535, 1), (65_535, 64, 1));
+        for (x, y, z) in [(65_535, 65_535, 65_535), (1, 65_535, 65_535), (2048, 2048, 2048)] {
+            let (a, b, c) = fit(x, y, z);
+            assert!(u64::from(a) * u64::from(b) * u64::from(c) <= 1 << 22, "{x} {y} {z}");
+            assert!(a >= 1 && b >= 1 && c >= 1);
+        }
+    }
 }
