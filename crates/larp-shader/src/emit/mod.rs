@@ -209,6 +209,24 @@ thread_local! {
     pub(crate) static TEST_W32_BARRIER_OPT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
+/// `LARP_USHORT_MOD4` (LarpRTX A/B, opt-in, default off): a 16-bit buffer
+/// access whose byte offset is proven not to be 3 mod 4 skips the second
+/// dword it could only need when it straddles one (LarpCity #5517). Off:
+/// every 16-bit access keeps the straddle load and atomic pair as before.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_USHORT_MOD4: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn ushort_mod4() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_USHORT_MOD4.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch::asked("LARP_USHORT_MOD4") == Some(true))
+}
+
 /// `LARP_W32_BARRIER_OPT` (opt-in, default off / `0`; `1`/`on`/`true`/`yes` enables):
 /// compiler-level Wave32 dead `barrier(9)` and redundant LDS synchronization
 /// elimination (intra-block covered/RAR/dead-tail TGSM barriers in
