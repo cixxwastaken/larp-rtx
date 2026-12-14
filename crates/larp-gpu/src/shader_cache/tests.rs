@@ -657,7 +657,7 @@ fn every_build_key_dimension_independently_invalidates() {
     assert_ne!(
         build_digest(&BuildKeyInputs {
             settings: SettingsKeyInputs {
-                loop_limit: 4096,
+                loop_limit: 8192,
                 ..base.settings
             },
             ..base
@@ -787,7 +787,7 @@ fn settings_digest_tracks_every_setting_without_sources_digest() {
 
     assert_ne!(
         settings_digest_from(&SettingsKeyInputs {
-            loop_limit: 4096,
+            loop_limit: 8192,
             ..base.settings
         }),
         base_settings_digest

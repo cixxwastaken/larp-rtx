@@ -20829,7 +20829,9 @@ impl<'a> Lower<'a> {
 
     /// The iteration limit of this program's loops, as a constant.
     fn iteration_limit(&mut self) -> V {
-        // Per stage unless the switch names one: a loop that never meets its
+        // LarpRTX: 4,096 in every stage by default (`DEFAULT_LOOP_LIMIT`);
+        // the per-stage limits below with `LARP_SHADER_LOOP_LIMIT=0`.
+        // Per stage (LarpCity's default): a loop that never meets its
         // exit (a count read from a buffer the host has not got yet, say)
         // runs to the limit in every lane. A million iterations a pixel
         // hung the GPU for seconds a draw until Windows reset it
@@ -20841,9 +20843,9 @@ impl<'a> Lower<'a> {
         // loop cut at 64 it ran 90 frames. Raise them again once shaders
         // stop reading data that is not there yet.)
         let limit = match super::loop_limit() {
-            super::DEFAULT_LOOP_LIMIT if self.s.pixel => 1 << 7,
-            super::DEFAULT_LOOP_LIMIT if self.s.mesh.is_some() || self.s.threads.is_none() => 1 << 8,
-            super::DEFAULT_LOOP_LIMIT => 1 << 12,
+            super::PER_STAGE_LOOP_LIMITS if self.s.pixel => 1 << 7,
+            super::PER_STAGE_LOOP_LIMITS if self.s.mesh.is_some() || self.s.threads.is_none() => 1 << 8,
+            super::PER_STAGE_LOOP_LIMITS => 1 << 12,
             named => named,
         };
         self.s.m.i32(limit)
