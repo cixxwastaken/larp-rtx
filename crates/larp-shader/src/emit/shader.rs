@@ -168,9 +168,11 @@ pub fn loop_report_entry(hash: u64, offset: u32) -> (u32, [u32; 4]) {
 const LOOP_REPORT_MARK: u32 = 0x4c4f_4f50;
 
 /// The program and loop offset of a loop report entry, if it is whole
-/// ([`loop_report_entry`]).
-pub fn loop_report_read(d: [u32; 4]) -> Option<(u64, u32)> {
-    (d[3] == d[0] ^ d[1] ^ d[2] ^ LOOP_REPORT_MARK).then(|| (u64::from(d[0]) << 32 | u64::from(d[1]), d[2]))
+/// ([`loop_report_entry`]), and the log2 of the iterations it reached (0: a
+/// stop by the limit; LarpRTX, [`Shader::report_loop`]).
+pub fn loop_report_read(d: [u32; 4]) -> Option<(u64, u32, u32)> {
+    (d[3] == d[0] ^ d[1] ^ d[2] ^ LOOP_REPORT_MARK)
+        .then(|| (u64::from(d[0]) << 32 | u64::from(d[1]), d[2] & 0x00FF_FFFF, d[2] >> 24))
 }
 
 /// Title memory by address (`resource::MEMORY`): console code reads and
@@ -888,8 +890,10 @@ impl Shader {
     /// Stores, in `block`, the loop report's entry of the loop at console
     /// offset `offset` of program `hash` ([`loop_report_entry`]) through the
     /// view at [`loop_report_slot`]. Every lane that gets here stores the
-    /// same dwords.
-    pub fn report_loop(&mut self, block: usize, hash: u64, offset: u32) {
+    /// same dwords. With `reached` (LarpRTX), the log2 of a count of
+    /// iterations the loop reached, in place of a stop: in the offset's top
+    /// byte ([`loop_report_read`]).
+    pub fn report_loop(&mut self, block: usize, hash: u64, offset: u32, reached: Option<V>) {
         let (entry, d) = loop_report_entry(hash, offset);
         let slot = self.m.i32(loop_report_slot());
         let (s, n) = (self.m.bool(false), self.m.bool(false));
@@ -900,6 +904,15 @@ impl Shader {
         let at = self.m.i32(entry * 16);
         let undef = self.m.undef(self.t.i32);
         let [d0, d1, d2, d3] = d.map(|x| self.m.i32(x));
+        let (d2, d3) = match reached {
+            Some(k) => {
+                use super::bitcode::Bin;
+                let k24 = self.m.i32(24);
+                let top = self.m.bin(block, Bin::Shl, k, k24);
+                (self.m.bin(block, Bin::Or, d2, top), self.m.bin(block, Bin::Xor, d3, top))
+            }
+            None => (d2, d3),
+        };
         let (all, align) = (self.m.i8(15), self.m.i32(4));
         let void = self.t.void;
         self.op(block, "rawBufferStore.i32", Attr::NoUnwind, void, 140, &[h, at, undef, d0, d1, d2, d3, all, align]);

@@ -67,6 +67,10 @@ pub(crate) fn show(heap: &crate::descriptor::host::HostHeap, first_dynamic: u32)
 /// found each.
 static FOUND: Mutex<BTreeMap<(u64, u32), u64>> = Mutex::new(BTreeMap::new());
 
+/// The most iterations each loop was seen to reach (LarpRTX), by program
+/// and loop offset: the log2 of a power of two from 64 up.
+static REACHED: Mutex<BTreeMap<(u64, u32), u32>> = Mutex::new(BTreeMap::new());
+
 /// Says the loops stopped by the limit since the last report.
 pub(crate) fn report() {
     let Some(Some(made)) = MADE.get() else { return };
@@ -85,10 +89,24 @@ pub(crate) fn report() {
             // SAFETY: as above.
             unsafe { data.add(entry * 4 + i).write_volatile(0) };
         }
-        let Some((hash, offset)) = larp_shader::emit::loop_report_read(d) else {
+        let Some((hash, offset, reached)) = larp_shader::emit::loop_report_read(d) else {
             torn += 1;
             continue;
         };
+        if reached != 0 {
+            let mut most = REACHED.lock().unwrap_or_else(|e| e.into_inner());
+            let was = most.entry((hash, offset)).or_insert(0);
+            if reached > *was {
+                *was = reached;
+                tracing::info!(
+                    hash = format_args!("{hash:016x}"),
+                    loop_at = format_args!("{offset:#x}"),
+                    iterations = 1u64 << reached.min(63),
+                    "loop report: a translated loop reached this many iterations in a lane (said as it doubles)"
+                );
+            }
+            continue;
+        }
         let reports = found.entry((hash, offset)).or_insert(0);
         *reports += 1;
         if *reports == 1 {

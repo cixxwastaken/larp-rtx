@@ -1012,6 +1012,10 @@ const TWO_PI: f32 = std::f32::consts::TAU;
 /// `s_sendmsg` id of a mesh or NGG stage's output allocation request.
 const GS_ALLOC_REQ: u16 = 9;
 
+/// The loop report's reach (LarpRTX, `report_reached`): the smallest count of iterations a
+/// loop says it reached, a power of two below every per-stage limit.
+const REACH_FROM: u32 = 64;
+
 /// Exact-product split constants `(hi_bits, lo_bits)` for `a / (2^w - 1)` (`2 <= w <= 16`).
 ///
 /// `hi` drops the low `w` mantissa bits of `f32(1 / d)`, leaving `24 - w` significand
@@ -20648,6 +20652,7 @@ impl<'a> Lower<'a> {
                         let no = self.s.m.bool(false);
                         let stop = self.s.m.select(self.cur, cond, over, no);
                         self.report_limit(h, stop);
+                        self.report_reached(h, next);
                     }
                     self.latch_next.insert(taken, next);
                     self.s.m.bin(self.cur, Bin::And, cond, ok)
@@ -20657,6 +20662,7 @@ impl<'a> Lower<'a> {
                         let no = self.s.m.bool(false);
                         let stopped = self.s.m.select(self.cur, cond, no, stop);
                         self.report_limit(h, stopped);
+                        self.report_reached(h, next);
                     }
                     self.latch_next.insert(not_taken, next);
                     self.s.m.bin(self.cur, Bin::Or, cond, stop)
@@ -20722,6 +20728,7 @@ impl<'a> Lower<'a> {
         if super::loop_report() {
             let stop = if p == pred::IUGE { over } else { self.over_limit(next) };
             self.report_limit(to, stop);
+            self.report_reached(to, next);
         }
         self.counters
             .get_mut(&to)
@@ -20773,7 +20780,32 @@ impl<'a> Lower<'a> {
     fn report_limit(&mut self, to: usize, stop: V) {
         let at = self.begin_guarded(Some(stop));
         let offset = self.x.p.blocks[to].offset as u32;
-        self.s.report_loop(self.cur, super::by_hash::current_hash(), offset);
+        self.s.report_loop(self.cur, super::by_hash::current_hash(), offset, None);
+        self.end_guarded(at, &[]);
+    }
+
+    /// The loop report's reach (LarpRTX): the lanes whose count `next` of loop `to` is a power
+    /// of two from [`REACH_FROM`] up say so, with its log2, so the report names the most
+    /// iterations each loop ran, stopped or not, to within a factor of two. A lane stores
+    /// once per doubling.
+    fn report_reached(&mut self, to: usize, next: V) {
+        let c = self.cur;
+        let one = self.s.m.i32(1);
+        let less = self.s.m.bin(c, Bin::Sub, next, one);
+        let low = self.s.m.bin(c, Bin::And, next, less);
+        let zero = self.s.m.i32(0);
+        let power = self.s.m.cmp(c, pred::EQ, low, zero);
+        let from = self.s.m.i32(REACH_FROM);
+        let big = self.s.m.cmp(c, pred::IUGE, next, from);
+        let both = self.s.m.bin(c, Bin::And, power, big);
+        // (below the limit: a stop stores to the same entry, and the stop is what counts)
+        let limit = self.iteration_limit();
+        let under = self.s.m.cmp(c, pred::IULT, next, limit);
+        let both = self.s.m.bin(c, Bin::And, both, under);
+        let at = self.begin_guarded(Some(both));
+        let k = self.s.op(self.cur, "unaryBits.i32", Attr::ReadNone, self.s.t.i32, 31, &[less]);
+        let offset = self.x.p.blocks[to].offset as u32;
+        self.s.report_loop(self.cur, super::by_hash::current_hash(), offset, Some(k));
         self.end_guarded(at, &[]);
     }
 
