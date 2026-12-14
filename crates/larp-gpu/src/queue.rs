@@ -432,7 +432,7 @@ fn drain_held_with(mut on_pix: impl FnMut(&Queue, PixOp)) {
                 };
                 match held.remove(0) {
                     Held::Wait(..) => {}
-                    Held::Value(wait) => {
+                    Held::Value(_) => {
                         // The part behind the wait goes behind the write
                         // that meets it, on whichever host queue.
                         if let Some(after) = met
