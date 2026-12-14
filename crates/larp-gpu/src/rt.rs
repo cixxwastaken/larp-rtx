@@ -1119,6 +1119,47 @@ fn gone(m: &mut BTreeMap<u64, Structure>, at: u64) -> Option<Structure> {
     old
 }
 
+/// [`put`] of a structure whose build or copy is recorded on `l`: a top level it takes the
+/// place of keeps what it held, its bottom levels and its bytes' span, until `l` has run
+/// ([`keep_until_run`]). (clancy-larp 14b31330)
+fn put_on(l: &HostList, m: &mut BTreeMap<u64, Structure>, at: u64, s: Structure) {
+    if s.top
+        && let Some(old) = m.get(&at).filter(|old| old.top)
+    {
+        let holds = unless_same(&old.holds, &s.holds);
+        let span = unless_same(&old.span, &s.span);
+        if holds.is_some() || span.is_some() {
+            keep_until_run(l, (holds, span));
+        }
+    }
+    put(m, at, s);
+}
+
+/// `LARP_RT_PREP_BARRIER` (opt-in, default off): a barrier on all resources ahead of the
+/// layer's passes that read title memory before a build ([`record_jobs`]), for a title list
+/// that wrote it without a barrier of its own between (clancy-larp 14b31330). The passes are
+/// recorded at the title's build call, after any barrier the title recorded before it, so
+/// this is only for a torn ray-traced mesh or instance.
+fn prep_barrier() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch::on("LARP_RT_PREP_BARRIER"))
+}
+
+/// `old`, unless it is `new` itself.
+fn unless_same<T>(old: &Option<Arc<T>>, new: &Option<Arc<T>>) -> Option<Arc<T>> {
+    old.clone().filter(|o| !new.as_ref().is_some_and(|n| Arc::ptr_eq(o, n)))
+}
+
+/// Keeps `kept`, what a top level held before a build or copy over it recorded on `l`, until
+/// `l`'s submission and every submission before it have finished. A list that names the top
+/// level after the new record is in place keeps what the new one holds; run before `l`, it
+/// still traces the bytes of before, whose instances name the bottom levels of before. Let go
+/// at the record, those could lose their memory under that list (their slab ranges another
+/// structure's, their chunks unmapped): a page fault on the card, and the device removed.
+fn keep_until_run<T: Clone + Send + 'static>(l: &HostList, kept: T) {
+    l.defer_host(move || crate::host::retire(kept.clone()));
+}
+
 /// Appends bottom-level entries and their optional holds. The table and offsets have one
 /// item per bottom level; the hold lists and ranges contain only present values.
 fn live_parts<'a, I, B, L, S, R>(
@@ -1930,27 +1971,31 @@ fn shown_built(
     span: &Option<Arc<Span>>,
     holds: &Option<Arc<Holds>>,
 ) {
-    {
+    let before = {
         let mut s = heap_slots();
-        if let Some(s) = s.as_mut()
-            && s.built.get(&dest).is_some_and(|b| b.gpu == gpu)
-        {
-            // Built in place: the slots show this buffer already, and keep what it holds now
-            // (the bottom levels of before go once the submissions running now have finished;
-            // a list that binds the slots keeps them too, `heap_structures`).
+        s.as_mut().filter(|s| s.built.get(&dest).is_some_and(|b| b.gpu == gpu)).map(|s| {
+            // Built in place: the slots show this buffer already, and keep what it holds now.
+            // What they held before stays until this build has run ([`keep_until_run`]): a
+            // list that binds the slots from now on keeps only the new bottom levels
+            // (`heap_structures`), and may run before the build. (clancy-larp 14b31330)
             let shown = s.built.get_mut(&dest).into_iter().chain(
                 s.by_handle.values_mut().filter(|(t, _)| *t == dest).filter_map(|(_, now)| now.as_mut()),
             );
-            for now in shown.filter(|n| n.gpu == gpu) {
-                if let Some(old) = std::mem::replace(&mut now.holds, holds.clone()) {
-                    crate::host::retire(old);
-                }
-                if let Some(old) = std::mem::replace(&mut now.span, span.clone()) {
-                    crate::host::retire(old);
-                }
-            }
-            return;
+            shown
+                .filter(|n| n.gpu == gpu)
+                .map(|now| {
+                    let held = std::mem::replace(&mut now.holds, holds.clone());
+                    (held, std::mem::replace(&mut now.span, span.clone()))
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    if let Some(before) = before {
+        // (with the slots' lock let go: the list's own is taken here)
+        if !before.is_empty() {
+            keep_until_run(l, before);
         }
+        return;
     }
     let shown = Shown { resource: resource.clone(), gpu, span: span.clone(), holds: holds.clone() };
     l.defer_host(move || {
@@ -2520,7 +2565,8 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
         l.keep(&resource);
         keep_span(l, &from_span);
         keep_span(l, &span);
-        put(
+        put_on(
+            l,
             m,
             dest,
             Structure {
@@ -3302,6 +3348,13 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             false
         });
     }
+    // `LARP_RT_PREP_BARRIER`: our decode, positions and instance passes read title memory the
+    // title's shaders may have written just before on this list (skinned positions, packed
+    // indices, instance descriptions); the first of them waits for every earlier write.
+    if prep_barrier() && jobs.iter().any(|j| j.top || !j.decodes.is_empty() || !j.positions.is_empty()) {
+        // SAFETY: an open list.
+        unsafe { l.list.ResourceBarrier(&[uav_barrier()]) };
+    }
     // (a buffer and the next byte of it to write)
     let mut call = out.as_ref().map(|o| {
         // SAFETY: a live buffer.
@@ -3678,7 +3731,8 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             }
             let (compacted, updated) =
                 if updating { (m.get(&job.dest).and_then(|s| s.compacted.clone()), slot) } else { (slot, None) };
-            put(
+            put_on(
+                l,
                 m,
                 job.dest,
                 Structure {
