@@ -36,6 +36,11 @@ now, so it comes with the base and is no longer listed here.
 | 17 | **Fewer shader sync points on NVIDIA** (`LARP_W32_BARRIER_OPT`, **on by default**; `0` turns it off) | Upstream PR [#772](https://github.com/larpcity/larp/pull/772), open and opt-in upstream; taken as is, default turned on here | On 32-lane cards, removes group barriers and repeated LDS writes the console's 64-lane shaders need but a 32-lane host does not. Measured: lighting 6.9 to 6.2 ms per frame, two heavy compute shaders about half their time; same picture. |
 | 18 | **Masked-select elision** (`LARP_SHADER_OPT=1151`, off by default) | Upstream PR [#3505](https://github.com/larpcity/larp/pull/3505), open upstream | Removes selects whose false value is never seen. No measurable gain on top of #772. |
 | 19 | **16-bit loads without the straddle load** (`LARP_USHORT_MOD4`, off by default) | Upstream PR [#5517](https://github.com/larpcity/larp/pull/5517), open upstream (always on there); behind a switch here | Skips the second dword of a 16-bit buffer access proven not to cross one. No measurable gain on top of #772. |
+| 20 | **Shortcut counts in the log** | This fork (v0.3.2) | With logging on, each fps line is followed by `shortcuts since the start`: running totals of every shortcut LarpCity still takes (draws and dispatches not run, indirect executions dropped, presents that waited, mesh dispatches cut, indirect counts clamped, ray-tracing instances with no host structure and refused builds, loops stopped by the iteration limit). Expected to stay at 0; no cost with logging off. |
+| 21 | **Present waits instead of forcing** | This fork (v0.3.2) | Upstream drained a queue past fence and memory-value waits nobody had met when the frame was presented. A present now waits for its queue's waits, as the console's does; after a second it says what each queue holds. No code runs work past an unmet wait. |
+| 22 | **Shader loops: 4,096 iterations in every stage** (`LARP_SHADER_LOOP_LIMIT`, in every build) | This fork (v0.3.2) | Upstream stops translated loops at 128 (pixel) or 256 (vertex, mesh) iterations, which cut the game's fire and smoke volume loops short in car pileups. `0` gives upstream's per-stage limits back, `1048576` sets 2^20 everywhere. `LARP_LOOP_REPORT=1` (now in release builds too) names every loop the limit stops and how many iterations each loop reached. Known issue: the opening cutscene is not yet tested at 4,096. |
+| 23 | **Mesh dispatches in full** | This fork (v0.3.2) | `DispatchMesh` runs every y and z group instead of x alone (a 0 in any dimension runs nothing), and indirect `DispatchMeshX` runs through ExecuteIndirect instead of being dropped. Not used by this game. |
+| 24 | **Title-only quality values named in the log** | This fork (v0.3.2) | The settings line shows the game's own values as `custom (4)` / `special (5)`. |
 
 Changes 1, 9, 10, 11, 12 and 15 to 19 are upstream work; credit for them belongs to their authors.
 
@@ -78,7 +83,9 @@ sessions. On the v1.3.0 base, v0.2.0 ran 40 minutes at a 32.4 fps median (RTX 40
 DLSS Ultra Quality, ray tracing on). v0.3.0, the first on LarpCity main, has been played in four
 sessions on the same route: 33 to 35 fps median with 2.5 to 3.1 ms of CPU preparing per frame
 (v0.2.1: 34.2 fps, 3.8 ms), no errors. `LARP_RT_FAST_TRACE=1` showed no gain there (33.1 fps over
-17 minutes), so it stays off.
+17 minutes), so it stays off. v0.3.2 removes four shortcuts and counts the rest (changes 20 to 23): in
+four verification runs at the new loop limit (three on Series X, one on Series S, two of them car pileups) every
+count stayed at 0 and no loop ran past 511 iterations.
 
 ## Possible future experiments
 
