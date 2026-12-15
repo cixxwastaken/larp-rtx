@@ -1164,91 +1164,178 @@ static PREBUILT_COMPACTED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 /// rehydrates (a drawable streamed in) spreads its copies over a few builds.
 const COMPACT_MOST: usize = 64;
 
-/// Before a top-level build on `l`: each prebuilt structure (a rehydrate's, in a [`Lease`])
-/// built with `ALLOW_COMPACTION` whose compacted size the card has written, at most 90% of
-/// its range, is copied in the compacting mode into a range of that size and mapped there
-/// ([`put`]: the top levels built from here name the new range). Its old range stays held by
-/// the top levels built before and by this list (the copy reads it) until they go, as any
-/// lease. The copies are ordered behind the builds and reads before them by a UAV barrier on
-/// each buffer they read or write, and the top-level builds after them by one on each buffer
-/// they wrote.
-fn compact_prebuilt(l: &HostList) {
-    if !compact_prebuilt_on() {
+/// A prebuilt structure's compaction recorded on a list: the structure at `at` in `old` is
+/// copied into `new` (`size` bytes). Its map entry is switched to `new` only once that list
+/// has run ([`Switched`]): a list recorded meanwhile, which may run before it, names `old`,
+/// which is whole until then (this holds it).
+#[derive(Clone)]
+struct Compaction {
+    at: u64,
+    old: Arc<Lease>,
+    new: Arc<Lease>,
+    size: u64,
+    /// The build copied: its compacted size's qword. A build of it since (in place, the
+    /// same lease) has another, and the copy is then not mapped.
+    built: (Arc<PostBuild>, u32),
+}
+
+/// Whether `s` is the build `c` copied: the same lease and the same compacted-size qword.
+fn is_compacted_build(s: &Structure, c: &Compaction) -> bool {
+    s.lease.as_ref().is_some_and(|l| Arc::ptr_eq(l, &c.old))
+        && s.compacted.as_ref().is_some_and(|(p, slot)| Arc::ptr_eq(p, &c.built.0) && *slot == c.built.1)
+}
+
+/// Dropped once the list that recorded a [`Compaction`]'s copy, and every submission before
+/// it, has run (`crate::host::retire`): the compaction is ready to be mapped. Only a small
+/// queue of its own is locked here; the next [`compact_prebuilt`] maps it under the map's lock.
+struct Switched(Vec<Compaction>);
+
+impl Drop for Switched {
+    fn drop(&mut self) {
+        if !self.0.is_empty() {
+            COMPACTED_READY.lock().unwrap_or_else(|e| e.into_inner()).append(&mut self.0);
+        }
+    }
+}
+
+/// Compactions whose copy has run, to be mapped ([`Switched`]).
+static COMPACTED_READY: Mutex<Vec<Compaction>> = Mutex::new(Vec::new());
+
+/// Maps the compactions whose copy has run: each structure still at its address in the range
+/// it was copied from (the same lease: not built again, not let go) is mapped at its compacted
+/// range. One that was is left as it is, and its compacted range goes (its copy has run, and
+/// nothing names that range).
+fn map_compacted() {
+    let ready = std::mem::take(&mut *COMPACTED_READY.lock().unwrap_or_else(|e| e.into_inner()));
+    if ready.is_empty() {
         return;
     }
-    let Ok(l4) = l.list.cast::<ID3D12GraphicsCommandList4>() else { return };
     let mut m = map();
     let Some(m) = m.as_mut() else { return };
-    let wanted: Vec<(u64, u64)> = m
-        .iter()
-        .filter(|(_, s)| !s.top && s.compactable && s.lease.is_some())
-        .filter_map(|(&at, s)| s.compacted_size().filter(|&n| n * 10 <= s.size * 9).map(|n| (at, n)))
-        .take(COMPACT_MOST)
-        .collect();
-    if wanted.is_empty() {
-        return;
-    }
-    let mut copies: Vec<(u64, u64, ID3D12Resource, ID3D12Resource)> = Vec::new();
-    for (at, n) in wanted {
-        let Some(lease) = Lease::take(n) else { break };
-        let Some(old) = m.remove(&at) else { continue };
-        copies.push((lease.gpu, old.gpu, old.resource.clone(), lease.resource.clone()));
-        PREBUILT_COMPACTED[0].fetch_add(1, Ordering::Relaxed);
-        PREBUILT_COMPACTED[1].fetch_add(old.size, Ordering::Relaxed);
-        PREBUILT_COMPACTED[2].fetch_add(n, Ordering::Relaxed);
-        // (the copy reads the old range: the list holds it until its reset)
-        l.hold(Box::new((old.lease.clone(), old.resource.clone())));
+    for c in ready {
+        let same = m.get(&c.at).is_some_and(|s| is_compacted_build(s, &c));
+        if !same {
+            continue;
+        }
+        let Some(old) = m.get(&c.at) else { continue };
         let s = Structure {
-            resource: lease.resource.clone(),
-            gpu: lease.gpu,
-            size: n,
-            lease: Some(Arc::new(lease)),
+            resource: c.new.resource.clone(),
+            gpu: c.new.gpu,
+            size: c.size,
+            lease: Some(c.new.clone()),
             span: None,
             top: false,
             updatable: old.updatable,
             build_flags: old.build_flags,
             geom_sig: old.geom_sig,
             holds: None,
-            range: old.range,
+            range: old.range.clone(),
             ranges: None,
             compactable: false,
             compacted: None,
             updated: None,
-            indices: old.indices,
+            indices: old.indices.clone(),
         };
-        put(m, at, s);
+        PREBUILT_COMPACTED[0].fetch_add(1, Ordering::Relaxed);
+        PREBUILT_COMPACTED[1].fetch_add(old.size, Ordering::Relaxed);
+        PREBUILT_COMPACTED[2].fetch_add(c.size, Ordering::Relaxed);
+        put(m, c.at, s);
     }
-    if copies.is_empty() {
+}
+
+/// Before a top-level build on `l`: the compactions whose copy has run are mapped
+/// ([`map_compacted`]), and each prebuilt structure (a rehydrate's, in a [`Lease`]) built
+/// with `ALLOW_COMPACTION`, not updatable (so not kept whole: [`keeps_whole`]), whose
+/// compacted size the card has written, at most 90% of its range, is copied in the compacting
+/// mode into a range of that size ([`Compaction`]). Its entry is marked not compactable at
+/// once, so it is copied once; it names the old range until the copy has run. The list holds
+/// both ranges (the copy reads one and writes the other). The ranges are taken with the map's
+/// lock let go (a new slab is a driver call). The copies are ordered behind the builds and
+/// reads before them, and the builds after them, by a UAV barrier on each buffer they read or
+/// write, and under Wine by the structure copy's own waits ([`structure_copy_wait`]).
+fn compact_prebuilt(l: &HostList) {
+    if !compact_prebuilt_on() {
         return;
     }
-    let mut before: Vec<ID3D12Resource> = Vec::new();
-    for (_, _, from, to) in &copies {
-        for r in [from, to] {
-            if !before.iter().any(|b| b.as_raw() == r.as_raw()) {
-                before.push(r.clone());
+    map_compacted();
+    let Ok(l4) = l.list.cast::<ID3D12GraphicsCommandList4>() else { return };
+    let wanted: Vec<(u64, u64, Arc<Lease>, (Arc<PostBuild>, u32))> = {
+        let m = map_read();
+        let Some(m) = m.as_ref() else { return };
+        m.iter()
+            .filter(|(_, s)| !s.top && s.compactable && !s.updatable)
+            .filter_map(|(&at, s)| {
+                let lease = s.lease.clone()?;
+                let built = s.compacted.clone()?;
+                s.compacted_size().filter(|&n| n * 10 <= s.size * 9).map(|n| (at, n, lease, built))
+            })
+            .take(COMPACT_MOST)
+            .collect()
+    };
+    if wanted.is_empty() {
+        return;
+    }
+    // The ranges, with no lock of the map's held.
+    let mut taken = Vec::new();
+    for (at, n, old, built) in wanted {
+        let Some(new) = Lease::take(n) else { break };
+        taken.push(Compaction { at, old, new: Arc::new(new), size: n, built });
+    }
+    // Each still the same structure (the same lease) and still compactable: marked, so the
+    // next top-level build does not copy it again.
+    let compactions: Vec<Compaction> = {
+        let mut m = map();
+        let Some(m) = m.as_mut() else { return };
+        taken
+            .into_iter()
+            .filter(|c| {
+                let Some(s) = m.get_mut(&c.at) else { return false };
+                let same = s.compactable && is_compacted_build(s, c);
+                if same {
+                    s.compactable = false;
+                }
+                same
+            })
+            .collect()
+    };
+    if compactions.is_empty() {
+        return;
+    }
+    let mut touched: Vec<ID3D12Resource> = Vec::new();
+    let mut written: Vec<ID3D12Resource> = Vec::new();
+    for c in &compactions {
+        for r in [&c.old.resource, &c.new.resource] {
+            if !touched.iter().any(|b| b.as_raw() == r.as_raw()) {
+                touched.push(r.clone());
             }
         }
-    }
-    let ahead: Vec<D3D12_RESOURCE_BARRIER> = before.iter().map(uav_barrier_for).collect();
-    let mut after: Vec<ID3D12Resource> = Vec::new();
-    for (_, _, _, to) in &copies {
-        if !after.iter().any(|b| b.as_raw() == to.as_raw()) {
-            after.push(to.clone());
+        if !written.iter().any(|b| b.as_raw() == c.new.resource.as_raw()) {
+            written.push(c.new.resource.clone());
         }
     }
-    let behind: Vec<D3D12_RESOURCE_BARRIER> = after.iter().map(uav_barrier_for).collect();
+    let ahead: Vec<D3D12_RESOURCE_BARRIER> = touched.iter().map(uav_barrier_for).collect();
+    let behind: Vec<D3D12_RESOURCE_BARRIER> = written.iter().map(uav_barrier_for).collect();
     l.note_rt_write();
     l.noted_barrier();
-    // SAFETY: an open list; every buffer named lives while the list holds it (the old ranges
-    // above, the new ones in the map and in the top levels built next).
+    structure_copy_wait(l, crate::barriers::Wait::StructureCopyBefore);
+    // SAFETY: an open list; every buffer named lives while the list holds it (both ranges
+    // below, and their slabs' buffers).
     unsafe {
         l4.ResourceBarrier(&ahead);
-        for (to, from, _, _) in &copies {
-            l4.CopyRaytracingAccelerationStructure(*to, *from, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT);
+        for c in &compactions {
+            l4.CopyRaytracingAccelerationStructure(
+                c.new.gpu,
+                c.old.gpu,
+                D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT,
+            );
         }
         l4.ResourceBarrier(&behind);
     }
-    l.hold(Box::new(after));
+    structure_copy_wait(l, crate::barriers::Wait::StructureCopyAfter);
+    l.hold(Box::new((touched, compactions.clone())));
+    // Mapped once this list has run (each submission of it: one that finds its entry
+    // switched already leaves it).
+    l.defer_host(move || crate::host::retire(Switched(compactions.clone())));
     // The totals since the start, at most every 15 s (debug level: no log line by default).
     static SAID_MS: AtomicU64 = AtomicU64::new(0);
     let now = crate::host::now_ms();
