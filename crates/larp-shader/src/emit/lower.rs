@@ -7991,8 +7991,15 @@ impl<'a> Lower<'a> {
         // Loop headers count iterations (`LOOP_LIMIT`), but those of loops
         // that count to a literal (`super::counted`): they end by what
         // the code states.
+        // LarpRTX: with no limit (`NO_LOOP_LIMIT`, the default) none does, so nothing stops a
+        // loop: no compare, no abort, no discard. The loop report still counts them (never
+        // stopping one: [`Self::iteration_limit`]).
+        let counts = super::loop_limit() != super::NO_LOOP_LIMIT || super::loop_report();
         let mut counted = None;
         for &b in &order {
+            if !counts {
+                break;
+            }
             let back = |q: usize| self.block[q].is_some() && self.rpo[b] <= self.rpo[q];
             let header = p.blocks[b].preds.iter().any(|&q| back(q))
                 && counted.get_or_insert_with(|| super::counted::Counted::new(p)).passes(b, back).is_none();
@@ -21220,8 +21227,9 @@ impl<'a> Lower<'a> {
 
     /// The iteration limit of this program's loops, as a constant.
     fn iteration_limit(&mut self) -> V {
-        // LarpRTX: 4,096 in every stage by default (`DEFAULT_LOOP_LIMIT`);
-        // the per-stage limits below with `LARP_SHADER_LOOP_LIMIT=0`.
+        // LarpRTX: none by default (`NO_LOOP_LIMIT`: no counter is made, but for the loop
+        // report, whose count meets `u32::MAX` never); the per-stage limits below with
+        // `LARP_SHADER_LOOP_LIMIT=stage`.
         // Per stage (LarpCity's default): a loop that never meets its
         // exit (a count read from a buffer the host has not got yet, say)
         // runs to the limit in every lane. A million iterations a pixel
@@ -21237,6 +21245,7 @@ impl<'a> Lower<'a> {
             super::PER_STAGE_LOOP_LIMITS if self.s.pixel => 1 << 7,
             super::PER_STAGE_LOOP_LIMITS if self.s.mesh.is_some() || self.s.threads.is_none() => 1 << 8,
             super::PER_STAGE_LOOP_LIMITS => 1 << 12,
+            super::NO_LOOP_LIMIT => u32::MAX,
             named => named,
         };
         self.s.m.i32(limit)

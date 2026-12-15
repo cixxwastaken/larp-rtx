@@ -62,12 +62,18 @@ pub(crate) fn line() {
         Some((loops, programs)) => format!("{loops} (in {programs} programs)"),
         None => "not counted (LARP_LOOP_REPORT=1 counts them)".to_owned(),
     };
+    // The limit itself: 0 is none (LarpRTX's default: no loop can be stopped).
+    let limit = match larp_shader::emit::loop_limit() {
+        larp_shader::emit::NO_LOOP_LIMIT => "0 (none: no loop is cut)".to_owned(),
+        larp_shader::emit::PER_STAGE_LOOP_LIMITS => "per stage (128 pixel, 256 vertex or mesh, 4096 compute)".to_owned(),
+        n => n.to_string(),
+    };
     tracing::info!(
         "shortcuts since the start: draws and dispatches not run {}, indirect executions dropped {}; presents that \
          waited for their queue's waits {} (longest {:.1} ms; none is run past unmet); mesh dispatches: indirect ones not run {}, ones cut to D3D12's group \
          limits {}; indirect records whose counts the clamp changed {}, list runs out of indirect \
          budget {}; ray tracing: instances naming no host structure (rays pass them) {}, structure builds refused {}, \
-         refused for want of room {}; loops stopped by the iteration limit {loops}",
+         refused for want of room {}; loop limit {limit}, loops stopped by it {loops}",
         DRAWS.load(Relaxed),
         INDIRECT.load(Relaxed),
         PRESENT_WAITED.load(Relaxed),

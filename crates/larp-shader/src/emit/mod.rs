@@ -172,18 +172,22 @@ pub use shader::{
 };
 pub use shader::{LOOP_REPORT_ENTRIES, loop_report_read, loop_report_slot};
 
-/// The loop limit without an override (LarpRTX): 4,096 iterations in every
-/// stage, the most any compute loop had before. Pixel, vertex and mesh
-/// loops had 128 and 256 (LarpCity), which cut the title's fire and smoke
-/// volume loops short in a car pileup; at 4,096 none was stopped and none
-/// ran past 511 (loop report, two Series X runs). Not yet run through the
-/// opening cutscene, where 1,024 / 4,096 once lost the card: a known issue
-/// until it is, and `LARP_SHADER_LOOP_LIMIT=0` gives the old limits back.
-pub const DEFAULT_LOOP_LIMIT: u32 = 4096;
+/// No iteration limit: a translated loop ends only by its own test, as on the console. The
+/// loop headers get no counter at all (no compare, no abort, no discard), unless
+/// `LARP_LOOP_REPORT` counts them (it then never stops one). `LARP_SHADER_LOOP_LIMIT=0`.
+pub const NO_LOOP_LIMIT: u32 = 0;
 
-/// `LARP_SHADER_LOOP_LIMIT=0`: LarpCity's per-stage limits (128 pixel, 256
-/// vertex or mesh, 4,096 compute; `lower`'s `iteration_limit`).
-pub const PER_STAGE_LOOP_LIMITS: u32 = 0;
+/// The loop limit without an override (LarpRTX): none ([`NO_LOOP_LIMIT`]). Any finite limit
+/// cuts a loop the title means to run longer (128/256 pixel and vertex loops cut its fire and
+/// smoke volume loops short in a car pileup), and admission benches allow no limit in a
+/// release build. A loop that never meets its end then runs until Windows resets the card
+/// (`TdrLevel` at its default); `LARP_SHADER_LOOP_LIMIT` (a count, or `stage`) sets one back
+/// for diagnosis.
+pub const DEFAULT_LOOP_LIMIT: u32 = NO_LOOP_LIMIT;
+
+/// `LARP_SHADER_LOOP_LIMIT=stage`: LarpCity's per-stage limits (128 pixel, 256 vertex or
+/// mesh, 4,096 compute; `lower`'s `iteration_limit`). A count asks at most one below it.
+pub const PER_STAGE_LOOP_LIMITS: u32 = u32::MAX;
 
 
 /// The translator's own limit, 2^20 (`lower`'s `LOOP_LIMIT`): what
@@ -439,14 +443,16 @@ fn parse_shader_opt(value: Option<&str>) -> u32 {
     low & bitcode::opt::ALL
 }
 
-/// `LARP_SHADER_LOOP_LIMIT`'s value; the default when it is unset or
-/// unreadable, the per-stage limits at 0. A value past `u32::MAX` clamps to `u32::MAX`, like
-/// that valid huge value, instead of reading as the default; the
-/// saturating parse above makes that hold past `u128::MAX` too.
+/// `LARP_SHADER_LOOP_LIMIT`'s value: `0`, unset or unreadable is no limit; `stage` the
+/// per-stage limits; a count is that limit in every stage, clamped below
+/// [`PER_STAGE_LOOP_LIMITS`] (the saturating parse above makes that hold past `u128::MAX`).
 fn parse_loop_limit(value: Option<&str>) -> u32 {
+    if value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "stage" | "per-stage")) {
+        return PER_STAGE_LOOP_LIMITS;
+    }
     match parse_shader_number(value) {
-        Some(0) => PER_STAGE_LOOP_LIMITS,
-        Some(n) => n.min(u128::from(u32::MAX)) as u32,
+        Some(0) => NO_LOOP_LIMIT,
+        Some(n) => n.min(u128::from(u32::MAX - 1)) as u32,
         None => DEFAULT_LOOP_LIMIT,
     }
 }
@@ -490,24 +496,28 @@ mod shader_env_tests {
     }
 
     #[test]
-    fn loop_limit_accepts_uppercase_hex_and_clamps_overflow_to_u32_max() {
+    fn loop_limit_accepts_uppercase_hex_and_clamps_overflow_below_per_stage() {
         for value in ["16", "+16", "0x10", "0X10", "+0x10", "+0X10"] {
             assert_eq!(parse_loop_limit(Some(value)), 16, "{value:?}");
         }
         assert_eq!(parse_loop_limit(Some("+0X1F")), 0x1F);
-        assert_eq!(parse_loop_limit(Some("4294967295")), u32::MAX);
-        assert_eq!(parse_loop_limit(Some("4294967296")), u32::MAX);
-        assert_eq!(parse_loop_limit(Some("0x100000000")), u32::MAX);
+        assert_eq!(parse_loop_limit(Some("4294967295")), u32::MAX - 1);
+        assert_eq!(parse_loop_limit(Some("4294967296")), u32::MAX - 1);
+        assert_eq!(parse_loop_limit(Some("0x100000000")), u32::MAX - 1);
         // Past `u128::MAX` (`2^128`): saturates, then clamps like any
         // other too-large value, instead of reading as the default.
         assert_eq!(
             parse_loop_limit(Some("340282366920938463463374607431768211456")),
-            u32::MAX
+            u32::MAX - 1
         );
         let hex_over_u128 = format!("0x1{}", "0".repeat(32));
-        assert_eq!(parse_loop_limit(Some(&hex_over_u128)), u32::MAX);
-        assert_eq!(parse_loop_limit(Some("0")), super::PER_STAGE_LOOP_LIMITS);
-        assert_eq!(DEFAULT_LOOP_LIMIT, 4096);
+        assert_eq!(parse_loop_limit(Some(&hex_over_u128)), u32::MAX - 1);
+        // LarpRTX: no limit by default, and at 0; the per-stage limits by name.
+        assert_eq!(parse_loop_limit(Some("0")), super::NO_LOOP_LIMIT);
+        assert_eq!(DEFAULT_LOOP_LIMIT, super::NO_LOOP_LIMIT);
+        assert_eq!(parse_loop_limit(Some(" Stage ")), super::PER_STAGE_LOOP_LIMITS);
+        assert_eq!(parse_loop_limit(Some("per-stage")), super::PER_STAGE_LOOP_LIMITS);
+        assert_eq!(parse_loop_limit(Some("4096")), 4096);
         assert_eq!(parse_loop_limit(None), DEFAULT_LOOP_LIMIT);
         assert_eq!(parse_loop_limit(Some("junk")), DEFAULT_LOOP_LIMIT);
         // LarpRTX: 2^20 is a limit for every stage, not the per-stage ones.
