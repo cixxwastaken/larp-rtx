@@ -1193,6 +1193,9 @@ struct Switched(Vec<Compaction>);
 impl Drop for Switched {
     fn drop(&mut self) {
         if !self.0.is_empty() {
+            let mut p = COMPACT_PENDING.lock().unwrap_or_else(|e| e.into_inner());
+            p.retain(|w| w.strong_count() > 0 && !self.0.iter().any(|c| std::ptr::eq(w.as_ptr(), Arc::as_ptr(&c.old))));
+            drop(p);
             COMPACTED_READY.lock().unwrap_or_else(|e| e.into_inner()).append(&mut self.0);
         }
     }
@@ -1200,6 +1203,18 @@ impl Drop for Switched {
 
 /// Compactions whose copy has run, to be mapped ([`Switched`]).
 static COMPACTED_READY: Mutex<Vec<Compaction>> = Mutex::new(Vec::new());
+
+/// The ranges a compaction copy recorded and not yet run reads (until its [`Switched`]): a
+/// rehydrate is not built in place into one ([`compact_pending`]), or the copy would compact
+/// that build, whose compacted size may not fit the range taken for the old one. A list that
+/// never runs leaves its entries, which die with their leases.
+static COMPACT_PENDING: Mutex<Vec<std::sync::Weak<Lease>>> = Mutex::new(Vec::new());
+
+/// Whether `lease` is the source of a compaction copy not yet run ([`COMPACT_PENDING`]).
+fn compact_pending(lease: &Arc<Lease>) -> bool {
+    let p = COMPACT_PENDING.lock().unwrap_or_else(|e| e.into_inner());
+    !p.is_empty() && p.iter().any(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(lease)) && w.strong_count() > 0)
+}
 
 /// Maps the compactions whose copy has run: each structure still at its address in the range
 /// it was copied from (the same lease: not built again, not let go) is mapped at its compacted
@@ -1293,6 +1308,9 @@ fn compact_prebuilt(l: &HostList) {
                 let same = s.compactable && is_compacted_build(s, c);
                 if same {
                     s.compactable = false;
+                    let mut p = COMPACT_PENDING.lock().unwrap_or_else(|e| e.into_inner());
+                    p.retain(|w| w.strong_count() > 0);
+                    p.push(Arc::downgrade(&c.old));
                 }
                 same
             })
@@ -3815,7 +3833,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             // a new range, and the mapped one's goes back when the new one replaces it.
             let placed = match &job.block {
                 Some(block) => Some((block.clone(), job.dest, None)),
-                None => match mapped.filter(|s| s.0 == job.top && s.2 >= info.ResultDataMaxSizeInBytes && s.5.is_some()) {
+                None => match mapped.filter(|s| s.0 == job.top && s.2 >= info.ResultDataMaxSizeInBytes && s.5.as_ref().is_some_and(|l| !compact_pending(l))) {
                     Some(s) => {
                         C[C_IN_PLACE].fetch_add(1, Ordering::Relaxed);
                         Some((s.3, s.4, s.5))
@@ -3829,6 +3847,19 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             let Some((resource, gpu, lease)) = placed else {
                 gone(m, job.dest);
                 continue;
+            };
+            // A compaction of the range chosen in place marked since (under this lock, so it is
+            // seen here): a new range instead, or that copy would compact this build. Rare: the
+            // range is taken with the lock held.
+            let (resource, gpu, lease) = match lease {
+                Some(l) if job.block.is_none() && compact_pending(&l) => match Lease::take(info.ResultDataMaxSizeInBytes) {
+                    Some(n) => (n.resource.clone(), n.gpu, Some(Arc::new(n))),
+                    None => {
+                        gone(m, job.dest);
+                        continue;
+                    }
+                },
+                lease => (resource, gpu, lease),
             };
             // The bytes a build writes must fit the range the title gave its destination, with or
             // without a span, and in a reserved block the span taken at the call as well
