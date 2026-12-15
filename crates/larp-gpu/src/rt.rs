@@ -1145,6 +1145,125 @@ fn prep_barrier() -> bool {
     *ON.get_or_init(|| larp_core::switch::on("LARP_RT_PREP_BARRIER"))
 }
 
+/// `LARP_RT_COMPACT_PREBUILT` (on unless `0`/`off`): the prebuilt structures the layer builds
+/// for a rehydrate are compacted ([`compact_prebuilt`]): built with `ALLOW_COMPACTION` when
+/// the title does not update them, and copied in the compacting mode into a range of their
+/// compacted size once the card has written it. A compacted structure is the same structure
+/// (D3D12: a compacting copy keeps what a trace finds), in less of the card's memory
+/// (clancy-larp 1e5bc4b6, c479420c: 369 of 462 MB of structures in one run's world were
+/// prebuilt, 185 MB less once compacted).
+fn compact_prebuilt_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch::asked("LARP_RT_COMPACT_PREBUILT") != Some(false))
+}
+
+/// Prebuilt structures compacted: how many, their bytes before and after.
+static PREBUILT_COMPACTED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// The most prebuilt structures compacted ahead of one top-level build, so that a burst of
+/// rehydrates (a drawable streamed in) spreads its copies over a few builds.
+const COMPACT_MOST: usize = 64;
+
+/// Before a top-level build on `l`: each prebuilt structure (a rehydrate's, in a [`Lease`])
+/// built with `ALLOW_COMPACTION` whose compacted size the card has written, at most 90% of
+/// its range, is copied in the compacting mode into a range of that size and mapped there
+/// ([`put`]: the top levels built from here name the new range). Its old range stays held by
+/// the top levels built before and by this list (the copy reads it) until they go, as any
+/// lease. The copies are ordered behind the builds and reads before them by a UAV barrier on
+/// each buffer they read or write, and the top-level builds after them by one on each buffer
+/// they wrote.
+fn compact_prebuilt(l: &HostList) {
+    if !compact_prebuilt_on() {
+        return;
+    }
+    let Ok(l4) = l.list.cast::<ID3D12GraphicsCommandList4>() else { return };
+    let mut m = map();
+    let Some(m) = m.as_mut() else { return };
+    let wanted: Vec<(u64, u64)> = m
+        .iter()
+        .filter(|(_, s)| !s.top && s.compactable && s.lease.is_some())
+        .filter_map(|(&at, s)| s.compacted_size().filter(|&n| n * 10 <= s.size * 9).map(|n| (at, n)))
+        .take(COMPACT_MOST)
+        .collect();
+    if wanted.is_empty() {
+        return;
+    }
+    let mut copies: Vec<(u64, u64, ID3D12Resource, ID3D12Resource)> = Vec::new();
+    for (at, n) in wanted {
+        let Some(lease) = Lease::take(n) else { break };
+        let Some(old) = m.remove(&at) else { continue };
+        copies.push((lease.gpu, old.gpu, old.resource.clone(), lease.resource.clone()));
+        PREBUILT_COMPACTED[0].fetch_add(1, Ordering::Relaxed);
+        PREBUILT_COMPACTED[1].fetch_add(old.size, Ordering::Relaxed);
+        PREBUILT_COMPACTED[2].fetch_add(n, Ordering::Relaxed);
+        // (the copy reads the old range: the list holds it until its reset)
+        l.hold(Box::new((old.lease.clone(), old.resource.clone())));
+        let s = Structure {
+            resource: lease.resource.clone(),
+            gpu: lease.gpu,
+            size: n,
+            lease: Some(Arc::new(lease)),
+            span: None,
+            top: false,
+            updatable: old.updatable,
+            build_flags: old.build_flags,
+            geom_sig: old.geom_sig,
+            holds: None,
+            range: old.range,
+            ranges: None,
+            compactable: false,
+            compacted: None,
+            updated: None,
+            indices: old.indices,
+        };
+        put(m, at, s);
+    }
+    if copies.is_empty() {
+        return;
+    }
+    let mut before: Vec<ID3D12Resource> = Vec::new();
+    for (_, _, from, to) in &copies {
+        for r in [from, to] {
+            if !before.iter().any(|b| b.as_raw() == r.as_raw()) {
+                before.push(r.clone());
+            }
+        }
+    }
+    let ahead: Vec<D3D12_RESOURCE_BARRIER> = before.iter().map(uav_barrier_for).collect();
+    let mut after: Vec<ID3D12Resource> = Vec::new();
+    for (_, _, _, to) in &copies {
+        if !after.iter().any(|b| b.as_raw() == to.as_raw()) {
+            after.push(to.clone());
+        }
+    }
+    let behind: Vec<D3D12_RESOURCE_BARRIER> = after.iter().map(uav_barrier_for).collect();
+    l.note_rt_write();
+    l.noted_barrier();
+    // SAFETY: an open list; every buffer named lives while the list holds it (the old ranges
+    // above, the new ones in the map and in the top levels built next).
+    unsafe {
+        l4.ResourceBarrier(&ahead);
+        for (to, from, _, _) in &copies {
+            l4.CopyRaytracingAccelerationStructure(*to, *from, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT);
+        }
+        l4.ResourceBarrier(&behind);
+    }
+    l.hold(Box::new(after));
+    // The totals since the start, at most every 15 s (debug level: no log line by default).
+    static SAID_MS: AtomicU64 = AtomicU64::new(0);
+    let now = crate::host::now_ms();
+    let said = SAID_MS.load(Ordering::Relaxed);
+    if now.saturating_sub(said) >= 15_000 && SAID_MS.compare_exchange(said, now, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+        let c = |i: usize| PREBUILT_COMPACTED[i].load(Ordering::Relaxed);
+        tracing::debug!(
+            compacted = c(0),
+            from_mb = c(1) >> 20,
+            to_mb = c(2) >> 20,
+            "host ray tracing: prebuilt structures compacted since the start (LARP_RT_COMPACT_PREBUILT)"
+        );
+    }
+}
+
 /// `old`, unless it is `new` itself.
 fn unless_same<T>(old: &Option<Arc<T>>, new: &Option<Arc<T>>) -> Option<Arc<T>> {
     old.clone().filter(|o| !new.as_ref().is_some_and(|n| Arc::ptr_eq(o, n)))
@@ -1652,7 +1771,16 @@ fn structure_buffer(size: u64, what: &'static str, reserved: bool) -> Option<(ID
                 if reserved {
                     crate::sparse::whole(Class::Structures);
                 }
-                (buffer(size, STATE, what)?, None)
+                // The prebuilt structures' slabs live long and go whole when their last
+                // structure does (once compacted ones leave them, [`compact_prebuilt`]):
+                // committed, so their memory is the card's again, not a free piece in a heap
+                // that frame buffers keep (clancy-larp c479420c).
+                let made = if !reserved && compact_prebuilt_on() {
+                    committed_buffer(size, STATE, what)
+                } else {
+                    buffer(size, STATE, what)
+                };
+                (made?, None)
             }
         };
         // SAFETY: a live buffer.
@@ -2408,6 +2536,10 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
         let _ = i;
         if let Some(mut job) = job(dest, d + 8) {
             job.flags &= !0x20;
+            // A structure the title does not update is compacted once built ([`compact_prebuilt`]).
+            if compact_prebuilt_on() && job.flags & ALLOW_UPDATE == 0 {
+                job.flags |= ALLOW_COMPACTION;
+            }
             size_job(ready, &mut job);
             #[cfg(feature = "diagnostics")]
             leaf_flags(&job, d, cpu as u64, i);
@@ -3201,6 +3333,11 @@ fn record(list: usize, jobs: Vec<Job>, rehydrate: bool) {
     let done = crate::list::with_recording(list as crate::object::This, |l, state| {
         for (copy, at, len) in &copies {
             copy.refresh(l, *at, *len, Ask::sized(Who::RtRange, *len));
+        }
+        // Prebuilt structures compacted ahead of the top levels built here (they name the new
+        // ranges).
+        if !rehydrate && jobs.iter().any(|j| j.top) {
+            compact_prebuilt(l);
         }
         let passes = record_jobs(ready, l, jobs, rehydrate);
         if passes {

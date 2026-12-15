@@ -104,6 +104,7 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_RT_FAST_TRACE",
     "LARP_TARGETED_BARRIERS",
     "LARP_RT_PREP_BARRIER",
+    "LARP_RT_COMPACT_PREBUILT",
     // Shader dump output only; the saved containers are not inputs to a pipeline.
     "LARP_SHADER_SAVE",
     // Where some render targets' memory comes from (#3285, `placedrt`): a
