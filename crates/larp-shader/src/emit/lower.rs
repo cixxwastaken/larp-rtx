@@ -7504,7 +7504,19 @@ impl<'a> Lower<'a> {
         } else {
             r
         };
-        Ok(if float { self.as_int(r) } else { r })
+        let r = if float { self.as_int(r) } else { r };
+        // [LarpRTX] A helper lane takes its own (masked) value, as `v_readfirstlane` does
+        // ([`Self::helper_reads_own`]): host wave operations leave helper lanes out, so in one
+        // their result has no defined value. A waterfall loop over the wave's minimum (take the
+        // smallest value, run the lanes that hold it, until it is the identity) then never ends
+        // in a helper lane left alone in it: 4af5fbd951bb410a's light loops ran to the loop
+        // limit there (113 ms a draw at 2^20), and hung the card with no limit. Only for the
+        // operations a lane's own value is a fixed point of (MIN, MAX, AND, OR).
+        let idempotent = matches!(
+            op,
+            Op::MinU | Op::MaxU | Op::MinI | Op::MaxI | Op::MinF | Op::MaxF | Op::Or | Op::And
+        );
+        Ok(if prefix.is_none() && idempotent { self.helper_reads_own(x, r) } else { r })
     }
 
     /// `WaveActiveSum` of 64-bit floats (`f64(lo, hi)` in active lanes, `+0.0` elsewhere),
@@ -16674,6 +16686,10 @@ impl<'a> Lower<'a> {
                     return int(self, r);
                 }
                 let r = self.read_lane(a, lane);
+                // [LarpRTX] a helper lane reads its own value (see `helper_reads_own`): a
+                // lane read has no defined value there, and a loop bound read so (as in
+                // 4af5fbd951bb410a at 0xa68) ran a lone helper lane to the loop limit
+                let r = self.helper_reads_own(a, r);
                 int(self, r)
             }
             "v_writelane_b32" => {
