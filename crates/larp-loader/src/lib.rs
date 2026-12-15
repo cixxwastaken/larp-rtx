@@ -67,6 +67,7 @@ mod tls;
 #[cfg(feature = "diagnostics")]
 mod tls_watch;
 pub mod vehicle_notch;
+pub mod zeroloops;
 mod windows;
 
 pub use crash::{
