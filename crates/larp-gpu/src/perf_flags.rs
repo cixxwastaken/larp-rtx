@@ -73,10 +73,10 @@ pub(crate) fn opt_skip_untouched_lists() -> bool {
     )
 }
 
-/// `LARP_OPT_RECORD_PRIORITY` (opt-in, unlike the flags above): 1 (`1` or
+/// `LARP_OPT_RECORD_PRIORITY` (LarpRTX: on by default; `0`/`off` turns it off): 1 (unset, `1` or
 /// `on`) raises the title's recording threads to `THREAD_PRIORITY_HIGHEST`
 /// (`crate::list`'s `recording_priority`); 2 (`ab`) switches that at every
-/// frame-rate line, for a measurement in one run; 0 (unset or anything
+/// frame-rate line, for a measurement in one run; 0 (`0`, `off` or anything
 /// else) leaves them as the title made them.
 ///
 /// Windows only, as the docs say: off Windows the setting is not read here
@@ -127,6 +127,10 @@ pub(crate) fn record_priority_if_read() -> u8 {
 /// it, so a non-Windows build without tests would leave it dead).
 #[cfg(any(windows, test))]
 fn record_priority_mode(value: Option<&std::ffi::OsStr>) -> u8 {
+    // LarpRTX: on when unset or empty (LarpCity: opt-in). Clancy runs it on by default too.
+    if value.is_none_or(|v| v.to_string_lossy().trim().is_empty()) {
+        return 1;
+    }
     match larp_core::switch::word_in(
         "LARP_OPT_RECORD_PRIORITY",
         value,
@@ -174,11 +178,12 @@ mod tests {
     }
 
     #[test]
-    fn record_priority_is_opt_in() {
+    fn record_priority_is_on_unless_turned_off() {
         use super::record_priority_mode;
         for (v, mode) in [
-            (None, 0),
-            (Some(""), 0),
+            (None, 1),
+            (Some(""), 1),
+            (Some("  "), 1),
             (Some("0"), 0),
             (Some("off"), 0),
             (Some("yes"), 0),
@@ -197,7 +202,7 @@ mod tests {
         use super::{record_priority_mode, record_priority_text};
         let text = |v: &str| record_priority_text(record_priority_mode(Some(OsStr::new(v))));
         // Off: the threads keep the title's priority, so no line claims one.
-        for v in ["0", "off", ""] {
+        for v in ["0", "off"] {
             assert_eq!(text(v), None, "{v:?} sets no priority and says none");
         }
         assert_eq!(record_priority_text(0), None);
