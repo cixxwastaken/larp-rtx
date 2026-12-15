@@ -119,26 +119,23 @@ pub(crate) fn record_priority_if_read() -> u8 {
 }
 
 /// The mode a value of `LARP_OPT_RECORD_PRIORITY` asks for, through the
-/// shared switch parser (`larp_core::switch::word_in`): the listed words
-/// (`0`, `off`, `1`, `on`, `ab`, case-insensitive, padding ignored) map to
-/// 0/0/1/1/2; unset or empty is 0, and any other spelling warns and is 0.
+/// shared switch parser (`larp_core::switch::asked_in`): `ab` is 2, an off word
+/// (`0`, `off`, `false`, `no`) 0, an on word 1; unset or empty is 1 (LarpRTX's
+/// default), and any other spelling warns and keeps that default.
 /// See [`opt_record_priority`]. Compiled where it is used: Windows builds
 /// read it; tests anywhere exercise the parser (off Windows no reader calls
 /// it, so a non-Windows build without tests would leave it dead).
 #[cfg(any(windows, test))]
 fn record_priority_mode(value: Option<&std::ffi::OsStr>) -> u8 {
-    // LarpRTX: on when unset or empty (LarpCity: opt-in). Clancy runs it on by default too.
-    if value.is_none_or(|v| v.to_string_lossy().trim().is_empty()) {
-        return 1;
+    // LarpRTX: on by default (LarpCity: opt-in; Clancy runs it on by default too). `ab`, else
+    // the switch words: an off word turns it off, and unset, empty or an unknown word (with a
+    // warning) keeps the default.
+    if value.and_then(|v| v.to_str()).is_some_and(|v| larp_core::switch::match_word(v, &["ab"]).is_some()) {
+        return 2;
     }
-    match larp_core::switch::word_in(
-        "LARP_OPT_RECORD_PRIORITY",
-        value,
-        &["0", "off", "1", "on", "ab"],
-    ) {
-        Some("1" | "on") => 1,
-        Some("ab") => 2,
-        _ => 0,
+    match larp_core::switch::asked_in("LARP_OPT_RECORD_PRIORITY", value) {
+        Some(false) => 0,
+        Some(true) | None => 1,
     }
 }
 
@@ -186,7 +183,9 @@ mod tests {
             (Some("  "), 1),
             (Some("0"), 0),
             (Some("off"), 0),
-            (Some("yes"), 0),
+            (Some("yes"), 1),
+            (Some("false"), 0),
+            (Some("bogus"), 1),
             (Some("1"), 1),
             (Some(" on "), 1),
             (Some("ON"), 1),
