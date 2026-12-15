@@ -265,7 +265,7 @@ fn build() -> &'static [u8; 32] {
             let limit = settings.loop_limit;
             if limit == larp_shader::emit::PER_STAGE_LOOP_LIMITS {
                 tracing::info!(
-                    "LARP_SHADER_LOOP_LIMIT=0: translated loops stop at the per-stage limits (128 pixel, \
+                    "LARP_SHADER_LOOP_LIMIT=stage: translated loops stop at the per-stage limits (128 pixel, \
                      256 vertex or mesh, 4096 compute)"
                 );
             } else if limit != larp_shader::emit::DEFAULT_LOOP_LIMIT {
