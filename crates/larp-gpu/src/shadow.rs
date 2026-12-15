@@ -5707,6 +5707,9 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
                 std::panic::Location::caller(),
             );
         }
+        // Refused before anything is made: a window made and dropped here kept its bytes in
+        // `MAPPED` (only a `Shadow`'s drop gives them back) and was made again at each ask.
+        return None;
     }
     // Mapped in the card's memory, with room (`WINDOW_MAPPED_MOST`).
     let mapped = window_mapped_for(len);
@@ -5726,9 +5729,6 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
     #[cfg(feature = "diagnostics")]
     if crate::bufobj::counts_miss(address as usize) {
         padded::window_made();
-    }
-    if over_taken {
-        return None;
     }
     let mut shadow = Shadow::new(buffer, data, gpu, start, len);
     shadow.window = true;
