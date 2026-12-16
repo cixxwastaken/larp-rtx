@@ -38,9 +38,10 @@ now, so it comes with the base and is no longer listed here.
 | 19 | **16-bit loads without the straddle load** (`LARP_USHORT_MOD4`, off by default) | Upstream PR [#5517](https://github.com/larpcity/larp/pull/5517), open upstream (always on there); behind a switch here | Skips the second dword of a 16-bit buffer access proven not to cross one. No measurable gain on top of #772. |
 | 20 | **Shortcut counts in the log** | This fork (v0.3.2) | With logging on, each fps line is followed by `shortcuts since the start`: running totals of every shortcut LarpCity still takes (draws and dispatches not run, indirect executions dropped, presents that waited, mesh dispatches cut, indirect counts clamped, ray-tracing instances with no host structure and refused builds, loops stopped by the iteration limit). Expected to stay at 0; no cost with logging off. |
 | 21 | **Present waits instead of forcing** | This fork (v0.3.2) | Upstream drained a queue past fence and memory-value waits nobody had met when the frame was presented. A present now waits for its queue's waits, as the console's does; after a second it says what each queue holds. No code runs work past an unmet wait. |
-| 22 | **Shader loops: 4,096 iterations in every stage** (`LARP_SHADER_LOOP_LIMIT`, in every build) | This fork (v0.3.2) | Upstream stops translated loops at 128 (pixel) or 256 (vertex, mesh) iterations, which cut the game's fire and smoke volume loops short in car pileups. `0` gives upstream's per-stage limits back, `1048576` sets 2^20 everywhere. `LARP_LOOP_REPORT=1` (now in release builds too) names every loop the limit stops and how many iterations each loop reached. Known issue: the opening cutscene is not yet tested at 4,096. |
+| 22 | **Shader loops: no iteration limit** (`LARP_SHADER_LOOP_LIMIT`, in every build) | This fork (v0.3.2; no limit since v0.3.3) | Upstream stops translated loops at 128 (pixel) or 256 (vertex, mesh) iterations, which cut the game's fire and smoke volume loops short in car pileups; v0.3.2 raised that to 4,096. Since v0.3.3 there is no limit: a loop ends only by its own test, as on the console, and the translator emits no counter, compare or abort for it. A count (e.g. `4096`) sets that limit in every stage for diagnosis; `stage` gives upstream's per-stage limits back. `LARP_LOOP_REPORT=1` (in release builds too) counts loops without stopping them. The opening cutscene, fires and car pileups have been played with no limit (see change 25). |
 | 23 | **Mesh dispatches in full** | This fork (v0.3.2) | `DispatchMesh` runs every y and z group instead of x alone (a 0 in any dimension runs nothing), and indirect `DispatchMeshX` runs through ExecuteIndirect instead of being dropped. Not used by this game. |
 | 24 | **Title-only quality values named in the log** | This fork (v0.3.2) | The settings line shows the game's own values as `custom (4)` / `special (5)`. |
+| 25 | **Helper lanes read their own value from wave operations** | This fork (v0.3.3), extends LarpCity `9d5ce7a8` | In a pixel shader, helper lanes (extra pixels a GPU shades only for derivatives) get undefined results from wave min/max/and/or reductions and lane reads on NVIDIA. Some of the game's fire and scorch shaders loop until such a value matches, so a lone helper lane could loop forever: under a limit that cost about 113 ms a draw (4 fps near fires and molotovs), with none Windows reset the card. A helper lane now takes its own value, as LarpCity already does for `readfirstlane`; those draws take about 0.1 ms. |
 
 Changes 1, 9, 10, 11, 12 and 15 to 19 are upstream work; credit for them belongs to their authors.
 
@@ -85,7 +86,10 @@ sessions on the same route: 33 to 35 fps median with 2.5 to 3.1 ms of CPU prepar
 (v0.2.1: 34.2 fps, 3.8 ms), no errors. `LARP_RT_FAST_TRACE=1` showed no gain there (33.1 fps over
 17 minutes), so it stays off. v0.3.2 removes four shortcuts and counts the rest (changes 20 to 23): in
 four verification runs at the new loop limit (three on Series X, one on Series S, two of them car pileups) every
-count stayed at 0 and no loop ran past 511 iterations.
+count stayed at 0 and no loop ran past 511 iterations. v0.3.3 removes the loop limit and fixes the
+helper-lane loop that removing it uncovered (changes 22 and 25): an hour of play with fires and
+molotovs, and a cold-cache run through the opening cutscene into the open world (33.6 to 50.8 fps
+a minute), ran with no limit, no hang, and every count at 0.
 
 ## Possible future experiments
 
