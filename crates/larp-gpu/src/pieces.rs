@@ -845,7 +845,7 @@ fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64) {
     let Some(cut) = upload(len as u64) else {
         add(NO_UPLOAD, 1);
         said_once(&SAID_UPLOAD, "pieces: no upload memory; a piece's bytes did not go up (said once; counted)");
-        release_room(len as u64);
+        release_room(state(), len as u64);
         return;
     };
     // SAFETY: the upload memory cut for these `len` bytes.
@@ -861,8 +861,7 @@ fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64) {
     let s = g.get_or_insert_with(State::default);
     let Some(to) = s.pieces.get(&address).filter(|p| p.id == id).and_then(|p| Some((s.buffers.get(&p.slot)?.resource.clone(), p.offset)))
     else {
-        s.bytes = s.bytes.saturating_sub(len as u64);
-        drop(g);
+        release_room(g, len as u64);
         return;
     };
     let (to, offset_in) = to;
@@ -901,10 +900,15 @@ fn wait_for_room(len: u64) {
     g.get_or_insert_with(State::default).bytes += len;
 }
 
-fn release_room(len: u64) {
-    if let Some(s) = state().as_mut() {
-        s.bytes = s.bytes.saturating_sub(len);
-    }
+/// Gives back `len` bytes counted by [`wait_for_room`] for a copy given up
+/// (no upload memory, or its piece gone), and wakes the makings waiting
+/// for room: without the wake they slept out [`wait_for_room`]'s whole
+/// second (LarpCity #6855).
+fn release_room(mut g: std::sync::MutexGuard<'static, Option<State>>, len: u64) {
+    let Some(s) = g.as_mut() else { return };
+    s.bytes = s.bytes.saturating_sub(len);
+    drop(g);
+    DRAINED.notify_all();
 }
 
 /// The copies waiting for the submission `number` (`Host::pieces_send`,
@@ -920,6 +924,9 @@ pub(crate) fn take(number: u64) -> Vec<TakenCopy> {
     let settled_drop = s.settle();
     let queued = std::mem::take(&mut s.copies);
     let mut copies = Vec::with_capacity(queued.len());
+    // Only the taken copies' bytes go: those of copies still being read
+    // into upload memory outside the lock stay counted (LarpCity #6855).
+    let had: u64 = queued.iter().map(|q| q.copy.len).sum();
     for q in queued {
         // Record `sent_in` while holding `STATE` before dropping the pin.
         s.uploads.submitted(q.arena, number);
@@ -930,8 +937,7 @@ pub(crate) fn take(number: u64) -> Vec<TakenCopy> {
         drop(q.pin);
     }
     HAS_COPIES.store(false, Ordering::Release);
-    let had = s.bytes;
-    s.bytes = 0;
+    s.bytes = s.bytes.saturating_sub(had);
     drop(g);
     if !settled_drop.is_empty() {
         crate::host::reap_now(0, settled_drop);
