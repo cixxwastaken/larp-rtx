@@ -6,7 +6,10 @@
 # stream budget from options.ini, both in the package's folder, at each launch. The shader cache, the
 # game's saves and settings, and the log stay there too: cache\, data\, logs\play.log (written anew at
 # each launch).
-param([switch]$Intro, [switch]$SeriesS)
+#
+# Before the game starts, it asks GitHub whether a newer LarpRTX is out (options.ini `update_check`;
+# update.ps1 does the work) and, as set there, says so, asks whether to update, or updates.
+param([switch]$Intro, [switch]$SeriesS, [switch]$NoUpdateCheck)
 $ErrorActionPreference = 'Stop'
 $bin = $PSScriptRoot
 $here = Split-Path -Parent $bin
@@ -19,7 +22,7 @@ if (-not (Test-Path $title)) { throw "no game at ${title}: run configure.cmd aga
 
 # options.ini: `key = value` lines, `;` starts a comment. A key left out keeps the value below.
 $ini = Join-Path $here 'options.ini'
-$opt = @{ frame_rate = '60'; stream_budget = 'default'; log = 'off' }
+$opt = @{ frame_rate = '60'; stream_budget = 'default'; log = 'off'; update_check = 'ask' }
 if (Test-Path $ini) {
     foreach ($line in Get-Content $ini) {
         $t = ($line -replace '[;#].*$', '').Trim()
@@ -38,6 +41,22 @@ if ($opt['stream_budget'] -notmatch '^(default|[1-9][0-9]{0,6})$') {
 }
 if ($opt['log'] -notin 'off', 'on') {
     throw "${ini}: log is off or on, not $($opt['log'])"
+}
+if ($opt['update_check'] -notin 'off', 'notify', 'ask', 'auto') {
+    throw "${ini}: update_check is off, notify, ask or auto, not $($opt['update_check'])"
+}
+
+# larp-rtx: is a newer version out? After an update, this launcher starts again from the new files.
+$updater = Join-Path $bin 'update.ps1'
+if (-not $NoUpdateCheck -and (Test-Path -LiteralPath $updater)) {
+    . $updater
+    if (Invoke-LarpUpdateCheck $here $opt['update_check']) {
+        $again = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $bin 'launch.ps1'), '-NoUpdateCheck')
+        if ($Intro) { $again += '-Intro' }
+        if ($SeriesS) { $again += '-SeriesS' }
+        & powershell.exe @again
+        exit $LASTEXITCODE
+    }
 }
 
 # Only these switches: none taken over from the shell this is started in.
