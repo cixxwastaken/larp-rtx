@@ -1765,13 +1765,24 @@ fn constants_first(is_amd: bool) -> bool {
     is_amd && !*DISABLED.get_or_init(|| std::env::var_os("LARP_ROOT_CONSTANTS_FIRST").is_some_and(|v| v.to_str().is_some_and(|s| s.trim() == "0")))
 }
 
-/// On AMD (`is_amd()`), set `D3D12_ROOT_SIGNATURE_FLAG_DENY_*_SHADER_ROOT_ACCESS`
-/// for graphics stages absent from the pipeline. Temporary A/B kill-switch
-/// `LARP_ROOT_DENY_UNUSED=0` disables this for comparison; remove the env var
-/// once RX 9070 XT A/B confirms the win. Never enabled when `!is_amd`.
+/// Set `D3D12_ROOT_SIGNATURE_FLAG_DENY_*_SHADER_ROOT_ACCESS` for graphics
+/// stages absent from the pipeline. On by default on AMD
+/// (`LARP_ROOT_DENY_UNUSED=0` turns it off there); on other cards only with
+/// `LARP_ROOT_DENY_UNUSED=1` (LarpRTX: NVIDIA A/B, after clancy-larp
+/// 36fe69f1). New root signatures name new pipelines on disk: the driver
+/// makes them once.
 fn deny_unused_stages(is_amd: bool) -> bool {
-    static DISABLED: OnceLock<bool> = OnceLock::new();
-    is_amd && !*DISABLED.get_or_init(|| std::env::var_os("LARP_ROOT_DENY_UNUSED").is_some_and(|v| v.to_str().is_some_and(|s| s.trim() == "0")))
+    static SAID: OnceLock<Option<bool>> = OnceLock::new();
+    let said = *SAID.get_or_init(|| {
+        std::env::var_os("LARP_ROOT_DENY_UNUSED")
+            .and_then(|v| v.to_str().map(|s| s.trim().to_owned()))
+            .and_then(|s| match s.as_str() {
+                "0" => Some(false),
+                "1" => Some(true),
+                _ => None,
+            })
+    });
+    said.unwrap_or(is_amd)
 }
 
 /// Root dwords one AMD graphics stage can take before the driver spills the
