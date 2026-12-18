@@ -831,6 +831,9 @@ struct Sum {
 struct QueueSums {
     marks: std::collections::HashMap<String, Sum>,
     phases: std::collections::HashMap<&'static str, Sum>,
+    /// The marks again by the render phase they ran in: which programs make
+    /// a phase's time ([`report`]'s lines per heavy phase).
+    in_phase: std::collections::HashMap<&'static str, std::collections::HashMap<String, Sum>>,
 }
 
 /// [`QueueSums`] per host queue.
@@ -872,6 +875,14 @@ fn sum(queue: usize, marks: &[Mark], t: &[u64]) {
         s.stretches += 1;
         s.ticks += ticks;
         s.longest = s.longest.max(ticks);
+        let phase = entry.in_phase.entry(mark.scope.unwrap_or(OUTSIDE_PHASES)).or_default();
+        let p = match phase.get_mut(mark.name.as_ref()) {
+            Some(p) => p,
+            None => phase.entry(mark.name.as_ref().to_owned()).or_default(),
+        };
+        p.stretches += 1;
+        p.ticks += ticks;
+        p.longest = p.longest.max(ticks);
     }
     accumulate_phase_spans(&mut entry.phases, marks, t);
 }
@@ -1056,13 +1067,15 @@ pub(crate) fn report() {
     // Per queue, by the waits put on it: how its submissions stood.
     let mut stood: Vec<String> = Vec::new();
     let mut phases_all: Vec<(f64, f64, f64, String)> = Vec::new();
+    // Per render phase of the graphics queue: its time and its marks' (ms a frame).
+    let mut in_phases: Vec<(f64, String, Vec<(f64, f64, String)>)> = Vec::new();
     for queue in 0..2 {
         let hz = crate::host::host_if_initialized()
             .and_then(|h| h.queue_clock(queue))
             .map(|(_, hz)| hz)
             .filter(|&hz| hz != 0);
         let gaps = between(queue, hz.map_or(0, |hz| hz * SENT_LATE_MS / 1000));
-        let Some(QueueSums { marks: sums, phases: phase_sums }) = take_sums(queue) else {
+        let Some(QueueSums { marks: sums, phases: phase_sums, in_phase }) = take_sums(queue) else {
             continue;
         };
         let Some(hz) = hz else {
@@ -1071,6 +1084,17 @@ pub(crate) fn report() {
         let ms = |ticks: u64| ticks as f64 * 1e3 / hz as f64;
         queues[queue] = (sums.values().map(|s| ms(s.ticks)).sum::<f64>() / frames, sums.len());
         let tag = ["", " (compute queue)"][queue];
+        if queue == crate::queues::GRAPHICS {
+            for (phase, marks) in in_phase {
+                let total = phase_sums.get(phase).map_or(0.0, |s| ms(s.ticks) / frames);
+                let mut marks: Vec<(f64, f64, String)> = marks
+                    .into_iter()
+                    .map(|(name, s)| (ms(s.ticks) / frames, s.stretches as f64 / frames, name))
+                    .collect();
+                marks.sort_by(|a, b| b.0.total_cmp(&a.0));
+                in_phases.push((total, phase.to_owned(), marks));
+            }
+        }
         phases_all.extend(
             phase_sums
                 .into_iter()
@@ -1181,6 +1205,18 @@ pub(crate) fn report() {
             by_phase.join("; ")
         );
     }
+    // The heaviest phases by what ran in them: which programs to make cheaper.
+    in_phases.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (total, phase, marks) in in_phases.iter().take(IN_PHASE_LINES) {
+        let listed: Vec<String> =
+            marks.iter().take(IN_PHASE_MARKS).map(|(ms, n, name)| format!("{name} {ms:.3} ({n:.1})")).collect();
+        tracing::info!(
+            "the card's time in {phase} by what ran (LARP_CARD_TIMES), per frame over {frames:.0} frames: {total:.3} ms \
+             in {} kinds; the heaviest as ms a frame (stretches a frame): {}",
+            marks.len(),
+            listed.join("; ")
+        );
+    }
     crate::framewaits::report(frames);
     crate::tablefill::report(frames);
     crate::descriptor::stage::ways::report(frames);
@@ -1192,6 +1228,11 @@ pub(crate) fn report() {
         );
     }
 }
+
+/// How many of the heaviest render phases [`report`] lists by what ran in
+/// them, and how many kinds of work in each.
+const IN_PHASE_LINES: usize = 8;
+const IN_PHASE_MARKS: usize = 25;
 
 /// What the name of a graphics pipeline's work starts with ([`pipeline`];
 /// [`report`] finds the draws by it).
@@ -1322,6 +1363,32 @@ mod phase_tests {
         assert_eq!(s.stretches, 1, "an equal scope at another address is the same phase");
         assert_eq!(s.ticks, 110);
         assert_eq!(s.longest, 110);
+    }
+
+    #[test]
+    fn marks_are_summed_again_by_their_phase() {
+        const P1: &str = "phase 1: lighting";
+        const P67: &str = "phase 67: g-buffer, opaque";
+        let queue = crate::queues::COMPUTE;
+        let _ = take_sums(queue);
+        let marks = [
+            Mark { scope: Some(P1), name: Cow::Borrowed("compute aa") },
+            Mark { scope: Some(P1), name: Cow::Borrowed("draws: vs b + ps c") },
+            Mark { scope: Some(P67), name: Cow::Borrowed("draws: vs b + ps c") },
+            Mark { scope: None, name: Cow::Borrowed("barriers") },
+        ];
+        let t = [0u64, 10, 40, 100, 105];
+        sum(queue, &marks, &t);
+        sum(queue, &marks, &t);
+        let s = take_sums(queue).expect("sums");
+        let lighting = &s.in_phase[P1];
+        assert_eq!(lighting["compute aa"].ticks, 20);
+        assert_eq!(lighting["draws: vs b + ps c"].ticks, 60);
+        assert_eq!(s.in_phase[P67]["draws: vs b + ps c"].ticks, 120, "the same pipeline is told apart by phase");
+        assert_eq!(s.in_phase[OUTSIDE_PHASES]["barriers"].stretches, 2);
+        let by_phase: u64 = s.in_phase.values().flat_map(|m| m.values()).map(|x| x.ticks).sum();
+        let by_mark: u64 = s.marks.values().map(|x| x.ticks).sum();
+        assert_eq!(by_phase, by_mark, "every mark's time is in exactly one phase");
     }
 
     #[test]
