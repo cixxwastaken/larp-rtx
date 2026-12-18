@@ -5329,20 +5329,37 @@ impl State {
         #[cfg(feature = "diagnostics")]
         let recorded = self.record_before(list, true, || format!("dispatch {x}x{y}x{z}"));
         match group_base(p) {
-            Some((param, dword)) if x > crate::indirect::PART => {
-                // More than the host runs in one dimension: in parts.
+            Some((param, dword)) if [x, y, z].iter().any(|&d| d > crate::indirect::PART) => {
+                // More than the host runs in a dimension (65,535 groups; more
+                // is undefined: the dispatch dropped or the device removed):
+                // in parts of at most that in each, x innermost, each told its
+                // first group in x. Only a program that reads its group number
+                // in x alone has a group base, so parts in y and z run the
+                // same groups as the whole. (After clancy-larp 84cb91f7.)
                 // SAFETY: an open list with everything set; the parameter
                 // and dword are the pipeline's.
                 unsafe {
-                    let mut base = 0;
-                    while base < x {
-                        list.list.SetComputeRoot32BitConstant(param, base, dword);
-                        list.list.Dispatch((x - base).min(crate::indirect::PART), y, z);
-                        base += crate::indirect::PART;
+                    for (_, nz) in parts(z) {
+                        for (_, ny) in parts(y) {
+                            for (base, nx) in parts(x) {
+                                list.list.SetComputeRoot32BitConstant(param, base, dword);
+                                list.list.Dispatch(nx, ny, nz);
+                            }
+                        }
                     }
                     list.list.SetComputeRoot32BitConstant(param, 0, dword);
                 }
                 self.sent.forget(true, param);
+            }
+            _ if [x, y, z].iter().any(|&d| d > crate::indirect::PART) => {
+                // Cannot be cut (no group base: its parts would number their
+                // groups from 0 again); sent as asked, as before, said once.
+                static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    tracing::warn!(x, y, z, "dispatch past 65,535 groups in a dimension of a program without a group base; sent as asked (said once)");
+                }
+                // SAFETY: an open list with everything set.
+                unsafe { list.list.Dispatch(x, y, z) }
             }
             // SAFETY: an open list with everything set.
             _ => unsafe { list.list.Dispatch(x, y, z) },
@@ -8186,6 +8203,14 @@ fn split_report(frames: f64) {
     );
 }
 
+/// A dimension of `groups` in parts of at most 65,535 (the host's limit):
+/// each part's first group and its count.
+fn parts(groups: u32) -> impl Iterator<Item = (u32, u32)> {
+    (0..groups)
+        .step_by(crate::indirect::PART as usize)
+        .map(move |first| (first, (groups - first).min(crate::indirect::PART)))
+}
+
 /// Where a compute pipeline's program takes the number of its first thread
 /// group (`larp_shader::emit::USER_GROUP_BASE`): the root parameter of
 /// its user data and the dword in it.
@@ -10093,6 +10118,29 @@ fn mesh_groups_within_limits(x: u32, y: u32, z: u32) -> (u32, u32, u32) {
         cy = (ALL / u64::from(cx)) as u32;
     }
     (cx, cy, cz)
+}
+
+#[cfg(test)]
+mod dispatch_part_tests {
+    use super::parts;
+
+    #[test]
+    fn parts_cover_every_group_once_within_the_host_limit() {
+        assert_eq!(parts(0).count(), 0);
+        assert_eq!(parts(1).collect::<Vec<_>>(), [(0, 1)]);
+        assert_eq!(parts(65_535).collect::<Vec<_>>(), [(0, 65_535)]);
+        assert_eq!(parts(65_536).collect::<Vec<_>>(), [(0, 65_535), (65_535, 1)]);
+        assert_eq!(parts(140_000).collect::<Vec<_>>(), [(0, 65_535), (65_535, 65_535), (131_070, 8_930)]);
+        for groups in [1, 65_534, 65_535, 65_536, 131_070, 131_071, u32::MAX] {
+            let mut next = 0u64;
+            for (first, count) in parts(groups) {
+                assert_eq!(u64::from(first), next);
+                assert!((1..=65_535).contains(&count));
+                next += u64::from(count);
+            }
+            assert_eq!(next, u64::from(groups));
+        }
+    }
 }
 
 #[cfg(test)]
