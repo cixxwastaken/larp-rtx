@@ -1,7 +1,7 @@
 # LarpRTX: how it differs from LarpCity
 
 LarpRTX (`larp-rtx`) is a personal fork of [LarpCity](https://github.com/larpcity/larp), tuned for
-NVIDIA RTX cards with ray tracing on. It is **LarpCity `main` at `0e8a70cc` (2026-12-13)** plus the
+NVIDIA RTX cards with ray tracing on. It is **LarpCity `main` at `9f279271` (2026-12-14, v1.4-rc.1 plus 46 commits)** plus the
 changes below, and nothing else: every other file is upstream's. It contains no game files, code
 or assets, and is GPL-3.0-or-later like upstream (see [LICENSE](LICENSE)).
 
@@ -42,8 +42,21 @@ now, so it comes with the base and is no longer listed here.
 | 23 | **Mesh dispatches in full** | This fork (v0.3.2) | `DispatchMesh` runs every y and z group instead of x alone (a 0 in any dimension runs nothing), and indirect `DispatchMeshX` runs through ExecuteIndirect instead of being dropped. Not used by this game. |
 | 24 | **Title-only quality values named in the log** | This fork (v0.3.2) | The settings line shows the game's own values as `custom (4)` / `special (5)`. |
 | 25 | **Helper lanes read their own value from wave operations** | This fork (v0.3.3), extends LarpCity `9d5ce7a8` | In a pixel shader, helper lanes (extra pixels a GPU shades only for derivatives) get undefined results from wave min/max/and/or reductions and lane reads on NVIDIA. Some of the game's fire and scorch shaders loop until such a value matches, so a lone helper lane could loop forever: under a limit that cost about 113 ms a draw (4 fps near fires and molotovs), with none Windows reset the card. A helper lane now takes its own value, as LarpCity already does for `readfirstlane`; those draws take about 0.1 ms. |
+| 26 | **Ray-tracing structures kept until their rebuild has run** | After clancy-larp `14b31330` | A top level rebuilt or replaced let go of the bottom levels it was built over as soon as the new build was recorded, while a list recorded earlier could still trace them (a page fault, device removed). They are now kept until the replacing build, and every submission before it, has run. `LARP_RT_PREP_BARRIER=1` adds Clancy's other half, a full barrier before our decode and instance passes (off by default, for corruption checks). |
+| 27 | **Compacted prebuilt ray-tracing structures** (`LARP_RT_COMPACT_PREBUILT`, on by default; `0` turns it off) | After clancy-larp `1e5bc4b6`, `c479420c`; redesigned here after two reviews | The bottom levels the layer builds for rehydrates were kept at their uncompacted size (369 of 462 MB in Clancy's world run). Those the game does not update are now compacted on the card before the next top-level build, and a compacted structure is used only once its copy has run, so no list traces or rebuilds a range not yet written. Less video memory, which matters most on 12 GB cards. |
+| 28 | **`clzero` loops without exceptions on Intel** (`LARP_ZERO_LOOPS`, on) | After clancy-larp `6b96c6f2` | On a processor without `clzero` (every Intel one) each of the game's zeroing loops raised an illegal-instruction exception, about 30,000 a second in the world. They now jump to a stub that zeroes the same memory with ordinary stores. Clancy measured about +9% fps and a 27% lower P99 at 720p on Intel. Nothing changes on AMD Zen, which has `clzero`. |
+| 29 | **Recording threads raised by default** (`LARP_OPT_RECORD_PRIORITY`, on; `0` turns it off) | Upstream's switch, opt-in there; on by default here as in clancy-larp | The game's command-list recording threads run at the highest normal priority. LarpCity measured 2.3 ms less a frame on a Ryzen 7 3700X and more on 6 and 8 cores; on a GPU-bound RTX 4070 with a 7800X3D it changes nothing. |
+| 30 | **Loose windows refused before they are made** | This fork, fixing upstream #6706 (in the base) | Upstream refused a window that meets a GPU-owned buffer only after counting and making it, then dropped it without giving its bytes back. About 1,000 such asks filled the 4 GiB window budget with nothing alive, and every later window went to system memory (read over PCIe) for the rest of the run. |
+| 31 | **Store calls in the log** (`LARP_STORE_LOG=1`, off) | This fork | One log line per store call the game makes (what it asked, what it was told). For diagnosis; changes no answer. |
+| 32 | **No EcoQoS throttling in the background** | This fork, idea from skuza-oss/vodka | Windows 11 slows a process whose window is not in front (low clocks or efficiency cores), and the audio crackled. The process now opts out, as it already kept its 1 ms timers. |
+| 33 | **Streaming waits woken when a copy is given up** | LarpCity #6855, as clancy-larp `dfe0e1a1` describes it; written anew | A streamed piece's copy given up returned its upload room without waking the work waiting for it, which then slept a full second (a stutter); a submission also forgot the bytes of copies still being read. |
+| 34 | **Ray binning counts with one `WaveMatch`** (replacement `6d7fe7745ab9c6d8`) | After clancy-larp `4ff0c31a` (Darner); written anew on our replacement | The ray-binning program's two per-bin counting loops (up to 4,096 passes each, with a cap) are one wave match each. Same counts, no cap. |
+| 35 | **Direct dispatches split in every dimension** | After clancy-larp `84cb91f7` | A dispatch over 65,535 groups in y or z (undefined on the host: dropped or device removed) now runs in parts, as x already did. |
+| 36 | **8 MiB of stack for pipeline workers on Windows** (`LARP_WORKER_STACK_MB`) | After clancy-larp `1f64afce` | The translator's recursion could overflow Windows' 2 MiB default on a large program. Reserved, committed only as used. |
+| 37 | **Unused-stage root access denied on request** (`LARP_ROOT_DENY_UNUSED=1`, off on NVIDIA) | After clancy-larp `36fe69f1` | Upstream does it on AMD only; `1` does it on any card, for an NVIDIA A/B. |
+| 38 | **Update check in the launcher** (`update_check` in `options.ini`: `ask` by default, `notify`, `auto`, `off`; `update.cmd`) | This fork | At each start the launcher asks GitHub's public API for this repository's newest release and compares it with `BUILD.txt`. On yes it downloads the release's UPDATE zip, installs it only if its SHA-256 matches GitHub's digest, saves every file it replaces under `update-backup\<old version>\`, and starts again from the new files. `data\`, `cache\`, `options.ini`, `controls.ini`, `user.env`, `user.ps1`, `game-dir.txt`, `mods\` and `logs\` are never touched. No network: one line, and the game starts as it is. |
 
-Changes 1, 9, 10, 11, 12 and 15 to 19 are upstream work; credit for them belongs to their authors.
+Changes 1, 9, 10, 11, 12 and 15 to 19 are upstream work, and 26 to 28 and 33 to 37 follow clancy-larp (ka1qux), much of it after upstream or Darner; credit for them belongs to their authors.
 
 ## Left out on purpose
 
@@ -70,6 +83,8 @@ Each release has two zips, laid out as LarpCity's:
   larp-rtx `Larp` folder. Extract it into the folder that *contains* `Larp`.
   It leaves `data\`, `cache\`, `game-dir.txt`, `options.ini`, `controls.ini`, `user.env` and
   `user.ps1` alone.
+- From v0.4.0 the launcher can fetch and install the UPDATE zip itself (change 38); `update.cmd`
+  does it on demand.
 
 To build from source instead, see [README.md](README.md#building-from-source).
 
@@ -89,7 +104,11 @@ four verification runs at the new loop limit (three on Series X, one on Series S
 count stayed at 0 and no loop ran past 511 iterations. v0.3.3 removes the loop limit and fixes the
 helper-lane loop that removing it uncovered (changes 22 and 25): an hour of play with fires and
 molotovs, and a cold-cache run through the opening cutscene into the open world (33.6 to 50.8 fps
-a minute), ran with no limit, no hang, and every count at 0.
+a minute), ran with no limit, no hang, and every count at 0. v0.4.0 moves the base to LarpCity
+`main` `9f279271` and adds changes 26 to 38. Against v0.3.3 on the same save and spot (RTX 4070,
+1080p, DLSS Ultra Quality, about 9,000 draws a frame) it ran at 33.7 fps against 34.0, the card
+96 to 97% busy in both: the GPU sets the frame rate there, so the CPU-side changes don't show; the
+card stood idle between lists about 0.4 ms a frame less.
 
 ## Possible future experiments
 

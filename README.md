@@ -45,7 +45,9 @@ sooner.
 
 | | |
 |---|---|
-| **Base** | LarpCity `main` at `0e8a70cc` (2026-12-13), which includes everything earlier LarpRTX versions took from the 1.3.1 pre-release. |
+| **Base** | LarpCity `main` at `9f279271` (2026-12-14, v1.4-rc.1 plus 46 commits), which includes everything earlier LarpRTX versions took from the 1.3.1 pre-release. |
+| **Update check (v0.4.0)** | At each start the launcher looks for a newer LarpRTX release and asks whether to install it (`update_check` in `options.ini`: `ask`, `notify`, `auto` or `off`; `update.cmd` on demand). It installs only a zip whose SHA-256 matches GitHub's, backs up what it replaces to `update-backup\`, and never touches your saves, cache or settings. |
+| **Ray tracing and streaming fixes (v0.4.0)** | Ray-tracing structures kept until their rebuild has run (device-removed errors), compacted prebuilt structures (less video memory), a leak that pushed memory windows into system memory fixed, a one-second streaming stall fixed, no `clzero` exceptions on Intel, no background throttling. See [FORK.md](FORK.md), changes 26 to 38. |
 | **Fewer shader sync points on NVIDIA, on by default** | Upstream PR #772 (opt-in there): removes group barriers and repeated shared-memory writes that the console's 64-lane shaders need and a 32-lane card does not. Same picture; lighting about 0.6 ms a frame cheaper. `LARP_W32_BARRIER_OPT=0` turns it off. |
 | **Fewer shortcuts (v0.3.2, v0.3.3)** | Shader loops have no iteration limit, so fire and smoke loops are never cut short (`LARP_SHADER_LOOP_LIMIT=stage` for LarpCity's limits); helper lanes no longer loop forever near fires (no more 4 fps around molotovs); a present waits for unfinished work instead of forcing it through; mesh dispatches run in full; ray-tracing misses and every remaining shortcut are counted in the log. See [FORK.md](FORK.md), changes 20 to 25. |
 | **NVIDIA float shortcuts, on by default** | Three exact shortcuts in the shader translator (a fourth, bit 3, on request) (same bits as the full form, checked by GPU tests). `LARP_HOST_FLOAT=0` turns them off. AMD and Intel are unaffected. |
@@ -63,6 +65,7 @@ rate as v0.1.0 with less CPU time per frame (4.2 ms preparing). v0.3.0, on LarpC
 rate, which the GPU sets, with less CPU time per frame. v0.3.1 (a visual stability hotfix on LarpCity main
 of 2026-12-13) drove it at 34.2 fps median with fewer dips: 29.7 fps at the 5th percentile against 27.6, and 2.9 ms
 preparing against 3.3. The card is about 96% busy there, so the frame rate stays where the GPU sets it.
+v0.4.0 ran at 33.7 fps against v0.3.3's 34.0 on the same save and spot: the same, for the same reason.
 
 ---
 
@@ -111,10 +114,14 @@ Download from [**Releases**](https://github.com/cixxwastaken/larp-rtx/releases/l
 
 Bringing saves over from another folder: `update-from-old-folder.cmd`.
 
+**Updating from v0.4.0 on:** the launcher asks at start when a newer release is out (Enter
+installs it, `n` starts the installed version), or run `update.cmd`. Updating by hand with the
+UPDATE zip still works.
+
 **Update (`larp-rtx-vX.Y.Z-windows-UPDATE.zip`)**
 
 Extract it into the folder that *contains* `Larp`. It replaces `bin\larp.exe`, the replacement
-shaders and `bin\launch.ps1`, and leaves `data\`, `cache\`, `game-dir.txt`, `options.ini`,
+shaders, `bin\launch.ps1` and the updater, and leaves `data\`, `cache\`, `game-dir.txt`, `options.ini`,
 `controls.ini`, `user.env` and `user.ps1` alone. Over a pre-0.2.1 install, the frame generation
 DLLs (`bin\dlss\nvngx_dlssg.dll`, `bin\fsr\amd_fidelityfx_framegeneration_dx12.dll`) stay
 behind unused; deleting them is safe.
@@ -128,7 +135,7 @@ behind unused; deleting them is safe.
   are kept in `data\`. Recommended settings for this PC are offered there too.
 - **`F9`** shows the performance panel (frame rate, frame time, 1% low, card memory).
 - **`options.ini`** (read at each launch): `frame_rate` (30, 40 or 60), `stream_budget`
-  (`default` or MB) and `log` (`off` or `on`).
+  (`default` or MB), `log` (`off` or `on`) and `update_check` (`ask`, `notify`, `auto` or `off`).
 - **`user.env`** beside `options.ini`: any `LARP_*` variable, one `NAME=value` per line. Every
   variable is listed in [docs/environment-variables.md](docs/environment-variables.md).
 
