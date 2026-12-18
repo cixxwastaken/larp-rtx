@@ -3,7 +3,7 @@
 ## Supported builds
 
 Security fixes land on `main` and in the official releases at
-[github.com/larpcity/larp/releases](https://github.com/larpcity/larp/releases).
+[github.com/cixxwastaken/larp-rtx/releases](https://github.com/cixxwastaken/larp-rtx/releases).
 Source builds from other branches or forks, community launchers, and repacks are
 not covered by this policy.
 
@@ -14,7 +14,7 @@ or a binary attachment.**
 
 Private vulnerability reporting is enabled for this repository. Submit a report
 using GitHub's **Report a vulnerability** control on the
-[Security advisories page](https://github.com/larpcity/larp/security/advisories).
+[Security advisories page](https://github.com/cixxwastaken/larp-rtx/security/advisories).
 Reports submitted through this private form are not public Issues or Discussions.
 
 If the reporting control is unavailable, contact a repository maintainer through
@@ -50,7 +50,7 @@ copy. Report those to the upstream project or vendor.
 ## Verifying a download
 
 Official assets are the files attached to a release at
-[github.com/larpcity/larp/releases](https://github.com/larpcity/larp/releases).
+[github.com/cixxwastaken/larp-rtx/releases](https://github.com/cixxwastaken/larp-rtx/releases).
 PR test artifacts are not releases and are not supported builds.
 
 Release notes may list a SHA-256 for the archive, and GitHub shows a digest for
@@ -60,34 +60,3 @@ hash of the ZIP is not the hash of `bin\larp.exe` inside it. See
 command; on Linux use `sha256sum the-file.zip`. A matching hash proves the file
 is byte-identical to the published asset; it does not prove the build is free of
 bugs or malware.
-
-GitHub may also publish a **release attestation** for an asset. Verify it with
-`gh release verify-asset <tag> <asset>`; if your CLI does not have that command,
-pass the release predicate explicitly:
-`gh attestation verify <asset> --repo larpcity/larp --predicate-type https://in-toto.io/attestation/release/v0.2`.
-A release attestation binds an asset to a release; it does not establish a
-reproducible build or a particular builder.
-
-For an unfamiliar build, use a disposable non-admin VM or Windows Sandbox without
-credentials or personal saves. Do not disable antivirus or add exclusions to run
-a community build.
-
-## Malicious comments, PRs, and downloads
-
-Never run commands or download binaries posted in issues, pull requests, reviews,
-or chat by an account you do not trust. The repository's anti-malware guard
-removes known remote-execution patterns from issue and comment text, but it is a
-pattern filter, not a guarantee.
-
-If you see a suspicious post:
-
-- do not click its links or run its commands;
-- report the comment or account to GitHub;
-- tell a maintainer privately with the comment URL and timestamp;
-- do not repost the payload in a public warning.
-
-## Disclosure
-
-If a maintainer agrees to a private channel, agree on a disclosure timeline
-before publishing details. Please give the project a chance to ship a fix. This
-project does not advertise a bug bounty.

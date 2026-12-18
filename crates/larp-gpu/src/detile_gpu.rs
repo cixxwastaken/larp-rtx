@@ -686,7 +686,7 @@ mod tests {
 }
 
 /// `LARP_GPU_DETILE=1` (LarpRTX, off by default): large streamed BC mips are
-/// detiled by a compute pass on the card (larpcity/larp PR #5479) instead of
+/// detiled by a compute pass on the card (LarpCity PR #5479) instead of
 /// on the CPU workers. Read once.
 pub(crate) fn wanted() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

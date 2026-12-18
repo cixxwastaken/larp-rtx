@@ -468,7 +468,7 @@ fn threads() -> usize {
     // All but two, at most 8 (the best of 4, 8, 16 and 32 at a heavy spot
     // on 36 logical CPUs, round 7; more contend inside translation). Up to 12
     // logical CPUs all but two: on 6 cores / 12 threads 10 beat 8 in every
-    // pair and 12 tied 10, and 4 lost the whole gain (larpcity/larp#2837).
+    // pair and 12 tied 10, and 4 lost the whole gain (LarpCity #2837).
     let most = if cpus <= 12 { 10 } else { 8 };
     cpus.saturating_sub(2).clamp(1, most)
 }

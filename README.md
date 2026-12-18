@@ -1,6 +1,6 @@
 # LarpRTX
 
-**LarpRTX** (`larp-rtx`) is a fork of [LarpCity's `larp`](https://github.com/larpcity/larp), the
+**LarpRTX** (`larp-rtx`) is a fork of LarpCity's `larp`, the
 compatibility layer that runs an Xbox Series title natively on Windows from files you supply. It
 is tuned for one target: **NVIDIA RTX cards with ray tracing on**, and its goal is hardware
 compatibility and real performance gains.
@@ -257,7 +257,7 @@ on a PC without the package's runtime files. With several checkouts, give each i
 
 LarpRTX is LarpCity's work with a few changes on top. Credit for everything else belongs to:
 
-- **[LarpCity](https://github.com/larpcity/larp)** and its contributors and maintainers, including
+- **LarpCity** and its contributors and maintainers, including
   the authors of every 1.3.1 change taken here (see [FORK.md](FORK.md)).
 - **CNF**, for the original `larp` (commit `1c2a608`, `GPL-3.0-or-later`).
 - **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and contributors (`GPL-3.0-or-later`).

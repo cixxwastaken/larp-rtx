@@ -1181,7 +1181,7 @@ impl Wait {
     }
 }
 
-/// `LARP_TARGETED_BARRIERS` (larpcity/larp #3569, off by default): the layer's
+/// `LARP_TARGETED_BARRIERS` (LarpCity #3569, off by default): the layer's
 /// own copy waits and UAV barriers name the buffers they order instead of
 /// being global, and a depth twin's non-UAV transitions take no global
 /// barrier. Read once.

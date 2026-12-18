@@ -414,7 +414,7 @@ mod tests {
     }
 }
 
-/// `LARP_SEND_AS_PREPARED` (larpcity/larp #3326): split a large late submission
+/// `LARP_SEND_AS_PREPARED` (LarpCity #3326): split a large late submission
 /// into closed groups. On, as LarpCity main ships it; `=0` sends every submission
 /// as one group, for A/B. Read once.
 fn wanted() -> bool {

@@ -762,7 +762,7 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
     let tier = options.TiledResourcesTier.0;
     // (Measured on Windows NVIDIA only: AMD and Wine keep the placed layout
     // until they are tried, CONTRIBUTING.md Rule 2.)
-    // LarpRTX: off unless `LARP_ALIAS_TILED=1` (larpcity/larp PR #5693, to A/B).
+    // LarpRTX: off unless `LARP_ALIAS_TILED=1` (LarpCity PR #5693, to A/B).
     let tiled = larp_core::switch::on("LARP_ALIAS_TILED")
         && one_heap
         && tier >= D3D12_TILED_RESOURCES_TIER_2.0
