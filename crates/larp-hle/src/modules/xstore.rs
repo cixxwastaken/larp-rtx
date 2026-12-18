@@ -6,6 +6,7 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::{c_char, c_void};
+use std::sync::OnceLock;
 
 use super::xasync::{self, AsyncBlock, E_ILLEGAL_METHOD_CALL};
 use super::xgameruntime::{
@@ -65,8 +66,28 @@ static QUERY_CALL: u8 = 0;
 static LICENSE_CALL: u8 = 0;
 static GAME_LICENSE: u8 = 0;
 
+/// `LARP_STORE_LOG=1`: one INFO line per store call the title makes, with
+/// what it asked for (store ids, package ids, product kinds) and what it was
+/// answered, to see which add-ons a title checks and when. Off by default;
+/// off costs one cached flag test per store call. Needs `log = on` for the
+/// lines to reach the log. Changes no answer.
+fn store_log() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch::on("LARP_STORE_LOG"))
+}
+/// An INFO line under the `store` target when [`store_log`] is on; the
+/// arguments are not evaluated when it is off.
+macro_rules! store_log {
+    ($($t:tt)*) => {
+        if store_log() {
+            tracing::info!(target: "store", $($t)*);
+        }
+    };
+}
+
 fn offline(block: *mut AsyncBlock, what: &str) -> HRESULT {
     tracing::debug!(what, "store call: offline");
+    store_log!(what, "store call: offline (store network error)");
     xasync::finished(block, (&raw const FAILED).cast(), NETWORK_ERROR)
 }
 /// The result functions of calls that failed: their status.
@@ -82,10 +103,14 @@ extern "system" fn close(_: This, _: Handle) {}
 extern "system" fn associated_products_async(
     _: This,
     _: Handle,
-    _kinds: u32,
+    kinds: u32,
     _per_page: u32,
     block: *mut AsyncBlock,
 ) -> HRESULT {
+    store_log!(
+        kinds = format_args!("{kinds:#x}"),
+        "store call: associated products"
+    );
     offline(block, "associated products")
 }
 
@@ -93,10 +118,14 @@ extern "system" fn associated_products_async(
 extern "system" fn entitled_products_async(
     _: This,
     _: Handle,
-    _kinds: u32,
+    kinds: u32,
     _per_page: u32,
     block: *mut AsyncBlock,
 ) -> HRESULT {
+    store_log!(
+        kinds = format_args!("{kinds:#x}"),
+        "store call: entitled products: none"
+    );
     xasync::finished_with(
         block,
         (&raw const QUERY_CALL).cast(),
@@ -139,6 +168,11 @@ extern "system" fn license_for_package_async(
     block: *mut AsyncBlock,
 ) -> HRESULT {
     let ours = text(package).is_some_and(|p| p == xpackage::identifier());
+    store_log!(
+        package = text(package).unwrap_or_default(),
+        valid = ours,
+        "store call: package licence"
+    );
     license_for(ours, block)
 }
 /// The user owns no durables: their licences are not valid.
@@ -152,13 +186,20 @@ extern "system" fn license_for_durables_async(
         store_id = text(store_id).unwrap_or_default(),
         "store: durable not owned"
     );
+    store_log!(
+        store_id = text(store_id).unwrap_or_default(),
+        valid = false,
+        "store call: durable licence"
+    );
     license_for(false, block)
 }
 extern "system" fn license_result(_: This, block: *mut AsyncBlock, out: *mut Handle) -> HRESULT {
     xasync::result(block, (&raw const LICENSE_CALL).cast(), out)
 }
 extern "system" fn is_license_valid(_: This, license: Handle) -> bool {
-    license == handle(&VALID)
+    let valid = license == handle(&VALID);
+    store_log!(valid, "store call: is licence valid");
+    valid
 }
 
 /// The game licence, as the public API lays it out (`XStoreGameLicense`).
@@ -231,6 +272,10 @@ fn game_license() -> GameLicense {
 }
 
 extern "system" fn game_license_async(_: This, _: Handle, block: *mut AsyncBlock) -> HRESULT {
+    store_log!(
+        sku = format_args!("{}/0010", runtime::title().store_id),
+        "store call: game licence: full, active"
+    );
     let license = xasync::bytes(game_license());
     xasync::finished_with(block, (&raw const GAME_LICENSE).cast(), Ok(license))
 }
@@ -245,19 +290,28 @@ extern "system" fn game_license_result(
 extern "system" fn consumable_balance_async(
     _: This,
     _: Handle,
-    _store_id: *const c_char,
+    store_id: *const c_char,
     block: *mut AsyncBlock,
 ) -> HRESULT {
+    store_log!(
+        store_id = text(store_id).unwrap_or_default(),
+        "store call: consumable balance"
+    );
     offline(block, "consumable balance")
 }
 extern "system" fn report_fulfillment_async(
     _: This,
     _: Handle,
-    _store_id: *const c_char,
-    _quantity: u32,
+    store_id: *const c_char,
+    quantity: u32,
     _tracking_id: *const c_void,
     block: *mut AsyncBlock,
 ) -> HRESULT {
+    store_log!(
+        store_id = text(store_id).unwrap_or_default(),
+        quantity,
+        "store call: consumable fulfillment"
+    );
     offline(block, "consumable fulfillment")
 }
 /// Collections and purchase ids alike.
@@ -296,19 +350,27 @@ extern "system" fn array_status(
 extern "system" fn purchase_ui_async(
     _: This,
     _: Handle,
-    _store_id: *const c_char,
+    store_id: *const c_char,
     _name: *const c_char,
     _json: *const c_char,
     block: *mut AsyncBlock,
 ) -> HRESULT {
+    store_log!(
+        store_id = text(store_id).unwrap_or_default(),
+        "store call: purchase page"
+    );
     offline(block, "purchase page")
 }
 extern "system" fn product_page_ui_async(
     _: This,
     _: Handle,
-    _store_id: *const c_char,
+    store_id: *const c_char,
     block: *mut AsyncBlock,
 ) -> HRESULT {
+    store_log!(
+        store_id = text(store_id).unwrap_or_default(),
+        "store call: product page"
+    );
     offline(block, "product page")
 }
 extern "system" fn redeem_ui_async(
@@ -330,9 +392,10 @@ extern "system" fn install_async(
     _: This,
     _: Handle,
     _ids: *const *const c_char,
-    _count: usize,
+    count: usize,
     block: *mut AsyncBlock,
 ) -> HRESULT {
+    store_log!(count, "store call: package download");
     offline(block, "package download")
 }
 
@@ -345,11 +408,19 @@ extern "system" fn package_identifier(
     buffer: *mut u8,
 ) -> HRESULT {
     let title = runtime::title();
-    match text(store_id) {
-        Some(id) if !title.store_id.is_empty() && id == title.store_id => {
-            put_string(&xpackage::identifier(), size, buffer, std::ptr::null_mut())
-        }
-        _ => xpackage::NO_PACKAGE,
+    let id = text(store_id);
+    let ours = id
+        .as_deref()
+        .is_some_and(|id| !title.store_id.is_empty() && id == title.store_id);
+    store_log!(
+        store_id = id.as_deref().unwrap_or_default(),
+        installed = ours,
+        "store call: package for store id"
+    );
+    if ours {
+        put_string(&xpackage::identifier(), size, buffer, std::ptr::null_mut())
+    } else {
+        xpackage::NO_PACKAGE
     }
 }
 
@@ -467,7 +538,10 @@ mod tests {
             callback: None,
             internal: [0; 4],
         };
-        assert_eq!(game_license_async(std::ptr::null(), std::ptr::null_mut(), &mut block), 0);
+        assert_eq!(
+            game_license_async(std::ptr::null(), std::ptr::null_mut(), &mut block),
+            0
+        );
         let mut out = std::mem::MaybeUninit::<GameLicense>::zeroed();
         assert_eq!(
             game_license_result(std::ptr::null(), &mut block, out.as_mut_ptr()),
