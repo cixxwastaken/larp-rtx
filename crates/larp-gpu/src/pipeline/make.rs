@@ -3537,7 +3537,11 @@ fn worker_stack() -> Option<usize> {
     match mb {
         Some(0) => None,
         Some(mb) => Some(mb.min(1024) << 20),
-        None => crate::host::on_wine().then_some(64 << 20),
+        // Windows gives a thread 2 MiB, which the translator's structuring
+        // recursion can pass on a large program (a stack overflow at the
+        // first preparation, clancy-larp 1f64afce); 8 MiB is reserved
+        // address space, committed only as used.
+        None => Some(if crate::host::on_wine() { 64 << 20 } else { 8 << 20 }),
     }
 }
 
