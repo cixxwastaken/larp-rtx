@@ -8,7 +8,9 @@
 # each launch).
 #
 # Before the game starts, it asks GitHub whether a newer LarpRTX is out (options.ini `update_check`;
-# update.ps1 does the work) and, as set there, says so, asks whether to update, or updates.
+# update.ps1 does the work) and, as set there, says so, asks whether to update, or updates. On an NVIDIA
+# card whose shader heap is still the driver's 512 MiB, it asks once whether to raise it (options.ini
+# `nv_heap`; nvheap.ps1 does the work).
 param([switch]$Intro, [switch]$SeriesS, [switch]$NoUpdateCheck)
 $ErrorActionPreference = 'Stop'
 $bin = $PSScriptRoot
@@ -22,7 +24,7 @@ if (-not (Test-Path $title)) { throw "no game at ${title}: run configure.cmd aga
 
 # options.ini: `key = value` lines, `;` starts a comment. A key left out keeps the value below.
 $ini = Join-Path $here 'options.ini'
-$opt = @{ frame_rate = '60'; stream_budget = 'default'; log = 'off'; update_check = 'ask' }
+$opt = @{ frame_rate = '60'; stream_budget = 'default'; log = 'off'; update_check = 'ask'; nv_heap = 'ask' }
 if (Test-Path $ini) {
     foreach ($line in Get-Content $ini) {
         $t = ($line -replace '[;#].*$', '').Trim()
@@ -45,6 +47,9 @@ if ($opt['log'] -notin 'off', 'on') {
 if ($opt['update_check'] -notin 'off', 'notify', 'ask', 'auto') {
     throw "${ini}: update_check is off, notify, ask or auto, not $($opt['update_check'])"
 }
+if ($opt['nv_heap'] -notin 'ask', 'off') {
+    throw "${ini}: nv_heap is ask or off, not $($opt['nv_heap'])"
+}
 
 # larp-rtx: is a newer version out? After an update, this launcher starts again from the new files.
 $updater = Join-Path $bin 'update.ps1'
@@ -57,6 +62,13 @@ if (-not $NoUpdateCheck -and (Test-Path -LiteralPath $updater)) {
         & powershell.exe @again
         exit $LASTEXITCODE
     }
+}
+
+# larp-rtx: NVIDIA's shader heap still at the driver's 512 MiB? Asks once whether to raise it (nvheap.ps1).
+$nvHeap = Join-Path $bin 'nvheap.ps1'
+if (Test-Path -LiteralPath $nvHeap) {
+    . $nvHeap
+    Invoke-LarpNvHeapCheck $bin $here $opt['nv_heap']
 }
 
 # Only these switches: none taken over from the shell this is started in.

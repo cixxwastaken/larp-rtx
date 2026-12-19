@@ -19,6 +19,13 @@ LarpRTX's `bin\larp.exe` and `bin\shader-replace\`, and these changes:
   starts the launcher again from the new files. No network or GitHub: one line, and the game
   starts as it is. `update.cmd` checks and installs on demand (`-Yes`, `-CheckOnly`,
   `-ZipPath <zip> [-Sha256 <hex>]`).
+- `nvheap.ps1` (`Larp\bin\nvheap.ps1`), both packages, and an `options.ini` key `nv_heap`
+  (`ask` by default, `off`): before the game starts, `launch.ps1` reads the NVIDIA shader heap
+  that applies to `larp.exe` (`larp.exe nv-profile`, about 0.2 s; nothing on other cards or when
+  it cannot be read). Still the driver's 512 MiB, it asks once whether to raise it to 2048 MiB
+  (1024 MiB on cards under 8 GB, by `nvidia-smi`); yes opens one administrator (UAC) prompt that
+  runs `larp.exe nv-profile --mb <size>`, no writes `nv-heap-declined.txt` beside `options.ini`
+  and is not asked again. `larp.exe nv-profile --remove` undoes the profile.
 - `BUILD.txt`, `README.txt` and `INSTALL-UPDATE.txt`: say which build this is.
 - No frame generation (from 0.2.1): the FULL package leaves out
   `bin\dlss\nvngx_dlssg.dll` (DLSS frame generation) and
