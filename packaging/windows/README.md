@@ -26,6 +26,15 @@ LarpRTX's `bin\larp.exe` and `bin\shader-replace\`, and these changes:
   (1024 MiB on cards under 8 GB, by `nvidia-smi`); yes opens one administrator (UAC) prompt that
   runs `larp.exe nv-profile --mb <size>`, no writes `nv-heap-declined.txt` beside `options.ini`
   and is not asked again. `larp.exe nv-profile --remove` undoes the profile.
+- `defender.ps1` (`Larp\bin\defender.ps1`), both packages, and an `options.ini` key `defender`
+  (`ask` by default, `off`): with Windows Defender's real-time protection on (`Get-MpComputerStatus`,
+  no administrator needed), `launch.ps1` asks once whether to add a Defender **process exclusion** for
+  `bin\larp.exe` (Defender skips the files larp.exe opens: shader cache, game files, a VIrage run's data
+  folder; other programs' use of them is still scanned). Yes opens one administrator (UAC) prompt running
+  `Add-MpPreference -ExclusionProcess <larp.exe>` and writes `defender-excluded.txt` beside `options.ini`
+  (its first line is the path; a moved folder asks again); no writes `defender-declined.txt`. Undo in
+  Windows Security > Exclusions, or the `Remove-MpPreference` line in `defender-excluded.txt`. Tested
+  with fakes by `tools/launcher-tests/defender-prompt.ps1`.
 - `BUILD.txt`, `README.txt` and `INSTALL-UPDATE.txt`: say which build this is.
 - No frame generation (from 0.2.1): the FULL package leaves out
   `bin\dlss\nvngx_dlssg.dll` (DLSS frame generation) and

@@ -10,7 +10,8 @@
 # Before the game starts, it asks GitHub whether a newer LarpRTX is out (options.ini `update_check`;
 # update.ps1 does the work) and, as set there, says so, asks whether to update, or updates. On an NVIDIA
 # card whose shader heap is still the driver's 512 MiB, it asks once whether to raise it (options.ini
-# `nv_heap`; nvheap.ps1 does the work).
+# `nv_heap`; nvheap.ps1 does the work). With Windows Defender on, it asks once whether to add a process
+# exclusion for larp.exe (options.ini `defender`; defender.ps1 does the work).
 param([switch]$Intro, [switch]$SeriesS, [switch]$NoUpdateCheck)
 $ErrorActionPreference = 'Stop'
 $bin = $PSScriptRoot
@@ -24,7 +25,7 @@ if (-not (Test-Path $title)) { throw "no game at ${title}: run configure.cmd aga
 
 # options.ini: `key = value` lines, `;` starts a comment. A key left out keeps the value below.
 $ini = Join-Path $here 'options.ini'
-$opt = @{ frame_rate = '60'; stream_budget = 'default'; log = 'off'; update_check = 'ask'; nv_heap = 'ask' }
+$opt = @{ frame_rate = '60'; stream_budget = 'default'; log = 'off'; update_check = 'ask'; nv_heap = 'ask'; defender = 'ask' }
 if (Test-Path $ini) {
     foreach ($line in Get-Content $ini) {
         $t = ($line -replace '[;#].*$', '').Trim()
@@ -50,6 +51,9 @@ if ($opt['update_check'] -notin 'off', 'notify', 'ask', 'auto') {
 if ($opt['nv_heap'] -notin 'ask', 'off') {
     throw "${ini}: nv_heap is ask or off, not $($opt['nv_heap'])"
 }
+if ($opt['defender'] -notin 'ask', 'off') {
+    throw "${ini}: defender is ask or off, not $($opt['defender'])"
+}
 
 # larp-rtx: is a newer version out? After an update, this launcher starts again from the new files.
 $updater = Join-Path $bin 'update.ps1'
@@ -69,6 +73,14 @@ $nvHeap = Join-Path $bin 'nvheap.ps1'
 if (Test-Path -LiteralPath $nvHeap) {
     . $nvHeap
     Invoke-LarpNvHeapCheck $bin $here $opt['nv_heap']
+}
+
+# larp-rtx: Windows Defender scanning the files larp.exe writes and reads? Asks once whether to add a
+# process exclusion for larp.exe (defender.ps1).
+$defender = Join-Path $bin 'defender.ps1'
+if (Test-Path -LiteralPath $defender) {
+    . $defender
+    Invoke-LarpDefenderCheck $bin $here $opt['defender']
 }
 
 # Only these switches: none taken over from the shell this is started in.

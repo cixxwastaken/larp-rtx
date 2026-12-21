@@ -188,13 +188,12 @@ Safe Mode on the next start. A variable you set yourself (`LARP_FRAME_RATE`, `LA
 3. Compare runs only with the same VIrage version, track, settings and LarpRTX version.
 
 **Windows Defender.** VIrage marks a run `contaminated` when other programs use more than 15% of the CPU
-during the capture, and Defender scanning newly written shader files is enough for that. LarpRTX has no fix
-of its own for this beyond using your warm cache (step 1), which writes few new files. If runs still come out
-`contaminated` with `MsMpEng` at the top of `load.jsonl`, exclude **only the cache folder** (shader data, no
-programs): Windows Security → Virus & threat protection → Manage settings → Exclusions → Add or remove
-exclusions → Add an exclusion → Folder → `<LarpRTX>\cache`. The optional
-`2b-Optional-Defender-Exclusion-RunAsAdmin.bat` covers only `cache\pipelines`, not the shaders beside it.
-Excluding a folder means Defender no longer checks files there; remove the exclusion the same way.
+during the capture, and Defender scanning the shader files larp.exe writes is enough for that. From v0.4.2
+the launcher asks once, at a normal start, whether to add a Defender **process exclusion for `larp.exe`**:
+Defender then skips the files larp.exe itself opens (shader cache, game files, a VIrage run's data folder),
+while other programs' use of those files is still scanned. Say yes there (one administrator prompt) before
+benchmarking. `defender = off` in `options.ini` turns the question off; undo it in Windows Security → Virus &
+threat protection → Manage settings → Exclusions.
 
 If a run fails, set `$env:LARP_LOG = 'info'` in the same PowerShell window, run it again, and send the run
 folder from `runs\` (`run.json`, `victory.log`) with your Windows version, GPU and driver.
