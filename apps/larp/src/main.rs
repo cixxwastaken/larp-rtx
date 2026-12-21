@@ -42,6 +42,7 @@ mod pieces;
 mod recommend;
 mod run;
 mod safe_mode;
+mod virage;
 mod shader;
 mod startup_report;
 mod subrender;
@@ -361,6 +362,11 @@ fn main() -> Result<()> {
         } => {
             // The log's first lines: which larp this is and what it runs on.
             header::print(&run_options(unimplemented, strict, execute, console, stream_budget, card_budget, title_args.len()));
+            // A run the VIrage benchmark started (not through the launcher): the
+            // launcher's 60 fps, no mods and the package's own cache, before the cache
+            // folder, Safe Mode or the settings read the environment.
+            virage::apply();
+            let virage_run = virage::running_now();
             // Safe Mode first: its environment overrides must be in place
             // before the settings menu's choices (which read and write the
             // environment), the advisor, the mods, or the title. Budgets
@@ -372,7 +378,10 @@ fn main() -> Result<()> {
             // this exact executable. A marker from another build, or a
             // truncated/corrupt one, is cleared and does not.
             let cache_dir = larp_core::Config::load()?.effective_cache_dir().to_path_buf();
-            let marker = execute
+            // VIrage ends every run by terminating the process: no marker is read or
+            // armed in its runs, so neither its next run nor the player's next start
+            // comes up in Safe Mode; a marker from a real crash is left for that start.
+            let marker = (execute && !virage_run)
                 .then(|| safe_mode::CrashMarker::new(&cache_dir, &exe))
                 .flatten();
             let marker_asked = marker

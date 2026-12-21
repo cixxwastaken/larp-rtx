@@ -163,6 +163,35 @@ For security issues, do **not** open a public issue with exploit details; see **
 
 ---
 
+## Benchmarking with VIrage
+
+[VIrage](https://github.com/VIrage-bench/VIrage) flies the same camera routes on every run and keeps the
+results. It starts `larp.exe` itself, not through `series-x.cmd`, so LarpRTX notices a VIrage run and puts in
+what the launcher would: **60 fps**, **no mods** (VIrage allows no other script hook or trainer in a run), and
+**the package's own shader cache** (`<LarpRTX>\cache`). It also keeps VIrage's end-of-run close from forcing
+Safe Mode on the next start. A variable you set yourself (`LARP_FRAME_RATE`, `LARP_NO_MODS`, or VIrage's
+`--cache`) still wins.
+
+1. **Play LarpRTX once through `series-x.cmd`** until you are in the world. The first start translates the
+   shaders into `<LarpRTX>\cache`; a VIrage run on a cold cache translates them during the measured flight,
+   stutters, and Windows Defender's scanning of the new files can get the run marked `contaminated`.
+2. Run VIrage with your LarpRTX settings (PowerShell, in VIrage's folder):
+
+   ```powershell
+   .\virage.exe --track virage-reference `
+       --executable 'C:\Games\Larp\bin\larp.exe' `
+       --game 'D:\Game\game_scarlett_master.exe' `
+       --title-settings 'C:\Games\Larp\data\7952987A'
+   ```
+
+   Without `--title-settings` the run uses the game's own defaults (4K, no upscaler), not yours.
+3. Compare runs only with the same VIrage version, track, settings and LarpRTX version.
+
+If a run fails, set `$env:LARP_LOG = 'info'` in the same PowerShell window, run it again, and send the run
+folder from `runs\` (`run.json`, `victory.log`) with your Windows version, GPU and driver.
+
+---
+
 ## Troubleshooting
 
 | Symptom | What to do |
