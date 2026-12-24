@@ -27394,6 +27394,7 @@ mod fed_prelude_tests {
         let list = host.new_list().unwrap();
         crate::draw::check_fed_cbv_scaling(&list);
         assert_barrier_scaling(&list);
+        crate::draw::check_fed_srv_padding(&list);
         list.close();
         eprintln!("fed prelude test: ran on WARP");
     }
