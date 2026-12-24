@@ -60,7 +60,7 @@ Set `LARP_HIDE_PAD_CURSOR=1` to hide the pointer on controller input until the m
 
 ### GUI launcher
 
-Keep `larp-rtx-launcher.exe` beside `larp-rtx.exe`. The redesigned single-window launcher opens with H5 branding and the Dawn startup splash.
+Keep `larp-rtx-launcher.exe` beside `larp-rtx.exe`. The single-window launcher opens with the LarpRTX logo on its startup splash.
 
 1. Choose your game folder in **Settings → Launcher → Folders**. You can also change the paths for saves, settings and the shader cache there.
 2. The launcher automatically installs missing runtimes recommended for your GPU. Open **System → Runtimes** to install optional components or select **Repair** for files that fail verification. To manage downloads yourself, turn off **Install runtimes automatically** in **Settings → Launcher**.

@@ -18,56 +18,33 @@ fn centered(canvas: &mut Canvas, rect: Rect, label: &str, style: TextStyle, colo
     canvas.text(Point::new(x, y), &label, style, colour);
 }
 
-/// The VODKA mark, a rounded square `size` wide.
-pub fn logo(canvas: &mut Canvas, theme: &Theme, at: Point, size: f32) {
-    // Keep the two closed paths in the original SVG's coordinates.
-    enum Edge {
-        Line(i16, i16),
-        Quad(i16, i16, i16, i16),
-    }
-    use Edge::{Line, Quad};
-    const SQUARE: &[Edge] = &[
-        Line(588, 630), Quad(588, 545, 673, 545), Line(863, 545), Quad(948, 545, 948, 630),
-        Line(948, 823), Quad(948, 908, 863, 908), Line(673, 908), Quad(588, 908, 588, 823),
+/// The LarpRTX mark (the RT logo), `size` wide, in its own colours.
+pub fn logo(canvas: &mut Canvas, _theme: &Theme, at: Point, size: f32) {
+    // Traced from launcher/src-tauri/icons/source/larprtx-512.png, in its
+    // 512-pixel coordinates: the square, the R and T, then the cut in the R.
+    const SQUARE: &[&[(i16, i16)]] = &[
+        &[(91, 6), (90, 7), (77, 8), (64, 12), (46, 21), (34, 30), (20, 45), (14, 54), (7, 68), (1, 92), (1, 420), (2, 421), (3, 431), (8, 446), (14, 458), (21, 468), (38, 484), (55, 495), (77, 503), (89, 504), (90, 505), (423, 505), (424, 504), (440, 502), (449, 499), (462, 493), (479, 481), (493, 466), (505, 445), (509, 433), (511, 423), (511, 414), (512, 413), (512, 302), (511, 301), (512, 297), (512, 99), (511, 98), (510, 84), (505, 67), (499, 55), (490, 42), (478, 29), (464, 19), (440, 9), (431, 7), (424, 7), (423, 6)],
     ];
-    const GLYPH: &[Edge] = &[
-        Line(622, 644), Quad(615, 621, 636, 621), Line(690, 621), Quad(708, 621, 715, 640),
-        Line(766, 780), Line(825, 655), Quad(852, 585, 916, 612), Quad(929, 619, 922, 632),
-        Quad(858, 618, 835, 671), Quad(882, 637, 907, 666), Quad(868, 655, 814, 716),
-        Quad(865, 681, 893, 696), Quad(853, 696, 798, 766), Quad(830, 734, 875, 732),
-        Line(818, 841), Quad(807, 861, 790, 861), Line(749, 861), Quad(721, 861, 708, 831),
+    const GLYPH: &[&[(i16, i16)]] = &[
+        &[(308, 97), (308, 98), (311, 99), (315, 99), (327, 103), (340, 109), (356, 120), (367, 132), (377, 146), (384, 160), (391, 182), (391, 184), (389, 183), (385, 175), (372, 158), (357, 142), (339, 128), (317, 116), (304, 111), (286, 107), (273, 107), (297, 117), (311, 127), (323, 140), (332, 152), (340, 167), (345, 181), (348, 197), (348, 214), (339, 194), (333, 185), (331, 184), (331, 206), (327, 223), (320, 238), (314, 247), (301, 260), (346, 261), (346, 265), (342, 279), (341, 288), (339, 293), (338, 302), (334, 316), (334, 321), (332, 326), (331, 335), (329, 340), (328, 349), (326, 354), (324, 368), (322, 373), (321, 382), (316, 402), (392, 402), (422, 259), (472, 258), (474, 253), (475, 242), (479, 225), (467, 212), (455, 203), (439, 193), (419, 184), (439, 184), (454, 188), (466, 194), (466, 193), (459, 183), (445, 168), (429, 157), (417, 152), (430, 152), (443, 156), (455, 162), (473, 176), (482, 190), (484, 191), (482, 182), (476, 170), (467, 158), (458, 148), (436, 132), (416, 122), (407, 120), (421, 119), (422, 120), (427, 120), (439, 123), (452, 128), (463, 134), (471, 140), (486, 156), (494, 99)],
+        &[(88, 110), (86, 113), (82, 135), (78, 148), (71, 183), (59, 231), (59, 235), (57, 240), (57, 244), (52, 262), (52, 266), (47, 284), (47, 288), (42, 306), (41, 315), (39, 320), (39, 324), (37, 329), (37, 333), (34, 342), (34, 346), (32, 351), (32, 355), (30, 360), (30, 364), (27, 373), (27, 377), (21, 402), (108, 402), (113, 383), (113, 379), (118, 361), (118, 357), (120, 352), (120, 348), (122, 343), (122, 339), (125, 330), (125, 326), (127, 321), (127, 317), (129, 312), (130, 303), (135, 283), (152, 282), (156, 289), (215, 402), (306, 402), (306, 401), (291, 373), (279, 356), (265, 340), (270, 340), (288, 349), (297, 355), (309, 367), (308, 363), (303, 353), (295, 342), (280, 327), (265, 317), (246, 309), (260, 309), (278, 314), (293, 321), (310, 334), (306, 325), (300, 316), (285, 301), (268, 292), (244, 285), (223, 283), (246, 279), (269, 270), (284, 260), (295, 249), (303, 238), (309, 226), (313, 214), (314, 204), (315, 203), (315, 181), (311, 165), (307, 158), (307, 156), (301, 147), (290, 134), (274, 123), (263, 118), (242, 112), (229, 111), (228, 110)],
     ];
-    const STEPS: usize = 8;
+    const CUTS: &[&[(i16, i16)]] = &[
+        &[(156, 174), (219, 174), (223, 175), (231, 179), (234, 183), (238, 190), (239, 202), (236, 212), (229, 220), (224, 223), (217, 225), (146, 225)],
+    ];
+    const GREEN: Rgb = Rgb::hex(0x04f61a);
+    const INK: Rgb = Rgb::hex(0x090c10);
     if !size.is_finite() || size <= 0.0 {
         return;
     }
-    // viewBox="588 545 360 363", centred in a square viewport.
-    let scale = size / 363.0;
-    let point = |x, y| Point::new(at.x + (f32::from(x) - 586.5) * scale, at.y + (f32::from(y) - 545.0) * scale);
-    let mut points = Vec::with_capacity(GLYPH.len() * STEPS);
-    for (path, colour) in [(SQUARE, theme.accent), (GLYPH, theme.on_accent)] {
-        points.clear();
-        let mut start = at;
-        for edge in path {
-            match *edge {
-                Line(x, y) => {
-                    start = point(x, y);
-                    points.push(start);
-                }
-                Quad(cx, cy, x, y) => {
-                    let control = point(cx, cy);
-                    let end = point(x, y);
-                    for i in 1..=STEPS {
-                        let t = i as f32 / STEPS as f32;
-                        let u = 1.0 - t;
-                        let quad = |a, b, c| u * u * a + 2.0 * u * t * b + t * t * c;
-                        points.push(Point::new(quad(start.x, control.x, end.x), quad(start.y, control.y, end.y)));
-                    }
-                    start = end;
-                }
-            }
+    let scale = size / 512.0;
+    let mut points = Vec::new();
+    for (rings, colour) in [(SQUARE, GREEN), (GLYPH, INK), (CUTS, GREEN)] {
+        for ring in rings {
+            points.clear();
+            points.extend(ring.iter().map(|&(x, y)| Point::new(at.x + f32::from(x) * scale, at.y + f32::from(y) * scale)));
+            canvas.polygon(&points, colour);
         }
-        canvas.polygon(&points, colour);
     }
 }
 
@@ -401,6 +378,27 @@ pub fn segment_colour(theme: &Theme, index: usize, count: usize) -> Rgb {
 mod tests {
     use super::*;
     use crate::{Pool, Size};
+
+    #[test]
+    fn logo_is_the_rt_mark() {
+        let theme = Theme::EMBER;
+        let background = Rgb::hex(0x282828);
+        let mut canvas = Canvas::new(Size::new(512.0, 512.0), 1.0, background);
+        logo(&mut canvas, &theme, Point::new(0.0, 0.0), 512.0);
+        let picture = canvas.finish(0.0);
+        let at = |x: u32, y: u32| picture.pixels[(y * picture.width + x) as usize];
+        // Outside the rounded corner, the square, the R's stem, the hole in
+        // the R and the T's bar.
+        for (x, y, want) in [
+            (1, 1, background),
+            (30, 256, Rgb::hex(0x04f61a)),
+            (95, 300, Rgb::hex(0x090c10)),
+            (190, 195, Rgb::hex(0x04f61a)),
+            (470, 108, Rgb::hex(0x090c10)),
+        ] {
+            assert_eq!(at(x, y), want.0, "({x}, {y})");
+        }
+    }
 
     #[test]
     fn stepper_parts_tile_the_control_even_when_narrow() {

@@ -1,4 +1,4 @@
-﻿/* LarpRTX Dawn startup splash (from Dawn.svg). Runs once while the launcher initializes. */
+﻿/* LarpRTX Dawn startup splash (around the LarpRTX logo). Runs once while the launcher initializes. */
 .boot-splash.is-leaving {
   opacity: 0;
   pointer-events: none;
