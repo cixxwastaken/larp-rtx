@@ -121,18 +121,17 @@ pub(super) fn release(tag: Option<&str>) -> Result<UpdateInfo> {
         None => "/latest".to_owned(),
     };
     let release: ReleaseMetadata = fetch(&suffix)?;
-    if tag.is_none()
-        && let Some(current) = not_newer(&release)
-    {
-        return Ok(current);
+    let up_to_date = tag.is_none().then(|| not_newer(&release)).flatten();
+    match info(release, tag) {
+        Ok(info) => Ok(info),
+        Err(error) => up_to_date.ok_or(error),
     }
-    info(release, tag)
 }
 
-/// The latest release when it is not newer than this launcher: up to date,
-/// without requiring its assets. This repository's releases before the move
-/// to VODKA's base (LarpRTX v0.4.x, other packages) are older and carry no
-/// `ASSET_NAME`, so they must not show as a failed check.
+/// The latest release when it is not newer than this launcher and its assets
+/// do not check out: up to date all the same. This repository's legacy
+/// releases (LarpRTX 0.4.x and older) carry no `ASSET_NAME`, so they must not
+/// show as a failed check.
 fn not_newer(release: &ReleaseMetadata) -> Option<UpdateInfo> {
     let tag = release.tag_name.as_str();
     let version = tag.strip_prefix('v')?;
