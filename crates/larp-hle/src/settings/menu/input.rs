@@ -108,6 +108,19 @@ pub(super) fn poll_at(s: &mut State, held: u32, anything: bool, raw_vks: &[u8], 
     }
     s.menu.held = held;
 
+    // The title's native 1P/3P prompt switched the view (LarpCity #2767): keep the
+    // live menu row and F7 aligned with it without rewriting `settings.ini`.
+    if let Some(live_fp) = crate::firstperson::take_native_sync()
+        && let Some(o) = s.opts.iter().position(|o| o.def.target == larp_game::settings::Target::FirstPerson)
+    {
+        let pick = Some(usize::from(live_fp));
+        s.opts[o].wanted = pick;
+        s.opts[o].running = pick;
+        if s.menu.open {
+            view::refresh(s, now, true);
+        }
+    }
+
     // F10 always wins, even during the release wait or a simultaneous click.
     if pressed & TOGGLE != 0 {
         if s.menu.open {
