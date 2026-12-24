@@ -46,7 +46,7 @@ try {
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $packager))
     # Keep the native probe distinct from the game in process listings.
     $source = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\build-release.ps1'))
-    [IO.File]::WriteAllText($packager, $source.Replace('\release\vodka.exe', '\release\ManifestFixture.exe'))
+    [IO.File]::WriteAllText($packager, $source.Replace('\release\larp-rtx.exe', '\release\ManifestFixture.exe'))
     foreach ($file in @('LICENSE', 'README.md', 'scripts/get-runtimes.ps1', 'crates/larp-ultrawide/CREDITS.txt',
         'crates/larp-gpu/d3d12ma/LICENSE.txt', 'crates/larp-gpu/d3d12ma/NOTICES.txt')) {
         Set-FixtureFile $file 'fixture'
@@ -123,7 +123,7 @@ version = "1.2.3"
     Set-FixtureShaderPackHash ''
     $id = 'VODKA-BUILD-ID:aaaaaaaaaaaa-20260101000000;'
     $runtime = 'target/x86_64-pc-windows-msvc/release/ManifestFixture.exe'
-    $pdb = 'target/x86_64-pc-windows-msvc/release/vodka.pdb'
+    $pdb = 'target/x86_64-pc-windows-msvc/release/larp-rtx.pdb'
     $symbols = "Cs1234Abcd_8larp_hle`0Cs0123456789abcdef_11larp_loader"
     Set-FixtureFile $pdb $symbols
     Set-FixtureFile $runtime $id
@@ -149,10 +149,10 @@ version = "1.2.3"
     Set-FixtureFile '.git/info/exclude' (($baseline + '/dist/') -join "`n")
     foreach ($i in 1..7) { Set-FixtureFile "launcher/src-tauri/icons/icon-$i.png" 'draft' }
     Set-FixtureFile 'dist/VODKA-Setup.exe' 'old installer'
-    Set-FixtureFile 'dist/vodka-win64.zip' 'old zip'
+    Set-FixtureFile 'dist/larp-rtx-win64.zip' 'old zip'
     Set-FixtureFile 'dist/vodka-win64/README.md' 'old folder'
     $setup = Join-Path $fixture 'dist\VODKA-Setup.exe'
-    $zip = Join-Path $fixture 'dist\vodka-win64.zip'
+    $zip = Join-Path $fixture 'dist\larp-rtx-win64.zip'
     # A missing installer tool must be diagnosed before checking an absent
     # binary, even in a checkout whose name contains wildcard characters.
     $oldNsis = $env:MAKENSIS
@@ -402,7 +402,7 @@ public class ManifestFixture {
     }
     if (Test-Path -LiteralPath $setup) { throw 'Stale installer survived.' }
     $sums = [IO.File]::ReadAllText((Join-Path $fixture 'dist\SHA256SUMS.txt')).Trim()
-    if ($sums -ne "$((Get-FileHash -LiteralPath $zip).Hash)  vodka-win64.zip") { throw 'Incorrect sums.' }
+    if ($sums -ne "$((Get-FileHash -LiteralPath $zip).Hash)  larp-rtx-win64.zip") { throw 'Incorrect sums.' }
     $archive = [IO.Compression.ZipFile]::OpenRead($zip)
     try {
         $reader = [IO.StreamReader]::new($archive.GetEntry('licenses/Archivo-OFL.txt').Open())
@@ -438,7 +438,7 @@ public class ManifestFixture {
     $linuxArchive = Join-Path $fixture "dist\$linuxName"
     Set-FixtureFile "dist/$linuxName" 'old archive'
     $assets = @(& $mirror @mirrorArgs)
-    if (Compare-Object @('vodka-win64.zip', 'SHA256SUMS.txt') $assets) { throw "Unexpected Windows assets: $assets" }
+    if (Compare-Object @('larp-rtx-win64.zip', 'SHA256SUMS.txt') $assets) { throw "Unexpected Windows assets: $assets" }
 
     foreach ($bad in @(
         @{},
@@ -457,12 +457,12 @@ public class ManifestFixture {
     & $packager -TargetDir $target -SkipBuild -SkipInstaller -SkipManifestCheck -WithLinux @linuxBuild
     $sums = @(Get-Content -LiteralPath (Join-Path $fixture 'dist\SHA256SUMS.txt'))
     $expectedSums = @(
-        "$((Get-FileHash -LiteralPath $zip).Hash)  vodka-win64.zip"
+        "$((Get-FileHash -LiteralPath $zip).Hash)  larp-rtx-win64.zip"
         "$((Get-FileHash -LiteralPath $linuxArchive).Hash)  $linuxName"
     )
     if (Compare-Object $expectedSums $sums) { throw "Incorrect combined sums: $sums" }
     $assets = @(& $mirror @mirrorArgs)
-    if (Compare-Object @('vodka-win64.zip', $linuxName, 'SHA256SUMS.txt') $assets) { throw "Unexpected combined assets: $assets" }
+    if (Compare-Object @('larp-rtx-win64.zip', $linuxName, 'SHA256SUMS.txt') $assets) { throw "Unexpected combined assets: $assets" }
     $entries = @(python -B -c "import sys, tarfile; print(*tarfile.open(sys.argv[1]).getnames(), sep='\n')" $linuxArchive)
     if ($LASTEXITCODE -or 'vodka/vodka-launcher' -notin $entries -or
         'vodka/licenses/Archivo-OFL.txt' -notin $entries -or

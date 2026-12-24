@@ -15,7 +15,7 @@ fn rollback_version(tag: &str) -> Result<SemVer> {
     ensure!(
         version >= parse_semver(FIRST_PAIRED_BUILD).unwrap()
             && version < parse_semver(CURRENT_VERSION).context("Invalid launcher version")?,
-        "Choose an older VODKA release from v{FIRST_PAIRED_BUILD} onward"
+        "Choose an older LarpRTX release from v{FIRST_PAIRED_BUILD} onward"
     );
     Ok(version)
 }
@@ -113,7 +113,35 @@ pub(super) fn release(tag: Option<&str>) -> Result<UpdateInfo> {
         }
         None => "/latest".to_owned(),
     };
-    info(fetch(&suffix)?, tag)
+    let release: ReleaseMetadata = fetch(&suffix)?;
+    if tag.is_none()
+        && let Some(current) = not_newer(&release)
+    {
+        return Ok(current);
+    }
+    info(release, tag)
+}
+
+/// The latest release when it is not newer than this launcher: up to date,
+/// without requiring its assets. This repository's releases before the move
+/// to VODKA's base (LarpRTX v0.4.x, other packages) are older and carry no
+/// `ASSET_NAME`, so they must not show as a failed check.
+fn not_newer(release: &ReleaseMetadata) -> Option<UpdateInfo> {
+    let tag = release.tag_name.as_str();
+    let version = tag.strip_prefix('v')?;
+    stable(tag)?;
+    (!is_newer(CURRENT_VERSION, version)).then(|| UpdateInfo {
+        current_version: CURRENT_VERSION.to_owned(),
+        latest_version: CURRENT_VERSION.to_owned(),
+        update_available: false,
+        release_name: format!("LarpRTX v{CURRENT_VERSION}"),
+        release_url: RELEASE_PAGE.to_owned(),
+        notes: String::new(),
+        asset_url: None,
+        asset_size: None,
+        checksums_url: None,
+        source: RELEASE_HOST.to_owned(),
+    })
 }
 
 pub(super) fn rollback(tag: &str) -> Result<UpdateInfo> {
@@ -134,13 +162,13 @@ fn eligible(releases: Vec<ReleaseMetadata>) -> Vec<UpdateInfo> {
 }
 
 pub fn previous_releases() -> Result<Vec<UpdateInfo>> {
-    Ok(eligible(fetch("?limit=100")?))
+    Ok(eligible(fetch("?per_page=100")?))
 }
 
 // The checksum authenticates the ZIP against the release metadata. Check the
 // actual payload as well to catch mislabelled or mixed release artifacts.
 pub(super) fn build_stamp(exe: &[u8]) -> Result<&[u8]> {
-    ensure!(exe.starts_with(b"MZ"), "Not a VODKA executable");
+    ensure!(exe.starts_with(b"MZ"), "Not a LarpRTX executable");
     let mut stamp = None;
     for (offset, _) in exe.iter().enumerate().filter(|(_, b)| **b == b'V') {
         let Some(id) = exe[offset..]
@@ -156,12 +184,12 @@ pub(super) fn build_stamp(exe: &[u8]) -> Result<&[u8]> {
         {
             ensure!(
                 stamp.is_none_or(|prev| prev == id),
-                "Conflicting VODKA build IDs"
+                "Conflicting LarpRTX build IDs"
             );
             stamp = Some(id);
         }
     }
-    stamp.context("Missing VODKA build ID")
+    stamp.context("Missing LarpRTX build ID")
 }
 
 // A suffix alone does not prove this is a self-update artifact. The runner
@@ -293,7 +321,7 @@ mod tests {
         for nullable in [false, true] {
             let mut json = serde_json::json!({
                 "tag_name":"v0.5.0", "draft":false, "prerelease":false,
-                "html_url":"https://git.gtahub.st/skuza/vodka/releases/tag/v0.5.0"
+                "html_url":"https://github.com/cixxwastaken/larp-rtx/releases/tag/v0.5.0"
             });
             if nullable {
                 json["name"] = serde_json::Value::Null;
@@ -308,8 +336,28 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "Live read-only request to GTA Hub"]
-    fn gtahub_history_and_exact_tags_are_usable() {
+    fn an_older_latest_release_without_our_assets_is_up_to_date() {
+        // The repository's v0.4.x releases predate the VODKA base and its assets.
+        let release: ReleaseMetadata = serde_json::from_value(serde_json::json!({
+            "tag_name":"v0.4.2", "draft":false, "prerelease":false,
+            "html_url":"https://github.com/cixxwastaken/larp-rtx/releases/tag/v0.4.2",
+            "assets":[{"name":"larp-rtx-v0.4.2-windows-FULL.zip",
+                "browser_download_url":"https://github.com/cixxwastaken/larp-rtx/releases/download/v0.4.2/larp-rtx-v0.4.2-windows-FULL.zip",
+                "size":1}]
+        }))
+        .unwrap();
+        let current = not_newer(&release).expect("older release is up to date");
+        assert!(!current.update_available);
+        assert_eq!(current.latest_version, CURRENT_VERSION);
+        assert!(current.asset_url.is_none());
+        let mut newer = release;
+        newer.tag_name = "v99.0.0".into();
+        assert!(not_newer(&newer).is_none());
+    }
+
+    #[test]
+    #[ignore = "Live read-only request to GitHub"]
+    fn github_history_and_exact_tags_are_usable() {
         let history = previous_releases().unwrap();
         let first = history.first().expect("no eligible versions");
         let tag = format!("v{}", first.latest_version);

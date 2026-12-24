@@ -20,7 +20,7 @@ use tauri::{State, async_runtime};
 
 // The repository disables blank issues. Use the bug form's actual field IDs.
 pub(crate) const ISSUE_URL: &str = concat!(
-    "https://github.com/skuza-oss/vodka/issues/new?template=bug_report.yml",
+    "https://github.com/cixxwastaken/larp-rtx/issues/new?template=bug_report.yml",
     "&title=The%20game%20closed%20unexpectedly",
     "&what=The%20game%20closed%20unexpectedly.%20See%20diagnostics%20below.",
     "&logs=Review%20and%20paste%20the%20copied%20diagnostics%20here."
@@ -568,7 +568,7 @@ fn report(
     let mut devices = gpu_lines(hw, Some(&scrub));
     devices.extend(memory_lines(hw, Some(&scrub)));
     let mut text = format!(
-        "VODKA diagnostics\nLauncher {version} (build {launcher_build})\nRuntime {runtime} (build {})\n\
+        "LarpRTX diagnostics\nLauncher {version} (build {launcher_build})\nRuntime {runtime} (build {})\n\
          OS: {}\n{}\nLogical cores: {}\n",
         build.as_deref().unwrap_or(UNKNOWN),
         scrub.line(&hw.os),

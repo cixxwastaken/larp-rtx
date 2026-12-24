@@ -90,17 +90,17 @@ impl Theme {
     }
 
     pub const EMBER: Self = Self {
-        bg: Rgb::hex(0x0c0b0a),
-        panel: Rgb::hex(0x141210),
-        surface: Rgb::hex(0x1c1917),
-        hover: Rgb::hex(0x26221f),
-        line: Rgb::hex(0x2a2522),
-        line_strong: Rgb::hex(0x433b35),
-        fg: Rgb::hex(0xf5f2ee),
-        muted: Rgb::hex(0xa89f96),
-        subtle: Rgb::hex(0x736a62),
-        accent: Rgb::hex(0xf97316),
-        on_accent: Rgb::hex(0x140900),
+        bg: Rgb::hex(0x0a0b0a),
+        panel: Rgb::hex(0x121412),
+        surface: Rgb::hex(0x1a1d1a),
+        hover: Rgb::hex(0x242824),
+        line: Rgb::hex(0x2a2f2a),
+        line_strong: Rgb::hex(0x414841),
+        fg: Rgb::hex(0xf2f5ee),
+        muted: Rgb::hex(0xa3aa9c),
+        subtle: Rgb::hex(0x6e7568),
+        accent: Rgb::hex(0x76b900),
+        on_accent: Rgb::hex(0x0b1400),
         ok: Rgb::hex(0x4ade80),
         warn: Rgb::hex(0xfbbf24),
         on_warn: Rgb::hex(0x1a1200),
@@ -251,7 +251,7 @@ impl Theme {
         danger: Rgb::hex(0xffffff),
     };
 
-    /// The launcher sends `ember;accent=#f97316;...`. A named preset resets
+    /// The launcher sends `ember;accent=#76b900;...`. A named preset resets
     /// the palette. Apply overrides before choosing text for the coloured fills.
     pub fn parse(spec: &str) -> Self {
         Self::parse_from(spec, Self::EMBER)
@@ -385,13 +385,13 @@ mod tests {
     #[test]
     fn mouse_accents_follow_the_last_preset_and_valid_overrides() {
         for (spec, expected) in [
-            ("ember", 0xf97316),
+            ("ember", 0x76b900),
             ("vice", 0xff4d8d),
             ("ocean", 0x18e0d0),
             ("leonida", 0xff9442),
             ("preset = INK ; Accent = #12aBcD ; fg=#abc123", 0x12abcd),
             ("accent=123456", 0x123456),
-            ("vice;accent=#00aacc;ember", 0xf97316),
+            ("vice;accent=#00aacc;ember", 0x76b900),
             ("ocean;accent=#bad;unknown", 0x18e0d0),
             ("vice;accent=#00aacc;accent=#aa4488;accent=oops", 0xaa4488),
         ] {

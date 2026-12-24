@@ -1,5 +1,6 @@
 import type { BenchmarkRun, BenchmarkSummary } from '../../api/benchmark'
 import virageIcon from '../../assets/virage-icon.png'
+import larprtxLogo from '../../assets/larprtx-logo.png'
 
 export interface ReportLocale {
   title: string
@@ -30,14 +31,14 @@ function palette() {
   const style = getComputedStyle(document.documentElement)
   const token = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback
   return {
-    bg: token('--bg', '#0c0b0a'),
-    raised: token('--bg-elevated', '#141210'),
-    surface: token('--surface', '#1c1917'),
-    border: token('--border', '#2a2522'),
-    fg: token('--fg', '#f5f2ee'),
-    muted: token('--fg-muted', '#a89f96'),
-    subtle: token('--fg-subtle', '#736a62'),
-    accent: token('--accent', '#f97316'),
+    bg: token('--bg', '#0a0b0a'),
+    raised: token('--bg-elevated', '#121412'),
+    surface: token('--surface', '#1a1d1a'),
+    border: token('--border', '#2a2f2a'),
+    fg: token('--fg', '#f2f5ee'),
+    muted: token('--fg-muted', '#a3aa9c'),
+    subtle: token('--fg-subtle', '#6e7568'),
+    accent: token('--accent', '#76b900'),
     display: token('--font-display', '"Segoe UI Variable Display", "Segoe UI", sans-serif'),
     sans: token('--font-sans', '"Segoe UI", sans-serif'),
   }
@@ -51,6 +52,9 @@ export async function renderReport(
   const icon = new Image()
   icon.src = virageIcon
   await icon.decode()
+  const logo = new Image()
+  logo.src = larprtxLogo
+  await logo.decode()
   const theme = palette()
   const colors = [theme.accent, ...SERIES]
   const canvas = document.createElement('canvas')
@@ -98,20 +102,12 @@ export async function renderReport(
   ctx.fillStyle = theme.accent
   ctx.fillRect(0, 0, WIDTH, 4)
 
-  // Header: VODKA's mark and name, then the title.
+  // Header: LarpRTX's mark and name, then the title.
   const mark = 56
-  // The same mark as the launcher title bar: a rounded square with the V cut out.
-  ctx.save()
-  ctx.translate(MARGIN, 36)
-  ctx.scale(mark / 363, mark / 363)
-  ctx.translate(-588, -545)
-  const square = new Path2D('M588 630Q588 545 673 545H863Q948 545 948 630V823Q948 908 863 908H673Q588 908 588 823Z')
-  square.addPath(new Path2D('M622 644Q615 621 636 621H690Q708 621 715 640L766 780L825 655Q852 585 916 612Q929 619 922 632Q858 618 835 671Q882 637 907 666Q868 655 814 716Q865 681 893 696Q853 696 798 766Q830 734 875 732L818 841Q807 861 790 861H749Q721 861 708 831Z'))
-  ctx.fillStyle = theme.accent
-  ctx.fill(square, 'evenodd')
-  ctx.restore()
+  // The same logo as the launcher title bar.
+  ctx.drawImage(logo, MARGIN, 36, mark, mark)
   const headX = MARGIN + mark + 14
-  text('VODKA', headX, 66, `700 30px ${theme.display}`, theme.fg)
+  text('LarpRTX', headX, 66, `700 30px ${theme.display}`, theme.fg)
   text(`${locale.title} · ${locale.track}`, headX, 96, `600 20px ${theme.display}`, theme.muted)
 
   // Run cards on the left.
@@ -133,7 +129,7 @@ export async function renderReport(
     text(`${locale.number(fps)} FPS`, x, y + 74, `700 32px ${theme.display}`, color)
     text(`P95  ${locale.number(p95)} ms`, x + 260, y + 72, `600 18px ${theme.sans}`, theme.fg)
     text(`P99  ${locale.number(p99)} ms`, x + 450, y + 72, `600 18px ${theme.sans}`, theme.fg)
-    const meta = [`VODKA ${run.vodka}`, `VIrage ${run.virage}`, ...(run.adapter ? [run.adapter] : [])]
+    const meta = [`LarpRTX ${run.vodka}`, `VIrage ${run.virage}`, ...(run.adapter ? [run.adapter] : [])]
     // Shrink the type until the settings and versions fit the card: nothing is cut.
     let size = 16
     let settings: string[] = []

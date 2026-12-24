@@ -38,21 +38,21 @@ export const PALETTE_PRESETS: PalettePreset[] = [
   {
     id: 'ember',
     backendPreset: 'ember',
-    name: 'VODKA',
-    tagline: 'Dark volcanic charcoal & orange',
+    name: 'LarpRTX',
+    tagline: 'Graphite black & NVIDIA green',
     scheme: 'dark',
     tokens: {
-      bg: '#0c0b0a',
-      'bg-elevated': '#141210',
-      surface: '#1c1917',
-      'surface-hover': '#26221f',
-      border: '#2a2522',
-      'border-strong': '#433b35',
-      fg: '#f5f2ee',
-      'fg-muted': '#a89f96',
-      'fg-subtle': '#736a62',
-      accent: '#f97316',
-      'accent-fg': '#140900',
+      bg: '#0a0b0a',
+      'bg-elevated': '#121412',
+      surface: '#1a1d1a',
+      'surface-hover': '#242824',
+      border: '#2a2f2a',
+      'border-strong': '#414841',
+      fg: '#f2f5ee',
+      'fg-muted': '#a3aa9c',
+      'fg-subtle': '#6e7568',
+      accent: '#76b900',
+      'accent-fg': '#0b1400',
       ok: '#4ade80',
       warn: '#fbbf24',
       danger: '#f87171',
@@ -345,5 +345,5 @@ export function formatCssTokensSnippet(theme: Theme): string {
   const active = getPreset(detectActivePreset(theme))
   const resolved = resolveEffectiveTokens(theme)
   const lines = THEME_TOKENS.map(({ key }) => `  --${key}: ${resolved[key]};`)
-  return `/* VODKA Launcher — ${active.name} Palette */\n:root {\n  color-scheme: ${active.scheme};\n${lines.join('\n')}\n}\n`
+  return `/* LarpRTX Launcher — ${active.name} Palette */\n:root {\n  color-scheme: ${active.scheme};\n${lines.join('\n')}\n}\n`
 }

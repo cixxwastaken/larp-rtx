@@ -24,45 +24,45 @@ use crate::{
     settings::{self, DEFAULT, SETTINGS, Values},
 };
 
-const VERSION: &str = "0.7.3.post1";
-const PACKAGE: &str = "virage-v0.7.3.post1-win-x64";
-// Built from audited VIrage v0.7.3 source (commit 051e97ea + shutdown/warmup fixes)
-// and pinned to the GTA Hub release that ships this package.
-const SHA256: &str = "6cf62eefc08fa4f4b754e2d645f490c2cffeb32c93f35244c0749e9d197d1423";
+const VERSION: &str = "0.7.3";
+const PACKAGE: &str = "virage-v0.7.3-win-x64";
+// VIrage's own v0.7.3 release on GitHub (VODKA's patched 0.7.3.post1 package
+// was only on GTA Hub, which is gone), pinned to the digest GitHub publishes
+// for the asset and the release's SHA256SUMS.
+const SHA256: &str = "157326c0b9a89ea5d6f0e2a7c1322a75779559e3c521ba218e2f1e714ef6be3d";
 
 const PACKAGE_URL: &str =
-    "https://git.gtahub.st/skuza/vodka/releases/download/v0.9.0/virage-v0.7.3.post1-win-x64.zip";
+    "https://github.com/VIrage-bench/VIrage/releases/download/v0.7.3/virage-v0.7.3-win-x64.zip";
 
+/// GitHub sends the asset from a signed URL on its asset hosts; the digest
+/// above authenticates what arrives.
 fn package_redirect(url: &str) -> bool {
-    let Some((id, file)) = url.strip_prefix("https://lucia.st/git/skuza/vodka/v0.9.0/")
-        .and_then(|path| path.split_once('/')) else {
-        return false;
-    };
-    !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) && file == format!("{PACKAGE}.zip")
+    reqwest::Url::parse(url).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.port().is_none()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && matches!(
+                url.host_str(),
+                Some("release-assets.githubusercontent.com" | "objects.githubusercontent.com")
+            )
+    })
 }
 
 #[test]
-fn benchmark_package_only_accepts_its_gtahub_attachment() {
-    let target = format!("https://lucia.st/git/skuza/vodka/v0.9.0/18745/{PACKAGE}.zip");
-    assert!(package_redirect(&target));
-    assert!(!package_redirect(&target.replace("lucia.st", "example.org")));
-    assert!(!package_redirect(&target.replace("v0.9.0", "v0.9.1")));
-    assert!(!package_redirect(&target.replace(PACKAGE, "other")));
+fn benchmark_package_only_accepts_githubs_asset_hosts() {
+    let target = "https://release-assets.githubusercontent.com/github-production-release-asset/1479997384/x?sig=y";
+    assert!(package_redirect(target));
+    assert!(package_redirect("https://objects.githubusercontent.com/github-production-release-asset-2e65be/1/x"));
+    assert!(!package_redirect(&target.replace("release-assets.githubusercontent.com", "example.org")));
+    assert!(!package_redirect(&target.replace("https://", "http://")));
+    assert!(!package_redirect(&target.replace("githubusercontent.com", "githubusercontent.com.evil.example")));
+    assert!(!package_redirect("https://lucia.st/git/skuza/vodka/v0.9.0/18745/virage-v0.7.3.post1-win-x64.zip"));
 }
 const DISTURBED: &str = "Benchmark was disturbed by background load or window focus loss.";
 const DOWNLOAD_LIMIT: u64 = 256 * 1024 * 1024;
-pub const TRACKS: &[&str] = &[
-    "virage-reference",
-    "atlantic",
-    "atlantic-day-night",
-    "abismo-key-road",
-    "vice-city-downtown-1",
-    "atlantic-coast",
-    "port-gellhorn-road",
-    "jason-house",
-    "fast-drive",
-    "emerald-spring",
-];
+/// The tracks VIrage v0.7.3 ships (`tracks/*.toml`).
+pub const TRACKS: &[&str] = &["virage-reference", "atlantic", "atlantic-day-night"];
 /// Settings shown with each run, read from the run's settings and environment.
 const SNAPSHOT: &[&str] = &[
     "resolution",
@@ -907,7 +907,7 @@ mod tests {
                     warmed: false,
                     started: now(),
                     duration: None,
-                    track: "jason-house".into(),
+                    track: "atlantic".into(),
                     status: "running".into(),
                     message: None,
                     settings: Values::new(),
@@ -979,7 +979,7 @@ mod tests {
                     warmed: false,
                     started: now(),
                     duration: None,
-                    track: "jason-house".into(),
+                    track: "atlantic".into(),
                     status: "running".into(),
                     message: None,
                     settings: Values::new(),
@@ -1112,7 +1112,7 @@ mod tests {
             warmed: false,
             started: now(),
             duration: None,
-            track: "jason-house".into(),
+            track: "atlantic".into(),
             status: "running".into(),
             message: None,
             settings: Values::new(),
@@ -1138,7 +1138,7 @@ mod tests {
         let mut runner = Command::new("virage.exe");
         let snapshot = settings_for_run(
             &mut runner,
-            Command::new("vodka.exe").env("LARP_XESS_FG", "3"),
+            Command::new("larp-rtx.exe").env("LARP_XESS_FG", "3"),
             &config,
             &values,
             &overrides,
@@ -1157,7 +1157,7 @@ mod tests {
         let mut runner = Command::new("virage.exe");
         let snapshot = settings_for_run(
             &mut runner,
-            &Command::new("vodka.exe"),
+            &Command::new("larp-rtx.exe"),
             &config,
             &values,
             &overrides,
@@ -1170,7 +1170,7 @@ mod tests {
 
     #[test]
     fn the_core_arguments_reach_virage_without_the_title_arguments() {
-        let mut play = Command::new("vodka.exe");
+        let mut play = Command::new("larp-rtx.exe");
         play.args([
             "run",
             "game.exe",

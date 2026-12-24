@@ -1,24 +1,24 @@
 <#
 .SYNOPSIS
-Builds and packages the portable Windows x64 release (vodka.exe and vodka-launcher.exe).
+Builds and packages the portable Windows x64 release (larp-rtx.exe and larp-rtx-launcher.exe).
 .DESCRIPTION
 Both programs are built from the current checkout with a fresh build ID (commit + time) that is
 compiled into them (apps/larp/build.rs, launcher/src-tauri/build.rs). Before and after zipping,
 the script checks that both executables carry that ID, so an executable left over from an
 earlier build or another target folder can never be packaged (v0.4.14 shipped a stale
-vodka.exe that way). It also refuses a checkout with uncommitted changes and versions that
+larp-rtx.exe that way). It also refuses a checkout with uncommitted changes and versions that
 disagree between the launcher manifests and CHANGELOG.md.
 .PARAMETER TargetDir
 Cargo output directory. Defaults to CARGO_TARGET_DIR, then the checkout's target directory.
 The launcher is built into <TargetDir>\launcher.
 .PARAMETER PgoProfdata
-Merged LLVM profile for vodka.exe only. The runtime toolchain needs llvm-tools to verify it.
+Merged LLVM profile for larp-rtx.exe only. The runtime toolchain needs llvm-tools to verify it.
 If present, <profile>.meta.json must match rustc and the larp package version.
-The linked vodka.pdb must share core crate symbols with the profile.
+The linked larp-rtx.pdb must share core crate symbols with the profile.
 .PARAMETER AllowSlowToolchain
 Allow rustc 1.98.x for PGO despite the LLVM 22 stall. All compatibility checks still apply.
 .PARAMETER Toolchain
-Optional rustup toolchain for vodka.exe only (for example, stable).
+Optional rustup toolchain for larp-rtx.exe only (for example, stable).
 .PARAMETER SkipBuild
 Packages existing builds. Both must carry a build ID of the current commit, from the same run
 of this script.
@@ -190,7 +190,7 @@ function Assert-PgoSymbolMatch([string]$ProfilePath, [string]$PdbPath) {
             throw "PGO symbol mismatch for $crate between '$ProfilePath' and '$PdbPath'. Retrain with the same toolchain and package version."
         }
     }
-    Write-Host 'Verified PGO symbol overlap for larp_hle and larp_loader in vodka.pdb.'
+    Write-Host 'Verified PGO symbol overlap for larp_hle and larp_loader in larp-rtx.pdb.'
 }
 
 $repo = (Get-Item -LiteralPath (Join-Path $PSScriptRoot '..')).FullName
@@ -371,7 +371,7 @@ if ($WithLinux) {
     }
 }
 
-$exe = Join-Path $TargetDir "$targetTriple\release\vodka.exe"
+$exe = Join-Path $TargetDir "$targetTriple\release\larp-rtx.exe"
 $launcherExe = Join-Path $launcherTargetDir 'release\larp-launcher.exe'
 
 if ($SkipBuild) {
@@ -422,7 +422,7 @@ if ($SkipBuild) {
     Invoke-Build $launcherDir $uiEnv { & $pnpm @pnpmArgs install --frozen-lockfile }
     Invoke-Build $launcherDir $uiEnv { & $pnpm @pnpmArgs run build }
 
-    # vodka.exe: fat LTO and one codegen unit, as the published builds are.
+    # larp-rtx.exe: fat LTO and one codegen unit, as the published builds are.
     $selector = @(if ($Toolchain) { "+$Toolchain" })
     $flags = @('-C', 'target-cpu=x86-64-v3')
     if ($PgoProfdata) { $flags += @('-C', "profile-use=$PgoProfdata") }
@@ -452,7 +452,7 @@ if ($SkipBuild) {
         if ((Get-FileHash -LiteralPath $profilePath -Algorithm SHA256).Hash -ne $inputs.pgoProfdataSha256) {
             throw 'PGO profile changed during the runtime build.'
         }
-        Assert-PgoSymbolMatch -ProfilePath $profilePath -PdbPath (Join-Path $TargetDir "$targetTriple\release\vodka.pdb")
+        Assert-PgoSymbolMatch -ProfilePath $profilePath -PdbPath (Join-Path $TargetDir "$targetTriple\release\larp-rtx.pdb")
     }
     if ($Toolchain -or $PgoProfdata) {
         Write-Host "Runtime build inputs: $($inputs | ConvertTo-Json -Compress)"
@@ -467,7 +467,7 @@ if ($SkipBuild) {
     } { cargo build --release --locked }
 }
 
-Assert-BuildId 'vodka.exe' ([IO.File]::ReadAllBytes($exe)) $buildId
+Assert-BuildId 'larp-rtx.exe' ([IO.File]::ReadAllBytes($exe)) $buildId
 if (-not $SkipManifestCheck) {
     $cleanEnv = @{}
     foreach ($variable in Get-ChildItem Env: | Where-Object Name -Like 'LARP_*') {
@@ -477,11 +477,11 @@ if (-not $SkipManifestCheck) {
         $PSNativeCommandUseErrorActionPreference = $false
         & $exe shader-key
         if ($LASTEXITCODE -ne 0) {
-            throw "vodka.exe shader-key failed (exit $LASTEXITCODE). The embedded translation manifest is stale or invalid. Regenerate it with shader-manifest and rebuild vodka.exe before packaging."
+            throw "larp-rtx.exe shader-key failed (exit $LASTEXITCODE). The embedded translation manifest is stale or invalid. Regenerate it with shader-manifest and rebuild larp-rtx.exe before packaging."
         }
     }
 }
-Assert-BuildId 'vodka-launcher.exe' ([IO.File]::ReadAllBytes($launcherExe)) $buildId
+Assert-BuildId 'larp-rtx-launcher.exe' ([IO.File]::ReadAllBytes($launcherExe)) $buildId
 
 # build.rs writes shader output below the checkout, independent of CARGO_TARGET_DIR.
 $shaderSource = Join-Path $repo 'shaders\replace'
@@ -593,7 +593,7 @@ $stage = Join-Path $dist ('.release-' + [guid]::NewGuid().ToString('N') + '.part
 $payload = Join-Path $stage $package
 $backup = Join-Path $stage 'previous'
 
-$rootFiles = @('vodka.exe', 'vodka-launcher.exe', 'LICENSE', 'README.md', 'CHANGELOG.md')
+$rootFiles = @('larp-rtx.exe', 'larp-rtx-launcher.exe', 'LICENSE', 'README.md', 'CHANGELOG.md')
 $subfolders = @{
     'linux' = '^((setup|run|common)\.sh|README\.md)$'
     'scripts' = '^get-runtimes\.ps1$'
@@ -655,8 +655,8 @@ try {
     foreach ($folder in $subfolders.Keys) {
         New-Item -ItemType Directory -Path (Join-Path $payload $folder) | Out-Null
     }
-    Copy-Item -LiteralPath $exe -Destination (Join-Path $payload 'vodka.exe')
-    Copy-Item -LiteralPath $launcherExe -Destination (Join-Path $payload 'vodka-launcher.exe')
+    Copy-Item -LiteralPath $exe -Destination (Join-Path $payload 'larp-rtx.exe')
+    Copy-Item -LiteralPath $launcherExe -Destination (Join-Path $payload 'larp-rtx-launcher.exe')
     foreach ($name in $copies.Keys) {
         Copy-Item -LiteralPath (Join-Path $repo $copies[$name]) -Destination (Join-Path $payload $name)
     }
@@ -678,7 +678,7 @@ try {
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = Join-Path $stage $zipName
-    $entryNames = @('vodka.exe', 'vodka-launcher.exe') + @($copies.Keys) +
+    $entryNames = @('larp-rtx.exe', 'larp-rtx-launcher.exe') + @($copies.Keys) +
         @($shaderFiles.Keys | ForEach-Object { "shader-replace/$_" })
     $archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
     try {
@@ -697,7 +697,7 @@ try {
         foreach ($entry in $archive.Entries) { $entries[$entry.FullName] = $entry }
         $missing = @($entryNames | Where-Object { -not $entries.ContainsKey($_) })
         if ($missing) { throw "The zip is missing: $($missing -join ', ')." }
-        foreach ($name in @('vodka.exe', 'vodka-launcher.exe')) {
+        foreach ($name in @('larp-rtx.exe', 'larp-rtx-launcher.exe')) {
             $memory = New-Object IO.MemoryStream
             $stream = $entries[$name].Open()
             try { $stream.CopyTo($memory) } finally { $stream.Dispose() }

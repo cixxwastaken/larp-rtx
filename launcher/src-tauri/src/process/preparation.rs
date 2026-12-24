@@ -153,6 +153,7 @@ impl Preparation {
             let Some(message) = line
                 .split_once("larp::translate::prepare: ")
                 .or_else(|| line.split_once("vodka::translate::prepare: "))
+                .or_else(|| line.split_once("larp_rtx::translate::prepare: "))
                 .map(|(_, rest)| rest)
             else {
                 continue;

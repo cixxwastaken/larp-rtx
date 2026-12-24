@@ -1147,7 +1147,7 @@ pub(crate) static GATE: Gate = Gate::new();
 
 pub fn memory_patcher(o: Options) {
     let start = std::time::Instant::now();
-    // VODKA: built into vodka.exe, whose own image is large enough to look like a candidate; skip it.
+    // VODKA: built into larp-rtx.exe, whose own image is large enough to look like a candidate; skip it.
     let own = unsafe { crate::sys::GetModuleHandleW(std::ptr::null()) } as usize;
     let (mut hud_mem, mut hud_tried): (Option<(usize, usize)>, bool) = (None, false); // (image base, stub page)
     let (mut pages_mem, mut pages_tried): (Option<(usize, usize)>, bool) = (None, false); // (image base, page array)
@@ -1372,7 +1372,7 @@ mod tests {
         assert!(super::host_covers(&o((3440, 1440), false)), "21:9 1440p: stock pools");
         assert!(super::host_covers(&o((5120, 1440), false)), "32:9 1440p");
         assert!(super::host_covers(&o((5120, 2160), false)), "21:9 2160p: render-target heap ~2.9 GB, under 3840 MB");
-        assert!(!super::host_covers(&o((7680, 2160), false)), "32:9 2160p: past VODKA's heap");
+        assert!(!super::host_covers(&o((7680, 2160), false)), "32:9 2160p: past LarpRTX's heap");
         assert!(super::host_covers(&o((2560, 1440), true)));
         assert!(!super::host_covers(&o((2562, 1440), true)));
         assert!(!super::host_covers(&o((3440, 1440), true)), "native render: the page pool stays with the mod");
