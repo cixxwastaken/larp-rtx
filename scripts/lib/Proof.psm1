@@ -107,8 +107,8 @@ SHADER = re.compile(r"shader-replace/[0-9a-f]{16}\.(?:compute|pixel|vertex|mesh)
                     r"\.(?:dxil|views|interface|cbvs|srvs|tsrvs|tuavs)")
 OD = "shader-replace/nvidia-od/191ecaed66eea3b1.compute.dxil"
 ZIP = "larp-rtx-win64.zip"
-SETUP = "VODKA-Setup.exe"
-OPTIONAL = "vodka-linux-x86_64.tar.gz"
+SETUP = "LarpRTX-Setup.exe"
+OPTIONAL = "larp-rtx-linux-x86_64.tar.gz"
 
 def prologue_samples(rows):
     return [row for row in rows if row["event"] == "sample" and
@@ -160,7 +160,7 @@ def inspect_package(path, revision, version, release=False):
     require({n for n in names if not SHADER.fullmatch(n)} == STATIC | TOOLS | {OD}
             and OD.replace("nvidia-od/", "") in names, "package allowlist")
     if release:
-        proof.verify_package(pkg, path.parent / "vodka-win64")
+        proof.verify_package(pkg, path.parent / "larp-rtx-win64")
     return pkg
 '@
 Export-ModuleMember -Function Invoke-Proof

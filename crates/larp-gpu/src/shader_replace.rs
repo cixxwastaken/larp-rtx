@@ -902,7 +902,7 @@ fn read(dir: &Path, bundled: bool) -> Result<Replacements, String> {
         tracing::warn!(
             file = %file.path.display(),
             "shader replacement refused: {why}. \
-             Using the translation. Reinstall with VODKA-Setup.exe or extract the full larp-rtx-win64.zip."
+             Using the translation. Reinstall with LarpRTX-Setup.exe or extract the full larp-rtx-win64.zip."
         );
         false
     });
@@ -1988,7 +1988,7 @@ mod tests {
 
     fn packaged_dir() -> std::path::PathBuf {
         std::env::var_os("LARP_SHADER_REPLACE").map(std::path::PathBuf::from).unwrap_or_else(|| {
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist/vodka-win64/shader-replace")
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist/larp-rtx-win64/shader-replace")
         })
     }
 

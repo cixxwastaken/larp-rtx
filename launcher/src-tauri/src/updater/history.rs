@@ -2,8 +2,15 @@
 use super::*;
 use serde::de::DeserializeOwned;
 
-// v0.4.15 introduced the shared launcher/core build stamp.
-const FIRST_PAIRED_BUILD: &str = "0.4.15";
+// 0.5.0 is the first LarpRTX release on this base. Releases before it are
+// legacy LarpRTX builds without this launcher, so they are never offered.
+const FIRST_PAIRED_BUILD: &str = "0.5.0";
+
+// Tests pretend to be a later launcher so there are older releases to choose.
+#[cfg(not(test))]
+const CURRENT: &str = CURRENT_VERSION;
+#[cfg(test)]
+const CURRENT: &str = "0.9.0";
 
 pub(super) fn stable(tag: &str) -> Option<SemVer> {
     let version = parse_semver(tag)?;
@@ -14,7 +21,7 @@ fn rollback_version(tag: &str) -> Result<SemVer> {
     let version = stable(tag).context("Choose a stable release tag such as v0.6.2")?;
     ensure!(
         version >= parse_semver(FIRST_PAIRED_BUILD).unwrap()
-            && version < parse_semver(CURRENT_VERSION).context("Invalid launcher version")?,
+            && version < parse_semver(CURRENT).context("Invalid launcher version")?,
         "Choose an older LarpRTX release from v{FIRST_PAIRED_BUILD} onward"
     );
     Ok(version)
@@ -257,19 +264,20 @@ mod tests {
             "v0.5.0/../",
             "v0.5.0+local",
             "v0.5.1-beta",
-            "v0.4.14",
+            "v0.4.15",
+            "v0.4.2",
             "v999.0.0",
-            &format!("v{CURRENT_VERSION}"),
+            &format!("v{CURRENT}"),
         ] {
             assert!(rollback_version(tag).is_err(), "{tag}");
         }
-        assert!(rollback_version("v0.4.15").is_ok());
+        assert!(rollback_version("v0.5.0").is_ok());
     }
 
     #[test]
     fn history_excludes_incomplete_drafts_and_duplicates_and_sorts_numerically() {
         let mut input: Vec<_> = [
-            "v0.4.15", "v0.5.0", "v0.4.15", "v0.4.10", "v0.5.1", "v0.5.2", "v0.5.3", "v0.5.4",
+            "v0.5.0", "v0.6.0", "v0.5.0", "v0.4.2", "v0.6.1", "v0.6.2", "v0.6.3", "v0.6.4",
         ]
         .map(|tag| fixture(tag))
         .into();
@@ -282,7 +290,7 @@ mod tests {
                 .into_iter()
                 .map(|i| i.latest_version)
                 .collect::<Vec<_>>(),
-            ["0.5.0", "0.4.15"]
+            ["0.6.0", "0.5.0"]
         );
     }
 

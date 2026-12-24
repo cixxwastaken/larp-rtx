@@ -1,9 +1,9 @@
-; VODKA per-user Windows installer (NSIS 3.x / MUI2)
+; LarpRTX per-user Windows installer (NSIS 3.x / MUI2)
 ; Built by scripts\build-release.ps1 with:
-;   /DVERSION=x.y.z /DPAYLOAD=<staged-vodka-win64-dir> /DICON=<icon.ico> /DOUTFILE=<VODKA-Setup.exe>
+;   /DVERSION=x.y.z /DPAYLOAD=<staged-larp-rtx-win64-dir> /DICON=<icon.ico> /DOUTFILE=<LarpRTX-Setup.exe>
 ;
-; Installs into %LOCALAPPDATA%\VODKA (no admin / UAC required) so VODKA's
-; built-in self-updater can update larp-rtx-launcher.exe and larp-rtx.exe in place.
+; Installs into %LOCALAPPDATA%\LarpRTX (no admin / UAC required) so the
+; launcher's self-updater can update larp-rtx-launcher.exe and larp-rtx.exe in place.
 
 Unicode True
 
@@ -22,9 +22,9 @@ Unicode True
   !error "OUTFILE must be defined (/DOUTFILE=path)"
 !endif
 
-!define APP_NAME "VODKA"
-!define PUBLISHER "skuza-oss"
-!define WEBSITE "https://vodka.build/"
+!define APP_NAME "LarpRTX"
+!define PUBLISHER "LarpRTX"
+!define WEBSITE "https://github.com/cixxwastaken/larp-rtx"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
 !define APP_KEY "Software\${APP_NAME}"
 
@@ -103,7 +103,7 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\${APP_NAME}\Uninstall ${APP_NAME}.lnk"
   RMDir "$SMPROGRAMS\${APP_NAME}"
 
-  ; Remove only files/folders installed by VODKA (preserve user files if any)
+  ; Remove only files/folders installed by LarpRTX (preserve user files if any)
   !include "${UNINSTALL_FILES}"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR\shader-replace"

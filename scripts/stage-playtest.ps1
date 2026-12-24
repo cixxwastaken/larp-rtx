@@ -341,8 +341,8 @@ def stage(base, archive, result, path, diagnostics, profile):
         if item["role"] == "sidecar":
             require(Path(item["path"]) in replacements,
                     "extra replacement in previous installation: " + item["path"])
-    if (archive.parent / "vodka-win64").exists():
-        proof.verify_package(pkg, archive.parent / "vodka-win64")
+    if (archive.parent / "larp-rtx-win64").exists():
+        proof.verify_package(pkg, archive.parent / "larp-rtx-win64")
     result["package"] = pkg
     root = staged_dir(old, pkg, tx)
     require(not root.exists() and not root.is_relative_to(REPO), "unsafe stage destination")

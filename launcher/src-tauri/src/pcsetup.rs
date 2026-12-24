@@ -201,7 +201,7 @@ impl SelectedRuntime {
             Self::Paired => format!("build {}", env!("VODKA_BUILD_ID")),
             Self::Unpaired(None) => "a runtime without a readable build ID".to_owned(),
             Self::Unpaired(Some(id)) => match KNOWN_OLD_RUNTIMES.iter().find(|(known, _)| known == id) {
-                Some((_, version)) => format!("LarpRTX {version} (build {id})"),
+                Some((_, version)) => format!("a {version} build of the base project (build {id})"),
                 None => format!("build {id}"),
             },
         }
@@ -1026,7 +1026,7 @@ mod shared_tests {
         let skipped = repair(&dir, &expected, old.clone());
         assert_eq!(skipped, SidecarRepair::OtherRuntime(old));
         let note = skipped.note().unwrap();
-        assert!(note.contains("LarpRTX v0.6.0") && note.contains(OLD_RUNTIME), "{note}");
+        assert!(note.contains("a v0.6.0 build of the base project") && note.contains(OLD_RUNTIME), "{note}");
         assert_eq!(listing(&dir), before);
 
         // Even a launcher paired with its runtime never writes into it.
@@ -1162,7 +1162,7 @@ mod shared_tests {
         assert_eq!(SelectedRuntime::of(None, launcher), SelectedRuntime::Unpaired(None));
         let old = SelectedRuntime::of(Some(OLD_RUNTIME.to_owned()), launcher);
         assert_eq!(old, SelectedRuntime::Unpaired(Some(OLD_RUNTIME.to_owned())));
-        assert_eq!(old.describe(), format!("LarpRTX v0.6.0 (build {OLD_RUNTIME})"));
+        assert_eq!(old.describe(), format!("a v0.6.0 build of the base project (build {OLD_RUNTIME})"));
         let other = SelectedRuntime::of(Some("0123456789ab-20260101000000".to_owned()), launcher);
         assert_eq!(other.describe(), "build 0123456789ab-20260101000000");
     }

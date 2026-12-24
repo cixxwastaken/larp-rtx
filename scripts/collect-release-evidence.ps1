@@ -161,7 +161,7 @@ def gather(root, dist, plan, lock):
     probe.verify_suite(full_path(plan["suite"]), full_path(plan["virage"]))
     require(probe.tree_hash(full_path(plan["runtime"])) == plan["runtimeSha256"], "runtime drift")
     candidate = root / "candidate"
-    copy_seed(dist / "vodka-win64", candidate)
+    copy_seed(dist / "larp-rtx-win64", candidate)
     proof.verify_package(p["package"], candidate)
     settings = full_path(plan["settings"])
     frozen = title_settings_files(settings)

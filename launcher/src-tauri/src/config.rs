@@ -996,7 +996,9 @@ fn migrate_core_for_build(paths: &mut Paths, beside: Option<&Path>, build: &str)
             return true;
         }
     }
-    if (paths.larp_exe.as_os_str().is_empty() || !paths.larp_exe.is_file())
+    // A legacy core with no LarpRTX build beside it (a separate VODKA or
+    // LarpCity install) gives way to the core shipped with this launcher.
+    if (paths.larp_exe.as_os_str().is_empty() || !paths.larp_exe.is_file() || is_legacy_name)
         && let Some(dir) = beside
     {
         let beside_vodka = dir.join("larp-rtx.exe");
@@ -1303,6 +1305,28 @@ mod tests {
             assert!(migrate_core_for_build(&mut paths, Some(dir.path()), current));
             assert_eq!(paths.larp_exe, bundled);
         }
+    }
+
+    #[test]
+    fn a_legacy_core_elsewhere_gives_way_to_the_bundled_one() {
+        let old = tempfile::tempdir().unwrap();
+        let ours = tempfile::tempdir().unwrap();
+        let current = "926b76cb0a93-20261215054955";
+        let bundled = ours.path().join("larp-rtx.exe");
+        fs::write(&bundled, format!("MZ\0VODKA-BUILD-ID:{current};")).unwrap();
+        for name in ["vodka.exe", "larp.exe"] {
+            let legacy = old.path().join(name);
+            fs::write(&legacy, "MZ").unwrap();
+            let mut paths = Paths { larp_exe: legacy, ..Paths::default() };
+            assert!(migrate_core_for_build(&mut paths, Some(ours.path()), current), "{name}");
+            assert_eq!(paths.larp_exe, bundled);
+        }
+        // A core the user picked under another name stays.
+        let custom = old.path().join("my-core.exe");
+        fs::write(&custom, "MZ").unwrap();
+        let mut paths = Paths { larp_exe: custom.clone(), ..Paths::default() };
+        assert!(!migrate_core_for_build(&mut paths, Some(ours.path()), current));
+        assert_eq!(paths.larp_exe, custom);
     }
 
     #[test]

@@ -1161,7 +1161,9 @@ fn release_only_reuses_an_existing_legacy_configuration() {
 }
 
 fn portable_directory(dir: &Path) -> bool {
-    dir.join("launcher-config.json").is_file() || dir.join("vodka-portable.txt").is_file()
+    // larp-rtx-portable.txt, or vodka-portable.txt from before the rename.
+    dir.join("launcher-config.json").is_file()
+        || ["larp-rtx-portable.txt", "vodka-portable.txt"].iter().any(|m| dir.join(m).is_file())
 }
 
 #[test]
@@ -1169,7 +1171,12 @@ fn portable_mode_accepts_a_marker_or_an_existing_configuration() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     assert!(!portable_directory(dir));
-    let marker = dir.join("vodka-portable.txt");
+    for old in ["vodka-portable.txt"] {
+        fs::write(dir.join(old), b"").unwrap();
+        assert!(portable_directory(dir));
+        fs::remove_file(dir.join(old)).unwrap();
+    }
+    let marker = dir.join("larp-rtx-portable.txt");
     fs::write(&marker, b"").unwrap();
     assert!(portable_directory(dir));
     assert!(!dir.join("launcher-config.json").exists());
