@@ -211,6 +211,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_WARM_SIBLINGS",
     "LARP_IN_WORLD_PIPELINE_WORKERS",
     "LARP_HITCH_MS",
+    // Which views of a table a draw makes with an end (`host` `hit_record_ends`): no shader or PSO.
+    "LARP_HIT_RECORD_ENDS",
     "LARP_SNAPSHOT_WIPE",
     "LARP_SNAPSHOT_SCATTER",
     "LARP_RR_PREWARM_SR",
@@ -1714,6 +1716,24 @@ mod tests {
         for name in ["LARP_VIEW_AGE", "LARP_RTAS_COPY_BARRIER"] {
             assert!(RUNTIME_ONLY.contains(&name));
             assert!(!affects_blobs(OsStr::new(name)));
+        }
+    }
+
+    #[test]
+    fn hit_record_ends_switch_preserves_blob_and_manifest_identity() {
+        let key = "LARP_HIT_RECORD_ENDS";
+        let base = parts();
+        let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
+        assert!(RUNTIME_ONLY.contains(&key));
+        assert!(affects_blobs(OsStr::new(&format!("{key}_EXTRA"))));
+        for spelling in [key.to_owned(), key.to_ascii_lowercase()] {
+            assert!(!affects_blobs(OsStr::new(&spelling)), "{spelling}");
+            for value in ["0", "1", "off", "on", ""] {
+                let mut changed = base.clone();
+                changed.env.extend(blob_env([(OsString::from(&spelling), OsString::from(value))].into_iter()));
+                assert_eq!(base.identity(), changed.identity(), "{spelling}={value}");
+                assert_eq!(decode(&bytes, &changed.identity()).unwrap().get(&name(1)), Some(&name(2)));
+            }
         }
     }
 

@@ -336,6 +336,7 @@ Optional environment variables for troubleshooting are listed below. Restart the
 | `LARP_SNAPSHOT_SCATTER=0` | Copy shader data snapshots one at a time instead of filling a batch with a GPU shader. |
 | `LARP_SNAPSHOT_WIPE=0` | When snapshots are copied individually, clear the padding for each one separately. This has no effect on batches filled by a GPU shader. |
 | `LARP_RESET_TARGET_VIEWS=0` | Skip cleanup of unused standalone render target views after a reset. This can keep more video memory in use. |
+| `LARP_HIT_RECORD_ENDS=0` | On by default. In the programs that look up what a reflection or light ray hit, lists of 64-byte records (including batch paint records) are bound as bounded views so reads past a single-record view return zero as on the console. Setting `0` (or `off`/`false`/`no`) restores unbounded heap-offset reads, where an object seen in a reflection can flash another colour. Runtime-only; does not rebuild shaders or pipelines. |
 | `LARP_PLACE_VALUES=0` | Disable an optimization that lets some Radeon compute shaders reuse calculations across branches. Changing this setting can make LarpRTX prepare shaders and pipelines again. |
 | `LARP_HELPER_AT_ENTRY` | Set to `0` to disable the early helper-lane check used by five pixel shaders on native RDNA 3 drivers. Changing this setting can make LarpRTX prepare shaders and pipelines again. |
 | `LARP_SCRIPT_GUARD=0` | Disable recovery from two known script crashes on game version 1.0.2.1. Use this only to reproduce a crash. |
