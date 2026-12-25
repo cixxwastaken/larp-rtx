@@ -1806,7 +1806,7 @@ mod generation_tests {
             access.recheck_scratch(dest, gpu, range, 1024)?;
             Some(v.record_on(1024, true, 3))
         };
-        assert!(super::title_scratch(0, &[], 256, true).is_err());
+        assert!(super::title_scratch(0, &[], 0, 256, true).is_err());
         assert!(prepare(super::checked_title_scratch(0x1001, 1024, 256)).is_none());
         assert!(prepare(super::checked_title_scratch(0x1000, 512, 256)).is_none());
         assert!(!COPY_ACCESS.lock().unwrap().contains_key(&dest));
@@ -4101,7 +4101,8 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
             };
             let scratch_need = job.scratch_size(standing.is_some());
             let full_tlas = job.top && ready.rt_host.full_tlas_builds;
-            let Ok(scratch) = title_scratch(scratches[i as usize], &ordered_scratches, scratch_need, full_tlas)
+            let index = i as usize;
+            let Ok(scratch) = title_scratch(scratches[index], &ordered_scratches, index, scratch_need, full_tlas)
             else { continue };
             let Some(placement) = placed(dest, need, job.top, what) else { continue };
             job.placement = placement;
@@ -4145,7 +4146,9 @@ fn checked_title_scratch(gpu: u64, range: u64, need: u64) -> Option<(u64, u64)> 
 /// reuse the buffer the title puts an unordered access barrier, as on the console. Refused,
 /// counted, when missing, unowned or misaligned. A short range is refused
 /// except for full TLAS builds, which can use private scratch (Ok(None)).
-fn title_scratch(at: u64, all: &[u64], need: u64, full_tlas: bool) -> Result<Option<(u64, u64, ID3D12Resource)>, ()> {
+fn title_scratch(
+    at: u64, all: &[u64], index: usize, need: u64, full_tlas: bool,
+) -> Result<Option<(u64, u64, ID3D12Resource)>, ()> {
     if at == 0 {
         C[C_SCRATCH_NONE].fetch_add(1, Ordering::Relaxed);
         return Err(());
@@ -4162,7 +4165,7 @@ fn title_scratch(at: u64, all: &[u64], need: u64, full_tlas: bool) -> Result<Opt
         return Err(());
     };
     let left = copy.left(at);
-    let range = scratch_range(all, at, left);
+    let range = scratch_range(all, index, at, left);
     let gpu = copy.gpu(at);
     if private_tlas_scratch(full_tlas, gpu, range, need) {
         return Ok(None);
@@ -4192,7 +4195,18 @@ fn ordered_scratch_addresses(addresses: &[u64]) -> std::borrow::Cow<'_, [u64]> {
     std::borrow::Cow::Owned(sorted)
 }
 
-fn scratch_range(sorted: &[u64], at: u64, left: u64) -> u64 {
+fn scratch_range(sorted: &[u64], index: usize, at: u64, left: u64) -> u64 {
+    // If the batch assigned scratch in build order and the next start
+    // differs, it bounds this build. Otherwise find the next distinct one.
+    if sorted[index] == at {
+        let Some(&next) = sorted.get(index + 1) else { return left };
+        if next != at {
+            return (next - at).min(left);
+        }
+        if sorted.last() == Some(&at) {
+            return left;
+        }
+    }
     let after = sorted.partition_point(|&address| address <= at);
     sorted.get(after).map_or(left, |&next| (next - at).min(left))
 }
@@ -7010,11 +7024,24 @@ mod build_batch_tests {
     fn scratch_ranges_follow_address_order_and_ignore_duplicate_starts() {
         let inputs = [0x5000, 0x1000, 0, 0x1100, 0x1000];
         let sorted = ordered_scratch_addresses(&inputs);
-        assert_eq!(scratch_range(&sorted, 0x1000, 0x1000), 0x100);
-        assert_eq!(scratch_range(&sorted, 0x1100, 0x200), 0x200);
-        assert_eq!(scratch_range(&sorted, 0x5000, 0x800), 0x800);
+        assert_eq!(scratch_range(&sorted, 1, 0x1000, 0x1000), 0x100);
+        assert_eq!(scratch_range(&sorted, 3, 0x1100, 0x200), 0x200);
+        assert_eq!(scratch_range(&sorted, 0, 0x5000, 0x800), 0x800);
         assert_eq!(inputs[0], 0x5000);
         assert!(matches!(ordered_scratch_addresses(&sorted), std::borrow::Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn scratch_neighbors_match_the_next_distinct_start_in_any_order() {
+        for inputs in [[0, 256, 256, 512, 1024], [512, 256, 0, 1024, 256], [1024, 512, 256, 256, 0]] {
+            let sorted = ordered_scratch_addresses(&inputs);
+            for (i, &at) in inputs.iter().enumerate() {
+                let next = inputs.iter().copied().filter(|&a| a > at).min();
+                for left in [128, 1024] {
+                    assert_eq!(scratch_range(&sorted, i, at, left), next.map_or(left, |n| (n - at).min(left)));
+                }
+            }
+        }
     }
 
     #[test]
