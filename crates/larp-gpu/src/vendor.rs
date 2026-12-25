@@ -179,6 +179,10 @@ pub(crate) struct HostPolicy {
     pub pipeline_worker_cap: Option<usize>,
     pub probe_large_heap: bool,
     pub radeon_descriptor_holds: bool,
+    /// Hold freed textures, copies, RT structures and streamed buffer space
+    /// until every command list recorded before the release has ended
+    /// (`LARP_HOLD_FREED`, on by default on AMD cards).
+    pub hold_freed: bool,
     pub cbv_stride_word: bool,
     pub tiles_after_copies: bool,
     /// Whether the copy queue's work runs beside the graphics queue's. Not
@@ -276,6 +280,7 @@ impl HostPolicy {
             pipeline_worker_cap: amd.then_some(8),
             probe_large_heap: probe_large_heap(wine, amd, setting("LARP_UNCAPPED_VIEWS").as_deref()),
             radeon_descriptor_holds: amd,
+            hold_freed: hold_freed_for(amd, setting("LARP_HOLD_FREED").as_deref()),
             cbv_stride_word: amd,
             tiles_after_copies: new_tiles_after_copies(amd, setting("LARP_TILES_AFTER_COPIES").as_deref()),
             copy_queue_parallel: copy_queue_parallel(native_nvidia, setting("LARP_COPY_QUEUE_PARALLEL").as_deref()),
@@ -364,6 +369,7 @@ impl HostPolicy {
             (self.compiler_guard, "compiler-guard"),
             (!self.probe_large_heap, "portable-heap"),
             (self.radeon_descriptor_holds, "descriptor-holds"),
+            (self.hold_freed, "hold-freed"),
             (self.cbv_stride_word, "cbv-stride"),
             (self.tiles_after_copies, "tiles-after-copies"),
             (!self.copy_queue_parallel, "one-hardware-queue"),
@@ -615,6 +621,23 @@ fn rtas_copy_barrier_for(wine: bool, value: Option<&str>) -> bool {
     recording_switch("LARP_RTAS_COPY_BARRIER", value).unwrap_or(wine)
 }
 
+fn hold_freed_for(amd: bool, value: Option<&str>) -> bool {
+    recording_switch("LARP_HOLD_FREED", value).unwrap_or(amd)
+}
+
+/// Whether textures, copies of title memory, ray tracing structures and the
+/// space of streamed buffers the title let go wait for the lists recorded by
+/// then as well as for the submissions running (`LARP_HOLD_FREED`,
+/// `crate::host::retire_held`, `crate::pieces`). On by default on AMD cards.
+pub(crate) fn hold_freed() -> bool {
+    if let Some(policy) = HOST.get() {
+        return policy.hold_freed;
+    }
+    // Before the host device is selected (offline probes or CPU-only tests),
+    // honor an explicit environment override without caching a fallback.
+    hold_freed_for(false, std::env::var("LARP_HOLD_FREED").ok().as_deref())
+}
+
 pub(crate) fn rtas_copy_barrier() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     let Some(wine) = crate::host::cached_wine() else { return false };
@@ -711,6 +734,26 @@ mod tests {
         assert!(!drop_unbuilt_for(true, Some(" OFF ")));
         assert!(drop_unbuilt_for(false, Some("1")));
         assert!(!drop_unbuilt_for(false, Some("invalid")));
+    }
+
+    #[test]
+    fn hold_freed_defaults_to_amd_and_accepts_overrides() {
+        for value in [None, Some(""), Some("unknown")] {
+            assert!(hold_freed_for(true, value));
+            assert!(!hold_freed_for(false, value));
+        }
+        for amd in [false, true] {
+            for off in ["0", "off", "false", "no", " OFF ", "0 "] {
+                assert!(!hold_freed_for(amd, Some(off)));
+            }
+            for on in ["1", "on", "true", "yes", " Yes ", " on"] {
+                assert!(hold_freed_for(amd, Some(on)));
+            }
+        }
+        let amd_default = HostPolicy::defaults(Vendor::Amd, 0x744C, "RX 7900 XTX", false, || None);
+        let nv_default = HostPolicy::defaults(Vendor::Nvidia, 0x2484, "RTX 3070", false, || None);
+        assert!(amd_default.hold_freed);
+        assert!(!nv_default.hold_freed);
     }
 
     #[test]

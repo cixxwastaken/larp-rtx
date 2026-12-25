@@ -2332,7 +2332,7 @@ impl Recordings {
         // STARTED includes this submission. Retiring here covers readers
         // submitted after recording and before this writer actually ran.
         if !old.is_empty() || !shown.is_empty() {
-            crate::host::retire((old, shown));
+            crate::host::retire_held((old, shown), crate::host::retire);
         }
         if !remakes.is_empty() {
             H[H_RETIRED].fetch_add(remakes.len() as u64, Ordering::Relaxed);
@@ -2397,7 +2397,7 @@ unsafe impl Sync for LiveSlab {}
 impl Drop for LiveSlab {
     fn drop(&mut self) {
         if let Some(resource) = self.resource.take() {
-            crate::host::retire((resource, self.bytes.take()));
+            crate::host::retire_held((resource, self.bytes.take()), crate::host::retire);
         }
     }
 }
@@ -2636,7 +2636,7 @@ pub(crate) fn trim_live_tables() {
     }
     static PREVIOUS: AtomicU64 = AtomicU64::new(0);
     if let Some(old) = take_stale_tables(&LIVE, BOTTOMS.load(Ordering::Acquire), &PREVIOUS) {
-        crate::host::retire(old);
+        crate::host::retire_held(old, crate::host::retire);
     }
 }
 
@@ -2945,7 +2945,7 @@ fn ended(_at: u64, gone: Option<Displaced>) {
         with(&TOPS, |m| m.remove(&_at));
     }
     if let Some(old) = gone {
-        crate::host::retire(old);
+        crate::host::retire_held(old, crate::host::retire);
     }
 }
 
@@ -3246,7 +3246,7 @@ impl Drop for Lease {
         };
         if let Some(b) = emptied {
             C[C_SLABS_RELEASED].fetch_add(1, Ordering::Relaxed);
-            crate::host::retire(b.resource);
+            crate::host::retire_held(b.resource, crate::host::retire);
         }
     }
 }
@@ -3534,7 +3534,7 @@ pub(crate) fn freed(at: u64) -> bool {
         arrays_end(at, block.len);
         C[C_BLOCKS_RELEASED].fetch_add(1, Ordering::Relaxed);
         // (a reserved block's memory goes once no span of it is left either)
-        crate::host::retire((block.resource, block.sparse, block.whole));
+        crate::host::retire_held((block.resource, block.sparse, block.whole), crate::host::retire);
         return false;
     }
     if !title {
@@ -3748,7 +3748,7 @@ pub(crate) fn show(handle: u64, title: u64, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> 
         let old = s.by_handle.insert(handle, (title, None));
         drop(guard);
         if let Some((_, Some(old))) = old {
-            crate::host::retire(old);
+            crate::host::retire_held(old, crate::host::retire);
         }
         return None;
     };
@@ -3769,7 +3769,7 @@ pub(crate) fn show(handle: u64, title: u64, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> 
     let old = s.by_handle.insert(handle, (title, Some(shown)));
     drop(guard);
     if let Some((_, Some(old))) = old {
-        crate::host::retire(old);
+        crate::host::retire_held(old, crate::host::retire);
     }
     Some(resource)
 }
@@ -3812,7 +3812,7 @@ impl Drop for Remake {
         }
         H[H_RUN].fetch_add(1, Ordering::Relaxed);
         if !old.is_empty() {
-            crate::host::retire(old);
+            crate::host::retire_held(old, crate::host::retire);
         }
         refresh_handles(handles);
     }
@@ -3847,7 +3847,7 @@ fn remove_stale(stale: &[(u64, u64)]) {
         }
     }
     if !old.is_empty() {
-        crate::host::retire(old);
+        crate::host::retire_held(old, crate::host::retire);
     }
 }
 
@@ -4610,7 +4610,7 @@ impl Drop for Landed {
             COMPACTED_TO.fetch_add(to, Ordering::Relaxed);
             // Later flights may have read the old table while the copy ran.
             // Retire against their submission tags, outside both locks.
-            crate::host::retire(replaced);
+            crate::host::retire_held(replaced, crate::host::retire);
         }
     }
 }

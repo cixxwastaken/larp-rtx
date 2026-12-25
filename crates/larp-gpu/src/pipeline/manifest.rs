@@ -213,6 +213,9 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_HITCH_MS",
     // Which views of a table a draw makes with an end (`host` `hit_record_ends`): no shader or PSO.
     "LARP_HIT_RECORD_ENDS",
+    // When freed textures, copies, RT structures and piece ranges are
+    // released, nothing of a pipeline.
+    "LARP_HOLD_FREED",
     "LARP_SNAPSHOT_WIPE",
     "LARP_SNAPSHOT_SCATTER",
     "LARP_RR_PREWARM_SR",
@@ -1714,7 +1717,7 @@ mod tests {
 
     #[test]
     fn view_age_and_rtas_copy_barrier_preserve_the_warm_manifest() {
-        for name in ["LARP_VIEW_AGE", "LARP_RTAS_COPY_BARRIER"] {
+        for name in ["LARP_VIEW_AGE", "LARP_RTAS_COPY_BARRIER", "LARP_HOLD_FREED"] {
             assert!(RUNTIME_ONLY.contains(&name));
             assert!(!affects_blobs(OsStr::new(name)));
         }

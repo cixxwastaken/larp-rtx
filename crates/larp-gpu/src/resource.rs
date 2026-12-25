@@ -3054,12 +3054,13 @@ impl Drop for Resource {
             }
         }
         let target = made.as_ref().filter(|_| !fills(&self.desc)).map(|(host, _)| host.bytes);
-        // A running submission may still read the host copy (and a depth
-        // texture's colour twin).
+        // A running submission (and, where freed memory is held, any list
+        // recorded before this release) may still read the host copy and a
+        // depth texture's colour twin.
         if let Some((host, twin)) = made {
-            crate::host::retire(host);
+            crate::host::retire_held(host, crate::host::retire);
             if let Some(twin) = twin {
-                crate::host::retire(twin);
+                crate::host::retire_held(twin, crate::host::retire);
             }
         }
         let address = match self.backing {
@@ -3776,7 +3777,7 @@ impl PlacedEvicted {
 
 impl Drop for PlacedEvicted {
     fn drop(&mut self) {
-        self.finish(crate::host::retire);
+        self.finish(|removed| crate::host::retire_held(removed, crate::host::retire));
     }
 }
 

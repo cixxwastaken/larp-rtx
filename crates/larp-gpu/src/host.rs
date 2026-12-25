@@ -311,6 +311,16 @@ pub(crate) fn submissions() -> (u64, u64) {
     (STARTED.load(Ordering::Acquire), FINISHED.load(Ordering::Acquire))
 }
 
+#[cfg(test)]
+pub(crate) fn test_mark_submission_started(number: u64) {
+    STARTED.store(number, Ordering::Release);
+}
+
+#[cfg(test)]
+pub(crate) fn test_finish_submission(number: u64) {
+    FINISHED.store(number, Ordering::Release);
+}
+
 /// A list of ours sent ahead of a submission, open, and the lease of the
 /// allocator it records from (`crate::allocators`).
 type Small = (crate::allocators::Lease, ID3D12GraphicsCommandList);
@@ -2652,6 +2662,39 @@ fn take_finished(retired: &mut Vec<(u64, Retired)>, finished: u64) -> Vec<(u64, 
         let mut keep = Vec::with_capacity(left);
         keep.extend(retired.extract_if(.., |(tag, _)| *tag > finished));
         std::mem::replace(retired, keep)
+    }
+}
+
+/// An object on its way to `retire`, with the lists it waits for first.
+struct AfterLists<T>(T, fn(T));
+// SAFETY: as for [`Retired`]: D3D12 objects (free-threaded) and the
+// reference-counted wrappers holding them, handed on once.
+unsafe impl<T> Send for AfterLists<T> {}
+
+impl<T> AfterLists<T> {
+    fn go(self) {
+        self.1(self.0);
+    }
+}
+
+/// Hands `object` to `retire` ([`retire`] or one of its kind) once every
+/// list live now has ended (`crate::descriptor::stage::after_live_lists`).
+/// `retire` alone counts the submissions started, and a list that is
+/// recorded and not submitted yet is in none of them: with the card idle the
+/// object went at once, and the list then named freed memory.
+pub(crate) fn retire_after_lists<T: 'static>(object: T, retire: fn(T)) {
+    let object = AfterLists(object, retire);
+    crate::descriptor::stage::after_live_lists(Box::new(move || object.go()));
+}
+
+/// [`retire_after_lists`] for textures, copies of title memory and ray
+/// tracing's structures where [`crate::vendor::hold_freed`] says so,
+/// `retire` at once elsewhere.
+pub(crate) fn retire_held<T: 'static>(object: T, retire: fn(T)) {
+    if crate::vendor::hold_freed() {
+        retire_after_lists(object, retire);
+    } else {
+        retire(object);
     }
 }
 
@@ -5341,6 +5384,13 @@ pub(crate) struct HostList {
     /// them returns with no lock. Written with `deferred` locked, and
     /// emptied with it ([`HostList::clear`]), so a copy found here is held.
     held_lately: HeldLately,
+    /// The list's own place in the order of lists
+    /// (`crate::descriptor::stage::Live`), where freed memory is held
+    /// (`crate::vendor::hold_freed`): live from its first hold of a
+    /// buffer of pieces, by whatever command, until it has run or is
+    /// cleared or dropped. Holding the buffer keeps no piece in it: the
+    /// piece's space waits for this (`crate::pieces`).
+    names_pieces: Mutex<crate::descriptor::stage::Live>,
     /// Repeated reads of the same texture and state skip named.
     used_lately: [UsedSet; USED_LATELY_SETS],
     /// The pass that draws a depth plane's twin into the plane was
@@ -14153,6 +14203,7 @@ impl Host {
                 record: Recording::new(cached),
                 flags: cached.then(RecordFlags::load),
                 held_lately: std::array::from_fn(|_| HeldSet::default()),
+                names_pieces: Mutex::default(),
                 used_lately: std::array::from_fn(|_| UsedSet::default()),
                 pass_state: std::sync::atomic::AtomicBool::new(false),
                 uses_changed: std::sync::atomic::AtomicU64::new(0),
@@ -19480,6 +19531,7 @@ impl HostList {
         self.indirect_epoch.store(0, Ordering::Relaxed);
         self.compute_run.store(0, Ordering::Relaxed);
         clear_deferred(&self.record, &self.held_lately);
+        drop(self.take_live());
         #[cfg(feature = "diagnostics")]
         crate::texlevels::reset(std::ptr::from_ref(self) as usize);
         crate::query::reset(self);
@@ -21164,12 +21216,36 @@ impl HostList {
             lately.remember(copy);
             first
         };
+        if first && shadow.pieces_buffer() && crate::vendor::hold_freed() {
+            self.names_pieces.lock().unwrap_or_else(|e| e.into_inner()).begin();
+        }
         #[cfg(feature = "diagnostics")]
         {
             use crate::descriptor::host::drawstat;
             drawstat::add(if first { drawstat::COPIES_HELD } else { drawstat::COPIES_HELD_AGAIN }, 1);
         }
         first
+    }
+
+    /// The list stands in the order of lists from where `live` began, if
+    /// that is before its own place: the title wrote its calls down then,
+    /// and they were made on this list later (`crate::list`'s `thin`).
+    pub(crate) fn live_since(&self, mut live: crate::descriptor::stage::Live) {
+        {
+            let mut own = self.names_pieces.lock().unwrap_or_else(|e| e.into_inner());
+            if own.serial() == 0 || (live.serial() != 0 && live.serial() < own.serial()) {
+                std::mem::swap(&mut *own, &mut live);
+            }
+        }
+        // The later place goes with no lock held.
+        drop(live);
+    }
+
+    /// The list has run (submissions are waited for), or nothing of its
+    /// recording will: its place in the order of lists, for the caller to
+    /// let go with no lock held.
+    pub(crate) fn take_live(&self) -> crate::descriptor::stage::Live {
+        std::mem::take(&mut *self.names_pieces.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     /// Diagnostics (the repeat check): whether the list holds `shadow`.
@@ -29014,5 +29090,49 @@ mod line_wait_lock_tests {
         assert!(submission.try_lock().is_err());
         release_submission_lock(guard);
         assert!(submission.try_lock().is_ok());
+    }
+}
+
+#[cfg(test)]
+mod retire_held_tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    fn released_under_a_recorded_list() -> (bool, bool) {
+        let object = Arc::new(42u64);
+        let gone = Arc::downgrade(&object);
+        let mut list = crate::descriptor::stage::Live::default();
+        list.begin();
+        retire_held(object, retire);
+        let during = gone.upgrade().is_none();
+        list.end();
+        (during, gone.upgrade().is_none())
+    }
+
+    #[test]
+    fn a_held_object_outlives_the_lists_recorded_before_its_release() {
+        if crate::descriptor::stage::run_isolated_with(
+            "host::retire_held_tests::a_held_object_outlives_the_lists_recorded_before_its_release",
+            |cmd| {
+                cmd.env("LARP_HOLD_FREED", "1");
+            },
+        ) {
+            return;
+        }
+        assert_eq!(released_under_a_recorded_list(), (false, true));
+    }
+
+    #[test]
+    fn an_unheld_object_goes_at_once_where_freed_memory_is_not_held() {
+        if crate::descriptor::stage::run_isolated_with(
+            "host::retire_held_tests::an_unheld_object_goes_at_once_where_freed_memory_is_not_held",
+            |cmd| {
+                cmd.env("LARP_HOLD_FREED", "0");
+            },
+        ) {
+            return;
+        }
+        assert_eq!(released_under_a_recorded_list(), (true, true));
     }
 }
