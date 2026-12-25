@@ -229,7 +229,7 @@ pub(super) struct Pacer {
     recent: VecDeque<bool>,
     since_look: u32,
     /// While a recovered title is building a fresh window, bound a return
-    /// to pacing by the preceding slow scene's median.
+    /// to pacing by the interval we would have used without deferral.
     recovery_limit_us: Option<u32>,
     /// Late arrivals since the last rise or clean window.
     lates: u32,
@@ -333,13 +333,14 @@ impl Pacer {
         self.recovery_limit_us = None;
         let gaps = self.gaps.make_contiguous();
         let interval = engage(gaps, title_us)?;
-        let (earlier, recent) = gaps.split_at(GAPS - QUICK_FRAMES);
+        let recent = &gaps[GAPS - QUICK_FRAMES..];
         if recent
             .iter()
             .all(|&us| f64::from(us) <= engagement_threshold(title_us))
         {
-            self.recovery_limit_us = Some(ranked(earlier, earlier.len() / 2).min(MOST_US));
+            self.recovery_limit_us = Some(interval);
             self.gaps.clear();
+            self.natural.clear();
             return None;
         }
         Some(interval)
@@ -350,10 +351,12 @@ impl Pacer {
         if let Some(interval) = self.next_hold(title_us)
             && holds(interval, title_us)
         {
-            self.recovery_limit_us = None;
             self.interval_us = interval;
-            // Estimate submit work afresh once the producer has some slack.
-            self.natural.clear();
+            // Start estimating submit work at the original decision. A
+            // deferred hold already has fresh arrivals from that point.
+            if self.recovery_limit_us.take().is_none() {
+                self.natural.clear();
+            }
             self.recent.clear();
             self.reset_adaptation();
             tracing::debug!(
@@ -954,7 +957,7 @@ mod tests {
 
     #[test]
     fn only_a_sustained_slowdown_can_restart_a_deferred_hold() {
-        for (gap, expected) in [(24_000, 24_000), (45_000, 38_000)] {
+        for (gap, expected) in [(24_000, 24_000), (45_000, 30_350)] {
             let mut e = recovered();
             for us in [90_000, 16_667].into_iter().chain([gap; RUN as usize - 1]) {
                 e.gaps.push_back(us);
@@ -991,6 +994,27 @@ mod tests {
                 e.released(now);
                 assert!(!e.holding());
             }
+        }
+    }
+
+    #[test]
+    fn a_brief_return_to_heavy_frames_cannot_seed_a_full_slow_hold() {
+        for pulse in [5, 6, 7, 24] {
+            let mut c = Chain::new();
+            let mut e = Pacer::default();
+            c.scene(&mut e, 19, 38_000.0, 0.0, 17_000.0, 0, 0.0);
+            c.scene(&mut e, 13, 16_000.0, 0.0, 6_000.0, 0, 0.0);
+            c.scene(&mut e, pulse, 38_000.0, 0.0, 17_000.0, 0, 0.0);
+            c.scene(&mut e, 60, 16_000.0, 0.0, 6_000.0, 0, 0.0);
+            // Five slow releases never restart the hold. After 24 the
+            // controller has enough history to spot the second recovery.
+            let bound = match pulse {
+                5 => 16_667.0,
+                24 => 21_000.0,
+                _ => 27_000.0,
+            };
+            let (mean, _) = c.last(60);
+            assert!(mean <= bound, "pulse {pulse}, mean {mean}");
         }
     }
 
