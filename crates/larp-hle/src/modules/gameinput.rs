@@ -2047,16 +2047,15 @@ fn follow_pad_in_use(
             }
         }
         Some(LastInput::PlayStationPad) => {
-            let mut kept: Vec<_> =
-                targets.iter().copied().filter(|target| !matches!(*target, MotorTarget::Host(slot) if other(slot))).collect();
-            if kept.is_empty() {
-                kept.extend(hid.map(MotorTarget::Hid));
-            }
-            if kept.is_empty() {
-                kept.extend((0..PADS).find(|&slot| pads[slot].is_some() && ps_slots[slot]).map(MotorTarget::Host));
-            }
-            if !kept.is_empty() {
-                *targets = kept;
+            let keep = |target: &MotorTarget| !matches!(*target, MotorTarget::Host(slot) if other(slot));
+            if targets.iter().any(keep) {
+                targets.retain(keep);
+            } else if let Some(id) = hid {
+                targets.clear();
+                targets.push(MotorTarget::Hid(id));
+            } else if let Some(slot) = (0..PADS).find(|&slot| pads[slot].is_some() && ps_slots[slot]) {
+                targets.clear();
+                targets.push(MotorTarget::Host(slot));
             }
         }
         _ => {}
@@ -2095,6 +2094,29 @@ fn only_the_pad_in_hand_vibrates() {
     let mut targets = vec![Hid(7)];
     follow_pad_in_use(&mut targets, pad, &pads, &ps_slots, Some(7));
     assert_eq!(targets, [Hid(7)]);
+}
+
+#[test]
+fn following_the_playstation_pad_reuses_storage_and_keeps_the_pick_if_gone() {
+    use MotorTarget::{Hid, Host};
+    let mut pads = [None; PADS];
+    pads[0] = Some(PadState::default());
+    let mut ps_slots = [false; PADS];
+    let last = Some(LastInput::PlayStationPad);
+    let mut targets = vec![Host(0), Hid(1), Hid(2)];
+    let storage = targets.as_ptr();
+    follow_pad_in_use(&mut targets, last, &pads, &ps_slots, None);
+    assert_eq!(targets, [Hid(1), Hid(2)]);
+    assert_eq!(targets.as_ptr(), storage);
+    targets.clear();
+    targets.push(Host(0));
+    follow_pad_in_use(&mut targets, last, &pads, &ps_slots, None);
+    assert_eq!(targets, [Host(0)]);
+    pads[1] = Some(PadState::default());
+    ps_slots[1] = true;
+    follow_pad_in_use(&mut targets, last, &pads, &ps_slots, None);
+    assert_eq!(targets, [Host(1)]);
+    assert_eq!(targets.as_ptr(), storage);
 }
 
 #[test]
@@ -2917,6 +2939,13 @@ struct State {
     running: Vec<(u64, ThreadId)>,
 }
 
+#[derive(Default)]
+struct PollState {
+    auto: AutoHid,
+    reports: Vec<(u64, PadState)>,
+    targets: Vec<MotorTarget>,
+}
+
 pub struct Hub {
     object: Object,
     devices: [Device; DEVICES],
@@ -2988,15 +3017,14 @@ impl Hub {
         let hub = Hub::new(source);
         larp_gpu::on_every_report(stats::report);
         larp_gpu::queue::on_present(stats::presented);
-        let mut auto = AutoHid::default();
-        let mut reports = Vec::new();
-        hub.poll(&mut auto, &mut reports);
+        let mut poll = PollState::default();
+        hub.poll(&mut poll, crate::mouselook::pad_gameplay);
         std::thread::spawn(move || {
             larp_tracy::thread_name("gameinput: poll");
             super::placement::title_thread();
             loop {
                 std::thread::sleep(POLL);
-                hub.poll(&mut auto, &mut reports);
+                hub.poll(&mut poll, crate::mouselook::pad_gameplay);
             }
         });
         std::thread::spawn(move || {
@@ -3047,16 +3075,8 @@ impl Hub {
     }
 
     /// Reads the host once; device callbacks run on the calling thread.
-    fn poll(&self, auto: &mut AutoHid, reports: &mut Vec<(u64, PadState)>) {
-        self.poll_with_gameplay(auto, reports, crate::mouselook::pad_gameplay);
-    }
-
-    fn poll_with_gameplay(
-        &self,
-        auto: &mut AutoHid,
-        reports: &mut Vec<(u64, PadState)>,
-        gameplay: impl FnOnce() -> bool,
-    ) {
+    fn poll(&self, poll: &mut PollState, gameplay: impl FnOnce() -> bool) {
+        let PollState { auto, reports, targets } = poll;
         stats::poll_begins();
         let mode = playstation::mode();
         let (mut pads, host_ids, ps_slots, keys, focused, scripted, script_b) = {
@@ -3080,7 +3100,6 @@ impl Hub {
         auto.sample_into(mode, &pads, &ps_slots, reports, playstation::pads_into);
         // The targets are made here and set once, below: the rumble thread
         // never sees Auto's pick before the pad in hand is followed.
-        let mut targets = Vec::new();
         if mode == playstation::Mode::Native {
             let was_native = matches!(lock(&self.motor_targets).first(), Some(MotorTarget::Hid(_)));
             let active = !reports.is_empty();
@@ -3088,7 +3107,7 @@ impl Hub {
                 tracing::info!(active, "native PlayStation input");
             }
         }
-        auto.motor_targets(mode, &pads, reports, &mut targets);
+        auto.motor_targets(mode, &pads, reports, targets);
         let activity = host_activity(&pads, &ps_slots);
         let mut hid = reports.first().copied();
         let hid_ps_pad = hid.map(|(_, pad)| pad);
@@ -3109,8 +3128,9 @@ impl Hub {
             }
         }
         // Only the pad in hand vibrates, from this poll on.
-        follow_pad_in_use(&mut targets, last_input(), &connected, &ps_slots, reports.first().map(|&(id, _)| id));
-        *lock(&self.motor_targets) = targets;
+        follow_pad_in_use(targets, last_input(), &connected, &ps_slots, reports.first().map(|&(id, _)| id));
+        // Publish once and reuse the old buffer on the next poll.
+        std::mem::swap(&mut *lock(&self.motor_targets), targets);
         stats::host_pads(&pads, now());
         #[cfg(feature = "diagnostics")]
         let keys = record_keys(keys);
