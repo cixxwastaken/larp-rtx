@@ -2633,6 +2633,28 @@ pub(crate) fn retire<T: 'static>(object: T) {
     }
 }
 
+/// Tags can arrive out of order. Keep both groups in arrival order
+/// and move only the smaller group to a new allocation.
+fn take_finished(retired: &mut Vec<(u64, Retired)>, finished: u64) -> Vec<(u64, Retired)> {
+    let due = retired.iter().filter(|(tag, _)| *tag <= finished).count();
+    if due == 0 {
+        return Vec::new();
+    }
+    let left = retired.len() - due;
+    if left == 0 {
+        return std::mem::take(retired);
+    }
+    if due <= left {
+        let mut done = Vec::with_capacity(due);
+        done.extend(retired.extract_if(.., |(tag, _)| *tag <= finished));
+        done
+    } else {
+        let mut keep = Vec::with_capacity(left);
+        keep.extend(retired.extract_if(.., |(tag, _)| *tag > finished));
+        std::mem::replace(retired, keep)
+    }
+}
+
 /// Drops what waited for submissions up to `finished`.
 fn bury(finished: u64) {
     sweepfree::bury(finished);
@@ -2641,11 +2663,7 @@ fn bury(finished: u64) {
         if retired.is_empty() {
             return;
         }
-        let (done, keep) = std::mem::take(&mut *retired)
-            .into_iter()
-            .partition(|(at, _)| *at <= finished);
-        *retired = keep;
-        done
+        take_finished(&mut retired, finished)
     };
     drop_retired(done.into_iter().map(|(_, object)| object));
 }
@@ -26830,6 +26848,27 @@ mod lazy_touch_and_submit_tests {
         assert!(completed_leases(pool.iter_mut().map(|(n, l)| (*n, l)), 2).is_empty());
         assert_eq!(pool[1].1, Some(33));
         assert_eq!(completed_leases(pool.iter_mut().map(|(n, l)| (*n, l)), 3), [33]);
+    }
+
+    #[test]
+    fn retirement_reuses_storage_and_keeps_both_groups_in_arrival_order() {
+        let mut pending: Vec<_> = [4, 1, 5, 2, 3].map(|n| (n, Retired(Box::new(n)))).into();
+        let tags = |v: &[(u64, Retired)]| v.iter().map(|x| x.0).collect::<Vec<_>>();
+        let storage = pending.as_ptr();
+        assert!(take_finished(&mut pending, 0).is_empty());
+        assert_eq!(pending.as_ptr(), storage);
+        assert_eq!(tags(&take_finished(&mut pending, 1)), [1]);
+        assert_eq!(tags(&pending), [4, 5, 2, 3]);
+        assert_eq!(pending.as_ptr(), storage);
+        let done = take_finished(&mut pending, 4);
+        assert_eq!(tags(&done), [4, 2, 3]);
+        assert_eq!(done.as_ptr(), storage);
+        assert_eq!(tags(&pending), [5]);
+        let storage = pending.as_ptr();
+        let last = take_finished(&mut pending, u64::MAX);
+        assert!(pending.is_empty());
+        assert_eq!(last.as_ptr(), storage);
+        assert_eq!(tags(&last), [5]);
     }
 
     #[test]
