@@ -2922,7 +2922,7 @@ impl Store {
         self.kept.insert(self.tick, name);
         self.kept_bytes += bytes;
         add(KEPT_ENTERED, 1);
-        self.trim();
+        self.trim(crate::frame::current(), crate::cardmem::sample_id(), drop);
     }
 
     /// Drops kept textures, least recently kept first, until the host
@@ -2932,11 +2932,11 @@ impl Store {
     /// is kept. The limit holds until the frame or the shared card sample
     /// changes. It is enforced at every keep because a frame can release
     /// tens of textures.
-    fn trim(&mut self) {
+    fn trim(&mut self, frame: u64, sample: u64, retire: impl FnMut(Arc<Hosted>)) {
         if self.kept.is_empty() {
             return;
         }
-        self.trim_at(crate::frame::current(), crate::cardmem::sample_id(), crate::cardmem::sampled_figures);
+        self.trim_at(frame, sample, retire, crate::cardmem::sampled_figures);
     }
 
     /// [`Store::trim`] at `frame`, with `sample` the shared look's id now.
@@ -2946,10 +2946,11 @@ impl Store {
         &mut self,
         frame: u64,
         sample: u64,
+        retire: impl FnMut(Arc<Hosted>),
         read: impl FnOnce() -> (u64, Option<crate::cardmem::Figures>),
     ) {
         if self.looked == Some((frame, sample)) {
-            self.trim_to_limit(frame, 0);
+            self.trim_to_limit(frame, 0, retire);
             return;
         }
         let (sample, figures) = read();
@@ -2959,14 +2960,20 @@ impl Store {
         let Some((limit, asked)) = kept_budget(figures, kept_cap()) else {
             premise(KEPT_NO_BUDGET, || "the system reports no budget for the card's memory: nothing is kept".into());
             self.limit = 0;
-            self.trim_to_limit(frame, 0);
+            self.trim_to_limit(frame, 0, retire);
             return;
         };
         self.limit = limit;
-        self.trim_for_budget(frame, asked, kept_holes);
+        self.trim_for_budget(frame, asked, retire, kept_holes);
     }
 
-    fn trim_for_budget(&mut self, frame: u64, asked: u64, holes: impl FnOnce() -> Option<u64>) {
+    fn trim_for_budget(
+        &mut self,
+        frame: u64,
+        asked: u64,
+        retire: impl FnMut(Arc<Hosted>),
+        holes: impl FnOnce() -> Option<u64>,
+    ) {
         let going: u64 = self.going.iter().map(|g| g.2).sum();
         let excess = self.kept_bytes.saturating_sub(self.limit);
         // A cap eviction can free its heap space immediately. Sample holes
@@ -2976,12 +2983,13 @@ impl Store {
         } else {
             0
         };
-        self.trim_to_limit(frame, short);
+        self.trim_to_limit(frame, short, retire);
     }
 
-    fn trim_to_limit(&mut self, frame: u64, mut short: u64) {
+    fn trim_to_limit(&mut self, frame: u64, mut short: u64, mut retire: impl FnMut(Arc<Hosted>)) {
         while self.limit == 0 || self.kept_bytes > self.limit || short > 0 {
-            let Some(bytes) = self.drop_oldest(frame) else { break };
+            let Some((bytes, hosted)) = self.take_oldest(frame) else { break };
+            retire(hosted);
             short = short.saturating_sub(bytes);
         }
     }
@@ -3007,12 +3015,12 @@ impl Store {
     }
 
     /// The least recently kept texture leaves the store (counted): its
-    /// bytes, none with nothing kept.
-    fn drop_oldest(&mut self, frame: u64) -> Option<u64> {
+    /// bytes and the reference to retire.
+    fn take_oldest(&mut self, frame: u64) -> Option<(u64, Arc<Hosted>)> {
         let (_, name) = self.kept.pop_first()?;
         let s = self.by_name.remove(&name)?;
         Self::account_drop(&mut self.kept_bytes, &mut self.going, frame, s.bytes);
-        Some(s.bytes)
+        Some((s.bytes, s.hosted))
     }
 
     /// Account for one texture while walking the kept list in place.
@@ -3105,6 +3113,29 @@ pub(crate) fn submission() {
 
 mod maintenance;
 
+/// A last Hosted reference can enter driver retirement. Both maintenance
+/// paths finish their accounting under the handles lock, then drop the
+/// references before compaction. Ordinary releases still retire in place.
+fn trim_locked(mips: &RwLock<Option<Mips>>, guard: std::sync::RwLockWriteGuard<'_, Option<Mips>>) {
+    drop(take_trimmed(mips, guard, crate::frame::current(), crate::cardmem::sample_id()));
+}
+
+fn take_trimmed(
+    mips: &RwLock<Option<Mips>>,
+    mut guard: std::sync::RwLockWriteGuard<'_, Option<Mips>>,
+    frame: u64,
+    sample: u64,
+) -> smallvec::SmallVec<[Arc<Hosted>; 32]> {
+    let mut removed = smallvec::SmallVec::new();
+    if let Some(m) = guard.as_mut() {
+        m.store.trim(frame, sample, |hosted| removed.push(hosted));
+        if std::ptr::eq(mips, &MIPS) {
+            sync_kept_bytes(m);
+        }
+    }
+    removed
+}
+
 /// Never queue the submission behind a storage worker just to trim the
 /// cache (the contention described in MrHumanRebel's VODKA #947). A split
 /// submission can retry this frame. Store::release still enforces the cap
@@ -3113,7 +3144,7 @@ fn try_trim(mips: &RwLock<Option<Mips>>, last: &AtomicU64, frame: u64) -> bool {
     if last.load(Relaxed) == frame {
         return false;
     }
-    let mut guard = match mips.try_write() {
+    let guard = match mips.try_write() {
         Ok(guard) => guard,
         Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
         Err(std::sync::TryLockError::WouldBlock) => return false,
@@ -3121,12 +3152,7 @@ fn try_trim(mips: &RwLock<Option<Mips>>, last: &AtomicU64, frame: u64) -> bool {
     if last.swap(frame, Relaxed) == frame {
         return false;
     }
-    if let Some(m) = guard.as_mut() {
-        m.store.trim();
-        if std::ptr::eq(mips, &MIPS) {
-            sync_kept_bytes(m);
-        }
-    }
+    trim_locked(mips, guard);
     true
 }
 
@@ -5578,11 +5604,11 @@ mod kept_limit_tests {
         let bytes = 1 << 20;
         keep(&mut store, 1, bytes);
         store.limit = 2 * bytes;
-        store.trim_at(10, 1, || (1, Some(Figures { budget: 0, system: 0, used: 4 << 30 })));
+        store.trim_at(10, 1, drop, || (1, Some(Figures { budget: 0, system: 0, used: 4 << 30 })));
         assert_eq!(store.limit, 0);
         assert!(store.kept.is_empty() && store.by_name.is_empty());
         keep(&mut store, 2, bytes);
-        store.trim_at(10, 1, || panic!("must reuse this sample's zero limit"));
+        store.trim_at(10, 1, drop, || panic!("must reuse this sample's zero limit"));
         assert!(store.kept.is_empty() && store.by_name.is_empty());
         assert_eq!(store.kept_bytes, 0);
         assert_eq!(store.going.iter().map(|g| g.2).sum::<u64>(), 2 * bytes);
@@ -5600,7 +5626,7 @@ mod kept_limit_tests {
             store.limit = 2 * unit;
             // The heap keeps its other allocations. The oldest texture's
             // space becomes a hole as soon as its last reference goes.
-            store.trim_for_budget(10, 2 * unit, || {
+            store.trim_for_budget(10, 2 * unit, drop, || {
                 Some(existing + if oldest.strong_count() == 0 { unit } else { 0 })
             });
             assert_eq!(store.kept_bytes, expected * unit);
@@ -5615,7 +5641,7 @@ mod kept_limit_tests {
         keep(&mut store, 1, 64);
         keep(&mut store, 2, 64);
         store.limit = 64;
-        store.trim_for_budget(10, 128, || None);
+        store.trim_for_budget(10, 128, drop, || None);
         assert_eq!(store.kept_bytes, 64);
         assert!(store.kept.contains_key(&2));
     }
@@ -5627,20 +5653,20 @@ mod kept_limit_tests {
         let limit = |budget| kept_limit(card(budget).base_target(), kept_cap());
 
         // Reading the card can itself refresh the sample.
-        store.trim_at(10, 1, || (2, Some(card(16 << 30))));
+        store.trim_at(10, 1, drop, || (2, Some(card(16 << 30))));
         assert_eq!(store.looked, Some((10, 2)));
         assert_eq!(store.limit, limit(16 << 30));
-        store.trim_at(10, 2, || panic!("the same sample should reuse the limit"));
-        store.trim_at(10, 3, || (3, Some(card(3 << 30))));
+        store.trim_at(10, 2, drop, || panic!("the same sample should reuse the limit"));
+        store.trim_at(10, 3, drop, || (3, Some(card(3 << 30))));
         assert_eq!(store.looked, Some((10, 3)));
         assert_eq!(store.limit, limit(3 << 30));
         // A zero budget and a recovery, still in the same frame.
-        store.trim_at(10, 4, || (4, Some(card(0))));
+        store.trim_at(10, 4, drop, || (4, Some(card(0))));
         assert_eq!(store.limit, 0);
-        store.trim_at(10, 5, || (5, Some(card(16 << 30))));
+        store.trim_at(10, 5, drop, || (5, Some(card(16 << 30))));
         assert_eq!(store.limit, limit(16 << 30));
         // A new frame looks again even with the sample unchanged.
-        store.trim_at(11, 5, || (6, Some(card(3 << 30))));
+        store.trim_at(11, 5, drop, || (6, Some(card(3 << 30))));
         assert_eq!(store.looked, Some((11, 6)));
         assert_eq!(store.limit, limit(3 << 30));
     }
@@ -5653,14 +5679,38 @@ mod kept_limit_tests {
             keep(&mut store, 1, bytes);
             store.looked = Some((10, 1));
             store.limit = 2 * bytes;
-            store.trim_at(10, 1, || panic!("sample unchanged"));
+            store.trim_at(10, 1, drop, || panic!("sample unchanged"));
             assert_eq!(store.kept_bytes, bytes);
-            store.trim_at(10, 2, || (2, lost));
+            store.trim_at(10, 2, drop, || (2, lost));
             assert_eq!(store.limit, 0);
             assert!(store.kept.is_empty() && store.by_name.is_empty());
             assert_eq!(store.kept_bytes, 0);
             assert_eq!(store.going.back().unwrap().2, bytes);
         }
+    }
+
+    #[test]
+    fn scheduled_trim_detaches_in_order_before_retiring_textures() {
+        let mut m = Mips::default();
+        for tick in 1..=36 {
+            keep(&mut m.store, tick, 64);
+        }
+        let oldest = std::sync::Arc::downgrade(&m.store.by_name[&m.store.kept[&1]].hosted);
+        m.store.limit = 128;
+        m.store.looked = Some((10, 1));
+        let lock = RwLock::new(Some(m));
+        let removed = super::take_trimmed(&lock, lock.write().unwrap(), 10, 1);
+
+        let guard = lock.try_read().expect("storage can read before retirement");
+        let store = &guard.as_ref().unwrap().store;
+        assert_eq!(store.kept_bytes, 128);
+        assert_eq!(store.kept.keys().copied().collect::<Vec<_>>(), [35, 36]);
+        assert_eq!(store.going.iter().map(|g| g.2).sum::<u64>(), 2176);
+        assert_eq!(removed.len(), 34);
+        assert_eq!(oldest.as_ptr(), std::sync::Arc::as_ptr(&removed[0]));
+        drop(guard);
+        drop(removed);
+        assert!(oldest.upgrade().is_none());
     }
 
     #[test]

@@ -86,16 +86,13 @@ pub(super) fn submit(frame: u64) {
                     return;
                 }
                 if KEPT_BYTES.load(Relaxed) != 0 {
-                    let Some(mut guard) = Caller::Worker.acquire_write(&MIPS) else {
+                    let Some(guard) = Caller::Worker.acquire_write(&MIPS) else {
                         return;
                     };
                     if LAST_TRIM.swap(frame, Relaxed) == frame {
                         return;
                     }
-                    if let Some(m) = guard.as_mut() {
-                        m.store.trim();
-                        sync_kept_bytes(m);
-                    }
+                    trim_locked(&MIPS, guard);
                 } else if LAST_TRIM.swap(frame, Relaxed) == frame {
                     return;
                 }
