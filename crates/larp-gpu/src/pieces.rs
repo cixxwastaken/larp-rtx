@@ -2862,7 +2862,7 @@ mod held_tests {
         }
         setup_table();
         let (first, span) = place();
-        let parked = crate::list::open_thin_for_test();
+        let parked = crate::list::parked_thin_for_test();
         release_piece(first);
         crate::queue::present_for_test(15);
         drain_settle();

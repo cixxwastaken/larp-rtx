@@ -1398,7 +1398,7 @@ fn seal_tail(this: This) -> bool {
 /// `LARP_DEFER_CLOSE`). Whether it was.
 fn close_left_open(this: This) -> bool {
     let host = locked_recording(this).host.clone();
-    host.is_some_and(|host| host.close_left_open())
+    host.as_ref().and_then(|lease| lease.host.as_deref()).is_some_and(|host| host.close_left_open())
 }
 
 /// A resource barrier as titles pass it: type, flags, then a resource and
@@ -3930,13 +3930,7 @@ mod legacy_tests {
 mod wait_tests;
 
 #[cfg(test)]
-pub(crate) fn open_thin_for_test() -> impl Sized {
-    let mut list = boxed(0, std::ptr::null(), Made::Front);
-    list.thin.get_mut().unwrap().begin(0, std::ptr::null());
-    // Drain RESET and take the external call's place, even without a device.
-    with_state((&raw mut *list).cast_const().cast(), |_, _| {});
-    list
-}
+pub(crate) use thin::parked_thin_for_test;
 
 #[cfg(test)]
 pub(crate) fn release_back_for_test(state: &mut Box<crate::draw::State>) {

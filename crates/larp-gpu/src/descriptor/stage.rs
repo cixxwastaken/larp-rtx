@@ -40,8 +40,8 @@
 //! it is live from its first bind of any kind, and a host list that names a
 //! buffer of pieces and a recording of calls written down have places of their
 //! own: what is not a view waits for them too, [`after_live_lists`]. A
-//! deferred recording that blocks freed memory can be abandoned after
-//! sitting idle. Only its owner can do that, before submission, and its
+//! closed deferred recording that blocks freed memory can be abandoned
+//! after sitting idle. Only its owner can do that, before submission, and its
 //! places end through ordinary cleanup. No staged slot times out.)
 //! A staged view ends in one of these ways, which are all
 //! there are: a kept view of a table's entry let go or replaced in its
@@ -5260,7 +5260,7 @@ pub(super) mod tests {
         }) {
             return;
         }
-        let parked = crate::list::open_thin_for_test();
+        let parked = crate::list::parked_thin_for_test();
         let mut reader = Live::default();
         reader.begin();
         let kept = fake_kept(0, None);

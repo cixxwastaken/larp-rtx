@@ -595,19 +595,15 @@ impl Front {
         if crate::vendor::hold_freed()
             && let Some(recording) = &self.recording
         {
-            recording.activity.store(activity_stamp(), Release);
+            recording.activity.store(OPEN, Release);
             held(&recording.live).begin_recording(recording);
         }
     }
 
     #[inline]
     fn note(&mut self, op: u64) {
-        if !self.placed {
-            if names_memory(op) {
-                self.take_place();
-            }
-        } else if let Some(recording) = &self.recording {
-            recording.touch();
+        if !self.placed && names_memory(op) {
+            self.take_place();
         }
         self.has_work |= !is_pure_state_op(op);
     }
@@ -721,7 +717,6 @@ impl Front {
         }
         self.closed = true;
         let Some(recording) = &self.recording else { return };
-        recording.touch();
         // RESET can emit a timestamp even before the first title command.
         // Decide before appending CLOSE, which could itself fill the chunk.
         if !self.has_work && !self.handed_any && !larp_tracy::ON && !crate::cardzones::times() {
@@ -748,6 +743,12 @@ impl Front {
             carriers::count(carriers::HELD, 1);
         } else {
             self.hand_over();
+        }
+        // Only now has the title relinquished the stream. A worker
+        // running out of chunks says nothing about the next title call.
+        // A deferred evaluate can only drain under submit or External.
+        if self.placed && let Some(recording) = &self.recording {
+            recording.watch_closed();
         }
         // (What waits for the submission still names them.)
         if !self.deferred_rr {
@@ -2557,19 +2558,20 @@ pub(crate) struct Recording {
     /// before. Translation hands it to that list ([`hand_live`]); one never
     /// submitted or elided ends it when dropped or marked empty.
     live: Mutex<crate::descriptor::stage::Live>,
-    /// Last activity in presented frames and monotonic milliseconds.
-    /// A touch, submission and expiry all compete for this same word.
+    /// OPEN until the title closes its recording, then the last
+    /// activity in frames and milliseconds. Submission disarms either state.
     activity: AtomicU64,
 }
 
-/// An idle front is still owned by the title. Revoke the recording before
-/// returning its memory: elapsed time alone never makes a Live safe to end.
+/// Only a closed, unsubmitted recording can be parked. An open recording
+/// may pause between any two calls, even after the translator drained it.
 const IDLE_PRESENTS: u64 = 16;
 const IDLE_MS: u32 = 1_000;
+const OPEN: u64 = u64::MAX - 2;
 const EXPIRED: u64 = u64::MAX - 1;
 const UNWATCHED: u64 = u64::MAX;
 
-// Leave the high bit to the two terminal states. Either clock advancing
+// Leave the high bit to the non-clock states. Either clock advancing
 // must invalidate an expiry CAS, even within a single presented frame.
 const FRAME_MASK: u64 = 0x7fff_ffff;
 
@@ -2583,7 +2585,7 @@ fn idle_since(last: u64, frame: u64, ms: u64) -> bool {
     // looks more than half a counter ahead. Defer in that case.
     let frames = frame.wrapping_sub(last >> 32) & FRAME_MASK;
     let elapsed = (ms as u32).wrapping_sub(last as u32);
-    last < EXPIRED && (IDLE_PRESENTS..=FRAME_MASK / 2).contains(&frames) && (IDLE_MS..=u32::MAX / 2).contains(&elapsed)
+    last < OPEN && (IDLE_PRESENTS..=FRAME_MASK / 2).contains(&frames) && (IDLE_MS..=u32::MAX / 2).contains(&elapsed)
 }
 
 pub(crate) fn retire_idle(frame: u64) {
@@ -2754,11 +2756,19 @@ impl Recording {
         }
     }
 
+    fn watch_closed(&self) {
+        // Batch::close can submit an open list, then close it itself.
+        // Never rearm a recording that submission already claimed.
+        if self.activity.load(Acquire) == OPEN {
+            let _ = self.activity.compare_exchange(OPEN, activity_stamp(), AcqRel, Acquire);
+        }
+    }
+
     #[inline]
     fn touch(&self) {
         // Resample on contention so a delayed writer cannot move time back.
         let _ = self.activity.fetch_update(AcqRel, Acquire, |last| {
-            if last >= EXPIRED {
+            if last >= OPEN {
                 return None;
             }
             let now = activity_stamp();
@@ -3282,7 +3292,7 @@ impl Drop for Recording {
         let inner = self.inner.get_mut().unwrap_or_else(|e| e.into_inner());
         if inner.held || *self.activity.get_mut() == EXPIRED {
             // Held for submission or taken back from the queue while idle.
-            for chunk in &inner.chunks[inner.finished..] {
+            for chunk in inner.chunks.iter().skip(inner.finished) {
                 discard_words(chunk);
             }
         }
@@ -3310,6 +3320,12 @@ impl Recording {
         if !closed {
             // Left in the middle.
             super::close(back as This);
+        }
+        if abandoned {
+            // A translated CLOSE (or close above) may only have parked
+            // the native tail. Finish it while the recording still owns
+            // its tables and Live, even if a borrower keeps the lease.
+            super::close_left_open(back as This);
         }
         let most = if super::release_back(back as This) { BACKS_PRISTINE_MOST } else { BACKS_MOST };
         let pool = usize::from(compute_for(kind));
@@ -4972,14 +4988,14 @@ struct HairCopySnapshot(Box<[u8]>);
 
 /// Separate from close elision. Heap and pipeline objects are retained
 /// explicitly. Setting heaps reads no staged slot (draw::State::bind takes
-/// its own Live before that lookup), and UPLOAD owns its block. Keep TABLE,
-/// root addresses, vertex/index buffers and unknown commands conservative.
+/// its own Live before that lookup), and UPLOAD owns its block. Root
+/// constants can encode raw addresses, including across separate calls
+/// (draw::State::memory_ready and memory::ready). Protect the first word.
 #[inline]
 const fn names_memory(op: u64) -> bool {
     !matches!(op,
         RESET | CLOSE | UPLOAD | VIEWPORTS | SCISSORS | BLEND_FACTOR | HEAPS
-        | COMPUTE_CONSTANTS | GRAPHICS_CONSTANTS | plain_op::COMPUTE_CONSTANT
-        | plain_op::GRAPHICS_CONSTANT | plain_op::STENCIL_REF | plain_op::DEPTH_BOUNDS
+        | plain_op::STENCIL_REF | plain_op::DEPTH_BOUNDS
         | plain_op::QUAD_MASK | plain_op::TOPOLOGY | plain_op::SET_PIPELINE
     )
 }
@@ -11304,6 +11320,15 @@ mod carrier_tests {
 }
 
 #[cfg(test)]
+pub(crate) fn parked_thin_for_test() -> impl Sized {
+    let mut front = Front::default();
+    front.begin(0, std::ptr::null());
+    front.put([plain_op::DRAW, 3, 1, 0, 0]);
+    front.close_holding(Some(CHUNK));
+    front
+}
+
+#[cfg(test)]
 mod order_tests {
     use super::*;
 
@@ -11329,17 +11354,100 @@ mod order_tests {
     }
 
     #[test]
+    fn an_open_front_can_resume_after_its_worker_goes_idle() {
+        if run_with_hold_freed("list::thin::order_tests::an_open_front_can_resume_after_its_worker_goes_idle", "1") {
+            return;
+        }
+        let mut front = Front::default();
+        front.begin(0, NULL);
+        front.put([plain_op::DRAW, 3, 1, 0, 0]);
+        let recording = front.recording.clone().unwrap();
+        // Drive both chunks ourselves so the pause falls exactly between workers.
+        held(&recording.inner).scheduled = true;
+        front.hand_over();
+        let worker = recording.clone();
+        std::thread::spawn(move || worker.run_guarded()).join().unwrap();
+        let back = recording.back();
+        assert!(!back.is_null() && !held(&recording.inner).scheduled);
+        let freed = freed_flag();
+        std::thread::spawn(|| crate::queue::present_for_test(2 * IDLE_PRESENTS)).join().unwrap();
+        assert!(!freed.load(Acquire), "an open recording still owns its first chunk");
+        assert_eq!(recording.back(), back);
+        front.put([plain_op::DRAW, 6, 1, 0, 0]);
+        assert!(recording.submit());
+        held(&recording.inner).scheduled = true;
+        front.close();
+        recording.run_guarded();
+        assert!(recording.done());
+        assert_eq!(recording.translated.load(Acquire), 2);
+        assert_eq!(recording.back(), back);
+        crate::queue::present_for_test(2 * IDLE_PRESENTS);
+        assert!(recording.submit(), "implicit close must not rearm a submitted list");
+        if super::super::host_list(back).is_some() {
+            assert!(!freed.load(Acquire), "the host now owns the live place");
+        }
+        super::super::tables_done(&[back]);
+        assert!(freed.load(Acquire));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires an isolated D3D12 device with LARP_DEFER_CLOSE=1 and LARP_HOLD_FREED=1"]
+    fn retirement_closes_the_native_tail_before_releasing_its_place() {
+        let mut list = boxed(0, NULL, Made::Front);
+        let this = (&raw mut *list).cast_const().cast();
+        assert_eq!(list_reset(this, this, NULL), S_OK);
+        let (back, call) = for_external(this);
+        let host = super::super::host_list(back).expect("D3D12 host");
+        host.note_gpu_work();
+        drop(call);
+        let recording = locked_front(this).recording.clone().unwrap();
+        assert_eq!(list_close(this), S_OK);
+        recording.wait(true);
+        assert!(host.tail_open(), "the native close must be deferred for this test");
+        let freed = freed_flag();
+        crate::queue::present_for_test(2 * IDLE_PRESENTS);
+        assert!(freed.load(Acquire));
+        assert!(!host.tail_open(), "a diagnostic borrower can outlive the recording");
+    }
+
+    #[test]
+    fn root_constants_hold_addresses_before_the_first_dispatch() {
+        if run_with_hold_freed("list::thin::order_tests::root_constants_hold_addresses_before_the_first_dispatch", "1") {
+            return;
+        }
+        for compute in [true, false] {
+            for bulk in [true, false] {
+                let mut front = Front::default();
+                front.begin(0, NULL);
+                if bulk {
+                    let op = if compute { COMPUTE_CONSTANTS } else { GRAPHICS_CONSTANTS };
+                    front.put_with(op, &[0, 2], &[&0x1_0001_0000u64.to_le_bytes()]);
+                } else {
+                    let op = if compute { plain_op::COMPUTE_CONSTANT } else { plain_op::GRAPHICS_CONSTANT };
+                    front.put([op, 0, 0x0100_0000, 0]);
+                }
+                let freed = freed_flag();
+                front.put([plain_op::DISPATCH, 1, 1, 1]);
+                assert!(!freed.load(Acquire), "the raw address predates the free");
+                front.leave();
+                assert!(freed.load(Acquire));
+            }
+        }
+    }
+
+    #[test]
     fn pooled_setup_holds_no_freed_memory() {
         if run_with_hold_freed("list::thin::order_tests::pooled_setup_holds_no_freed_memory", "1") {
             return;
         }
         let mut front = Front::default();
         front.begin(0, NULL);
-        for op in [HEAPS, VIEWPORTS, SCISSORS, BLEND_FACTOR, COMPUTE_CONSTANTS, GRAPHICS_CONSTANTS] {
+        for op in [HEAPS, VIEWPORTS, SCISSORS, BLEND_FACTOR] {
             front.put_with(op, &[0, 0], &[]);
         }
         for op in [
-            plain_op::COMPUTE_CONSTANT, plain_op::GRAPHICS_CONSTANT, plain_op::STENCIL_REF,
+            plain_op::STENCIL_REF,
             plain_op::DEPTH_BOUNDS, plain_op::QUAD_MASK, plain_op::TOPOLOGY, plain_op::SET_PIPELINE,
         ] {
             front.put([op, 0, 0, 0]);
@@ -11394,6 +11502,7 @@ mod order_tests {
         let mut front = Front::default();
         front.begin(0, NULL);
         front.put([plain_op::DRAW, 3, 1, 0, 0]);
+        front.close_holding(Some(CHUNK));
         let recording = front.recording.as_ref().unwrap();
         let mut back = back_with_stub();
         back.recorded.get_mut().unwrap().uploads.push(vec![42]);
@@ -11442,7 +11551,7 @@ mod order_tests {
         assert_eq!(Arc::strong_count(&owner), 1);
         front.put([UPLOAD, Box::into_raw(upload()) as u64]);
         held(&recording.inner).scheduled = true;
-        front.hand_over();
+        front.close();
         {
             let inner = held(&recording.inner);
             assert_eq!((inner.finished, inner.chunks.len()), (1, 2));
@@ -11471,12 +11580,43 @@ mod order_tests {
         std::thread::spawn(|| crate::queue::present_for_test(2 * IDLE_PRESENTS)).join().unwrap();
         assert!(!freed.load(Acquire));
         drop(call);
-        crate::queue::present_for_test(IDLE_PRESENTS - 1);
+        crate::queue::present_for_test(2 * IDLE_PRESENTS);
         assert!(!freed.load(Acquire));
-        crate::queue::present_for_test(1);
+        assert_eq!(for_external(this).0, back);
+        assert_eq!(list_reset(this, this, NULL), S_OK);
         assert!(freed.load(Acquire));
-        assert!(for_external(this).0.is_null());
-        assert!(submitted(&[this]).is_empty());
+    }
+
+    #[test]
+    fn a_closed_deferred_evaluate_is_guarded_during_external_drain() {
+        if crate::descriptor::stage::run_isolated_with(
+            "list::thin::order_tests::a_closed_deferred_evaluate_is_guarded_during_external_drain", |cmd| {
+                cmd.env("LARP_HOLD_FREED", "1").env("LARP_CARRIERS", "0");
+            },
+        ) {
+            return;
+        }
+        let mut list = boxed(0, NULL, Made::Front);
+        let this = (&raw mut *list).cast_const().cast();
+        assert_eq!(list_reset(this, this, NULL), S_OK);
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = ran.clone();
+        assert!(defer_rr_evaluate(this, &[], move |_| flag.store(true, Release)));
+        assert_eq!(list_close(this), S_OK);
+        let recording = locked_front(this).recording.clone().unwrap();
+        let (back, call) = for_external(this);
+        recording.wait(true);
+        assert!(ran.load(Acquire));
+        assert!(recording.activity.load(Acquire) < OPEN);
+        if super::super::host_list(back).is_some() {
+            let freed = freed_flag();
+            crate::queue::present_for_test(2 * IDLE_PRESENTS);
+            assert!(!freed.load(Acquire));
+            drop(call);
+            crate::queue::present_for_test(IDLE_PRESENTS);
+            assert!(freed.load(Acquire));
+            assert!(recording.back().is_null());
+        }
     }
 
     #[test]
@@ -11487,6 +11627,7 @@ mod order_tests {
         let mut earlier = Front::default();
         earlier.begin(0, NULL);
         earlier.put([plain_op::DRAW, 3, 1, 0, 0]);
+        earlier.close_holding(Some(CHUNK));
         let freed = freed_flag();
         let mut list = boxed(0, NULL, Made::Front);
         let this = (&raw mut *list).cast_const().cast();
@@ -11506,6 +11647,7 @@ mod order_tests {
         assert!(idle_since(last, 15, 999));
         assert!(!idle_since(last, FRAME_MASK - 1, 999));
         assert!(!idle_since(last, 15, u64::from(u32::MAX) - 1));
+        assert!(!idle_since(OPEN, 32, 2_000));
         assert!(!idle_since(EXPIRED, 32, 2_000));
         assert!(!idle_since(UNWATCHED, 32, 2_000));
     }
@@ -11530,9 +11672,10 @@ mod order_tests {
         assert_eq!(list_reset(this, this, NULL), S_OK);
         draw(this, 3, 1, 0, 0);
         let parked = freed_flag();
-        // Even a second call in the same frame restarts the time window.
+        // The time spent recording does not count against the closed list.
         crate::queue::present_fast_for_test(0, 800);
         draw(this, 3, 1, 0, 0);
+        locked_front(this).close_holding(Some(CHUNK));
         crate::queue::present_fast_for_test(16, 999);
         assert!(!parked.load(Acquire));
         crate::queue::present_fast_for_test(1, 1);
@@ -11555,6 +11698,7 @@ mod order_tests {
         assert!(!freed.load(Acquire));
         crate::queue::present_for_test(1);
         assert!(freed.load(Acquire));
+        assert!(for_external(this).0.is_null());
         assert!(submitted(&[this]).is_empty(), "a late submission must never run against recycled memory");
         assert_eq!(list_reset(this, this, NULL), S_OK);
         draw(this, 3, 1, 0, 0);
