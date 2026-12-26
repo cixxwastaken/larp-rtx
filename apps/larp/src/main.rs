@@ -12,6 +12,7 @@ mod first_person_fov;
 mod heap_events;
 mod hooks;
 mod inspect;
+mod kit_switches;
 mod mips;
 mod mods;
 mod pieces;
@@ -301,6 +302,9 @@ enum Console {
 fn main() -> Result<()> {
     #[cfg(windows)]
     tune_allocator();
+    // Before any thread starts: a benchmark kit's names for exact shader math
+    // and pipeline waits become this build's own switches.
+    let kit_reads = kit_switches::apply();
     let cli = Cli::try_parse();
     // The title's 32-bit graphics heap needs 185 MB in one piece below 4 GB.
     // Keep its place before the log's thread, the mods, the title's images
@@ -340,6 +344,7 @@ fn main() -> Result<()> {
         build = std::hint::black_box(BUILD_ID),
         "LarpRTX build"
     );
+    kit_switches::log(&kit_reads);
     if let Some(low_memory) = low_memory {
         low_memory.log("at the start");
     }
