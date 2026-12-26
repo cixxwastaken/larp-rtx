@@ -39,7 +39,10 @@
 //! it was cut into). (Where freed memory is held, `crate::vendor::hold_freed`,
 //! it is live from its first bind of any kind, and a host list that names a
 //! buffer of pieces and a recording of calls written down have places of their
-//! own: what is not a view waits for them too, [`after_live_lists`].)
+//! own: what is not a view waits for them too, [`after_live_lists`]. A
+//! deferred recording that blocks freed memory can be abandoned after
+//! sitting idle. Only its owner can do that, before submission, and its
+//! places end through ordinary cleanup. No staged slot times out.)
 //! A staged view ends in one of these ways, which are all
 //! there are: a kept view of a table's entry let go or replaced in its
 //! entry ([`sweep`], a making); a view kept by address taken out of its map
@@ -126,7 +129,7 @@
 //! [`ways`]); so does one whose bytes a list cannot name so, and one read
 //! by a stage whose program takes its entry as a slot alone, made at a bind.
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering::AcqRel, Ordering::Acquire, Ordering::Relaxed};
 use std::sync::atomic::{Ordering::Release, Ordering::SeqCst};
@@ -645,20 +648,31 @@ pub(crate) struct Framed {
 struct Order {
     /// The last serial given (0: none yet).
     serial: u64,
-    /// The serials of the live lists.
-    live: BTreeSet<u64>,
+    /// By serial, the recording that can abandon this place, if any.
+    live: BTreeMap<u64, Option<Weak<crate::list::Recording>>>,
+    /// Last stamp of a freed-memory callback. A place at or below this
+    /// stamp still holds that callback, by the same rule as `ready`.
+    freed: u64,
     /// What ended, with its stamp (`serial` when it ended), in the order of
     /// the stamps.
     ended: VecDeque<(u64, Ended)>,
 }
 
-static ORDER: Mutex<Order> = Mutex::new(Order { serial: 0, live: BTreeSet::new(), ended: VecDeque::new() });
+static ORDER: Mutex<Order> = Mutex::new(Order::new());
 
 impl Order {
+    const fn new() -> Self {
+        Self { serial: 0, live: BTreeMap::new(), freed: 0, ended: VecDeque::new() }
+    }
+
+    fn oldest(&self) -> Option<u64> {
+        self.live.keys().next().copied()
+    }
+
     /// What may be given back now: what ended with a stamp below every
     /// live list's serial (no list that could have found it is live).
     fn ready(&mut self) -> Vec<Ended> {
-        let oldest = self.live.first().copied().unwrap_or(u64::MAX);
+        let oldest = self.oldest().unwrap_or(u64::MAX);
         let mut ready = Vec::new();
         while self.ended.front().is_some_and(|(stamp, _)| *stamp < oldest) {
             if let Some((_, ended)) = self.ended.pop_front() {
@@ -674,9 +688,17 @@ impl Order {
         if self.live.is_empty() {
             return Some(then);
         }
+        self.freed = self.serial;
         self.ended.push_back((self.serial, Ended::Freed(Freed(Some(then)))));
         None
     }
+}
+
+/// Snapshot only recordings blocking actual frees. A list that is merely
+/// old remains executable. Never call into a recording or drop it under ORDER.
+pub(crate) fn holding_freed() -> Vec<Arc<crate::list::Recording>> {
+    let order = ORDER.lock().unwrap_or_else(|e| e.into_inner());
+    order.live.range(..=order.freed).filter_map(|(_, rec)| rec.as_ref()?.upgrade()).collect()
 }
 
 /// What to do once no list live when it was let go is live still. Done at
@@ -782,7 +804,7 @@ fn retire_all(ended: impl IntoIterator<Item = Ended>) {
         // it: said once.)
         if order.ended.len() > WAITING_MOST {
             static ONCE: std::sync::Once = std::sync::Once::new();
-            let age = order.serial - order.live.first().copied().unwrap_or(order.serial);
+            let age = order.serial - order.oldest().unwrap_or(order.serial);
             ONCE.call_once(|| {
                 tracing::warn!(
                     waiting = order.ended.len(),
@@ -806,7 +828,7 @@ const WAITING_MOST: usize = 1 << 16;
 pub(crate) fn alias_waiters(heap: usize, candidates: &std::collections::HashSet<usize>) -> Option<[u64; 5]> {
     use windows::core::Interface;
     let order = ORDER.try_lock().ok()?;
-    let oldest = order.live.first().copied().unwrap_or(order.serial);
+    let oldest = order.oldest().unwrap_or(order.serial);
     let waiting = order.ended.len() as u64;
     let age = order.serial.saturating_sub(oldest);
     let mut matched = Vec::new();
@@ -845,12 +867,20 @@ impl Live {
     /// Its serial, given now if it is not live: the next of the count, its
     /// place among the live lists taken under the same lock.
     pub(crate) fn begin(&mut self) -> u64 {
+        self.begin_with(None)
+    }
+
+    pub(crate) fn begin_recording(&mut self, recording: &Arc<crate::list::Recording>) {
+        self.begin_with(Some(Arc::downgrade(recording)));
+    }
+
+    fn begin_with(&mut self, recording: Option<Weak<crate::list::Recording>>) -> u64 {
         if self.0 == 0 {
             let mut order = ORDER.lock().unwrap_or_else(|e| e.into_inner());
             order.serial += 1;
             self.0 = order.serial;
             let serial = self.0;
-            order.live.insert(serial);
+            order.live.insert(serial, recording);
         }
         self.0
     }
@@ -3755,7 +3785,7 @@ pub(crate) fn line(frames: f64) {
     );
     let (waiting, live, oldest, serial) = {
         let order = ORDER.lock().unwrap_or_else(|e| e.into_inner());
-        (order.ended.len(), order.live.len(), order.live.first().copied(), order.serial)
+        (order.ended.len(), order.live.len(), order.oldest(), order.serial)
     };
     let oldest = oldest.map_or_else(|| "none".to_owned(), |first| format!("made live {} lists ago", serial - first));
     static SERIAL_SEEN: AtomicU64 = AtomicU64::new(0);
@@ -5224,6 +5254,35 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn retiring_an_idle_front_never_expires_a_staged_view_reader() {
+        if run_isolated_with("descriptor::stage::tests::retiring_an_idle_front_never_expires_a_staged_view_reader", |cmd| {
+            cmd.env("LARP_HOLD_FREED", "1");
+        }) {
+            return;
+        }
+        let parked = crate::list::open_thin_for_test();
+        let mut reader = Live::default();
+        reader.begin();
+        let kept = fake_kept(0, None);
+        let view = Arc::downgrade(&kept);
+        retire(Ended::Kept(kept));
+        retire(Ended::Set(EndedSet { slots: vec![3], ..Default::default() }));
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = ran.clone();
+        after_live_lists(Box::new(move || flag.store(true, Release)));
+        crate::queue::present_for_test(64);
+        assert_eq!(ORDER.lock().unwrap().oldest(), Some(reader.serial()));
+        assert!(view.upgrade().is_some());
+        assert_eq!(SETS[3].load(Relaxed), 0);
+        assert!(!ran.load(Acquire));
+        reader.end();
+        assert!(view.upgrade().is_none());
+        assert_eq!(SETS[3].load(Relaxed), 1);
+        assert!(ran.load(Acquire));
+        drop(parked);
+    }
+
+    #[test]
     fn what_is_let_go_waits_for_the_lists_live_then_only() {
         let ran = Arc::new(AtomicU64::new(0));
         let then = || {
@@ -5232,16 +5291,16 @@ pub(super) mod tests {
                 ran.fetch_add(1, Relaxed);
             }) as Box<dyn FnOnce() + Send>
         };
-        let mut order = Order { serial: 0, live: BTreeSet::new(), ended: VecDeque::new() };
+        let mut order = Order::new();
         assert!(order.after_live(then()).is_some(), "nothing live: given back");
         assert!(order.ended.is_empty());
 
         order.serial = 1;
-        order.live.insert(1);
+        order.live.insert(1, None);
         assert!(order.after_live(then()).is_none());
         // A list made live later was recorded without it.
         order.serial = 2;
-        order.live.insert(2);
+        order.live.insert(2, None);
         assert!(order.ready().is_empty());
         assert_eq!(ran.load(Relaxed), 0);
         order.live.remove(&1);
@@ -5259,12 +5318,12 @@ pub(super) mod tests {
                 ran.fetch_add(1, Relaxed);
             }) as Box<dyn FnOnce() + Send>
         };
-        let mut order = Order { serial: 0, live: BTreeSet::new(), ended: VecDeque::new() };
+        let mut order = Order::new();
         order.serial = 1;
-        order.live.insert(1);
+        order.live.insert(1, None);
         assert!(order.after_live(then()).is_none());
         order.serial = 2;
-        order.live.insert(2);
+        order.live.insert(2, None);
         assert!(order.after_live(then()).is_none());
         // Ending the later list first must not release either entry.
         order.live.remove(&2);

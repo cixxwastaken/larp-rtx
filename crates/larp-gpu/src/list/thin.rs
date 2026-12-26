@@ -35,8 +35,8 @@
 //! ([`drain`]). The rewrite puts a null entry there for a moment.
 //!
 //! A method not written down here still works: its function reaches the
-//! list through `with_state` / `recording_host`, which wait until the stream so
-//! far is translated and give it the list of ours ([`for_external`]).
+//! list through [`for_external`], which waits until the stream so far is
+//! translated and guards the back until the call returns.
 //!
 //! `LARP_DEFER_LISTS=auto`: lists are written down, and whether threads of
 //! ours or the title's own translate them is tried and chosen while the
@@ -497,7 +497,7 @@ pub(super) struct Front {
     deferred_rr: bool,
     closed: bool,
     submitted: bool,
-    /// The recording has had its first call ([`Self::take_place`]).
+    /// The recording has had its first call that may name memory.
     placed: bool,
     /// Blocks [`allocate_upload`] handed out while nothing was recorded (the
     /// list closed): kept until the next reset, as without the deferral.
@@ -507,6 +507,23 @@ pub(super) struct Front {
 impl Drop for Front {
     fn drop(&mut self) {
         self.leave();
+    }
+}
+
+/// Only for words no translator took. A translated prefix has already
+/// handed its blocks to the back and consumed its snapshots and evaluates.
+fn discard_words(words: &[u64]) {
+    for (op, args) in commands(words) {
+        if op == UPLOAD {
+            // SAFETY: allocate_upload records each owned box exactly once.
+            unsafe { drop(Box::from_raw(args[0] as *mut Upload)) };
+        } else if op == COPY_TEXTURE_SNAPSHOT {
+            // SAFETY: copy_texture_region records each owned snapshot once.
+            unsafe { drop(Box::from_raw(args[0] as *mut HairCopySnapshot)) };
+        } else if op == RR_EVALUATE {
+            // SAFETY: defer_rr_evaluate records each owned call once.
+            unsafe { drop(Box::from_raw(args[0] as *mut RrEvaluate)) };
+        }
     }
 }
 
@@ -546,18 +563,7 @@ impl Front {
         }
         // Only this unfinished chunk is still ours. Handed-off chunks move
         // out of self.words and their uploads belong to the translator.
-        for (op, args) in commands(&self.words) {
-            if op == UPLOAD {
-                // SAFETY: allocate_upload records each owned box exactly once.
-                unsafe { drop(Box::from_raw(args[0] as *mut Upload)) };
-            } else if op == COPY_TEXTURE_SNAPSHOT {
-                // SAFETY: copy_texture_region records each owned snapshot once.
-                unsafe { drop(Box::from_raw(args[0] as *mut HairCopySnapshot)) };
-            } else if op == RR_EVALUATE {
-                // SAFETY: defer_rr_evaluate records each owned call once.
-                unsafe { drop(Box::from_raw(args[0] as *mut RrEvaluate)) };
-            }
-        }
+        discard_words(&self.words);
         self.words.clear();
         self.deferred_rr = false;
         self.clear_refs();
@@ -581,19 +587,29 @@ impl Front {
         self.put([RESET, pipeline as u64]);
     }
 
-    /// The recording's place in the order of lists ([`Recording::live`]), at
-    /// its first call, written down or made past the stream ([`for_external`]):
-    /// a list made or reset and not used names no memory. The title keeps such
-    /// lists for as long as it likes, and a place of theirs would keep all
-    /// that is freed meanwhile.
+    /// Begin before publishing the first call that may name freed memory.
+    /// A pooled list can stay open with just its setup indefinitely.
     #[cold]
     fn take_place(&mut self) {
         self.placed = true;
         if crate::vendor::hold_freed()
             && let Some(recording) = &self.recording
         {
-            held(&recording.live).begin();
+            recording.activity.store(activity_stamp(), Release);
+            held(&recording.live).begin_recording(recording);
         }
+    }
+
+    #[inline]
+    fn note(&mut self, op: u64) {
+        if !self.placed {
+            if names_memory(op) {
+                self.take_place();
+            }
+        } else if let Some(recording) = &self.recording {
+            recording.touch();
+        }
+        self.has_work |= !is_pure_state_op(op);
     }
 
     #[inline]
@@ -602,10 +618,7 @@ impl Front {
         if self.closed || self.recording.is_none() {
             return;
         }
-        if !self.placed && command[0] != RESET && command[0] != CLOSE {
-            self.take_place();
-        }
-        self.has_work |= !is_pure_state_op(command[0]);
+        self.note(command[0]);
         if carrier_breaker(command[0], &command[1..], write_waited)
             && let Some(recording) = &self.recording
         {
@@ -624,10 +637,7 @@ impl Front {
         if self.closed || self.recording.is_none() {
             return;
         }
-        if !self.placed {
-            self.take_place();
-        }
-        self.has_work |= !is_pure_state_op(op);
+        self.note(op);
         let at = self.words.len();
         self.words.push(0);
         self.words.extend_from_slice(args);
@@ -662,6 +672,12 @@ impl Front {
         let word_count = words.len() as u64;
         let schedule = {
             let mut inner = held(&recording.inner);
+            // Expiry won before publication. Leave the owned payloads for
+            // Front::leave, including upload memory still visible to the title.
+            if recording.activity.load(Acquire) == EXPIRED {
+                self.words = words;
+                return;
+            }
             inner.chunks.push(words);
             inner.advance_by(&recording.handed_words, word_count);
             inner.advance(&recording.handed);
@@ -705,6 +721,7 @@ impl Front {
         }
         self.closed = true;
         let Some(recording) = &self.recording else { return };
+        recording.touch();
         // RESET can emit a timestamp even before the first title command.
         // Decide before appending CLOSE, which could itself fill the chunk.
         if !self.has_work && !self.handed_any && !larp_tracy::ON && !crate::cardzones::times() {
@@ -2533,13 +2550,49 @@ pub(crate) struct Recording {
     placer: AtomicU64,
     /// When the title called for it to run ([`Called`]); none in a run without raw reflections.
     called: Option<Called>,
-    /// Its place in the order of lists from its first call written down or
-    /// made past the stream, where freed memory is held
+    /// Its place in the order of lists from its first memory reference,
+    /// written down or made past the stream, where freed memory is held
     /// (`crate::vendor::hold_freed`): the list of ours is live only once the
     /// calls are made on it, and a piece or resource they name may be released
     /// before. Translation hands it to that list ([`hand_live`]); one never
     /// submitted or elided ends it when dropped or marked empty.
     live: Mutex<crate::descriptor::stage::Live>,
+    /// Last activity in presented frames and monotonic milliseconds.
+    /// A touch, submission and expiry all compete for this same word.
+    activity: AtomicU64,
+}
+
+/// An idle front is still owned by the title. Revoke the recording before
+/// returning its memory: elapsed time alone never makes a Live safe to end.
+const IDLE_PRESENTS: u64 = 16;
+const IDLE_MS: u32 = 1_000;
+const EXPIRED: u64 = u64::MAX - 1;
+const UNWATCHED: u64 = u64::MAX;
+
+// Leave the high bit to the two terminal states. Either clock advancing
+// must invalidate an expiry CAS, even within a single presented frame.
+const FRAME_MASK: u64 = 0x7fff_ffff;
+
+#[inline]
+fn activity_stamp() -> u64 {
+    ((crate::queue::presented() & FRAME_MASK) << 32) | u64::from(crate::queue::recording_ms() as u32)
+}
+
+fn idle_since(last: u64, frame: u64, ms: u64) -> bool {
+    // Either counter can wrap. A touch newer than this present's snapshot
+    // looks more than half a counter ahead. Defer in that case.
+    let frames = frame.wrapping_sub(last >> 32) & FRAME_MASK;
+    let elapsed = (ms as u32).wrapping_sub(last as u32);
+    last < EXPIRED && (IDLE_PRESENTS..=FRAME_MASK / 2).contains(&frames) && (IDLE_MS..=u32::MAX / 2).contains(&elapsed)
+}
+
+pub(crate) fn retire_idle(frame: u64) {
+    if crate::vendor::hold_freed() {
+        let ms = crate::queue::recording_ms();
+        for recording in crate::descriptor::stage::holding_freed() {
+            recording.retire_idle(frame, ms);
+        }
+    }
 }
 
 /// When the title handed a recording to a queue, counted over all of them; 0 as long as it has not.
@@ -2577,6 +2630,10 @@ struct Inner {
     refs: Vec<usize>,
     /// It is among [`READY`] or being translated.
     scheduled: bool,
+    /// Calls made directly on the back after draining the stream.
+    external: usize,
+    /// The title can still write its upload blocks until reset.
+    expired_uploads: Vec<Vec<u8>>,
     /// The list of ours (0: none yet).
     back: usize,
     /// External calls need intermediate progress. Submitters only need CLOSE.
@@ -2693,7 +2750,72 @@ impl Recording {
             placer: AtomicU64::new(0),
             called: crate::rrraw::ever_armed().then(Called::default),
             live: Mutex::default(),
+            activity: AtomicU64::new(UNWATCHED),
         }
+    }
+
+    #[inline]
+    fn touch(&self) {
+        // Resample on contention so a delayed writer cannot move time back.
+        let _ = self.activity.fetch_update(AcqRel, Acquire, |last| {
+            if last >= EXPIRED {
+                return None;
+            }
+            let now = activity_stamp();
+            (now != last).then_some(now)
+        });
+    }
+
+    /// From here through placement, translation, wait cuts and flight the
+    /// ordinary list owners alone decide when to end the recording's Live.
+    fn submit(&self) -> bool {
+        self.activity.load(Acquire) == UNWATCHED || self.activity.fetch_update(
+            AcqRel, Acquire, |last| (last != EXPIRED).then_some(UNWATCHED),
+        ).is_ok()
+    }
+
+    fn retire_idle(&self, frame: u64, ms: u64) {
+        let last = self.activity.load(Acquire);
+        if !idle_since(last, frame, ms) {
+            return;
+        }
+        let (back, closed) = {
+            let mut inner = held(&self.inner);
+            // A translator clears scheduled just before handing Live to
+            // the back. Until done publishes that handoff it still owns it.
+            if inner.external != 0 || (inner.closed && !self.done()) {
+                return;
+            }
+            // Speculative work may sit queued indefinitely under a worker
+            // cap. Take it back only if it is still in READY. Otherwise a
+            // worker owns it. As at a chunk boundary, only try this lock.
+            let queued = if inner.scheduled {
+                let Ok(ready) = READY.try_lock() else { return };
+                let Some(index) = ready.queue.iter().position(|r| std::ptr::eq(&**r, self)) else { return };
+                Some((ready, index))
+            } else {
+                None
+            };
+            if self.activity.compare_exchange(last, EXPIRED, AcqRel, Acquire).is_err() {
+                return;
+            }
+            if let Some((mut ready, index)) = queued {
+                ready.queue.remove(index);
+                inner.scheduled = false;
+            }
+            self.abandoned.store(true, Release);
+            self.back_ptr.store(0, Release);
+            (std::mem::take(&mut inner.back), inner.closed)
+        };
+        // No more handovers, external calls or submissions can take this
+        // back. Settle an open part while its refs and Live still stand.
+        if back != 0 {
+            let uploads = std::mem::take(&mut super::locked_recording(back as This).uploads);
+            held(&self.inner).expired_uploads = uploads;
+            Self::return_back(self.kind, back, closed, true, &BACKS);
+        }
+        let live = std::mem::take(&mut *held(&self.live));
+        drop(live);
     }
 
     /// Remaining untranslated work for LPT (`largest_first`) scheduling:
@@ -2984,6 +3106,7 @@ impl Recording {
                     }
                     let done_words = done_chunk.len() as u64;
                     inner.finish_chunk(done_chunk);
+                    self.touch();
                     inner.advance_by(&self.translated_words, done_words);
                     inner.advance(&self.translated);
                     // Waking a submitter for each chunk makes it rescan a
@@ -3157,19 +3280,10 @@ impl Drop for Recording {
         self.retire_back(&BACKS);
         // A partial recording can still refer to its words while close flushes it.
         let inner = self.inner.get_mut().unwrap_or_else(|e| e.into_inner());
-        if inner.held {
-            // Held for a submission that never came: no thread took its
-            // words, so the blocks they name are still theirs to free.
-            for chunk in &inner.chunks {
-                for (op, args) in commands(chunk) {
-                    if op == UPLOAD {
-                        // SAFETY: allocate_upload records each owned box exactly once.
-                        unsafe { drop(Box::from_raw(args[0] as *mut Upload)) };
-                    } else if op == COPY_TEXTURE_SNAPSHOT {
-                        // SAFETY: copy_texture_region records each owned snapshot once.
-                        unsafe { drop(Box::from_raw(args[0] as *mut HairCopySnapshot)) };
-                    }
-                }
+        if inner.held || *self.activity.get_mut() == EXPIRED {
+            // Held for submission or taken back from the queue while idle.
+            for chunk in &inner.chunks[inner.finished..] {
+                discard_words(chunk);
             }
         }
         give_back(inner.take_all());
@@ -3181,28 +3295,31 @@ impl Recording {
     fn retire_back(&mut self, pools: &[Mutex<Vec<usize>>; 2]) {
         let inner = self.inner.get_mut().unwrap_or_else(|e| e.into_inner());
         if inner.back != 0 {
-            // FG inputs are keyed by the translated back, never the front.
-            // Its next RESET may now be arbitrarily far away if lists are
-            // elided. Retire abandoned inputs before pooling that back.
-            if *self.abandoned.get_mut() {
-                crate::dlssfg::discard_recording(inner.back as This);
-                super::discard_ray_distances(inner.back as This);
-            }
-            if !inner.closed {
-                // Left in the middle.
-                super::close(inner.back as This);
-            }
-            let most = if super::release_back(inner.back as This) { BACKS_PRISTINE_MOST } else { BACKS_MOST };
-            let pool = usize::from(compute_for(self.kind));
-            let keep = {
-                let mut backs = held(&pools[pool]);
-                (backs.len() < most).then(|| backs.push(inner.back)).is_some()
-            };
-            if !keep {
-                // SAFETY: `back_list` made it with `Box::into_raw`; nobody uses it.
-                unsafe { drop(Box::from_raw(inner.back as *mut List)) };
-            }
-            inner.back = 0;
+            Self::return_back(self.kind, std::mem::take(&mut inner.back), inner.closed, *self.abandoned.get_mut(), pools);
+        }
+    }
+
+    fn return_back(kind: u32, back: usize, closed: bool, abandoned: bool, pools: &[Mutex<Vec<usize>>; 2]) {
+        // FG inputs are keyed by the translated back, never the front.
+        // Its next RESET may now be arbitrarily far away if lists are
+        // elided. Retire abandoned inputs before pooling that back.
+        if abandoned {
+            crate::dlssfg::discard_recording(back as This);
+            super::discard_ray_distances(back as This);
+        }
+        if !closed {
+            // Left in the middle.
+            super::close(back as This);
+        }
+        let most = if super::release_back(back as This) { BACKS_PRISTINE_MOST } else { BACKS_MOST };
+        let pool = usize::from(compute_for(kind));
+        let keep = {
+            let mut backs = held(&pools[pool]);
+            (backs.len() < most).then(|| backs.push(back)).is_some()
+        };
+        if !keep {
+            // SAFETY: `back_list` made it with `Box::into_raw`; nobody uses it.
+            unsafe { drop(Box::from_raw(back as *mut List)) };
         }
     }
 }
@@ -3486,14 +3603,25 @@ fn hand_live(recording: &Recording, back: This) {
     super::hand_live(back, live);
 }
 
+/// An external caller can outlast a present even after the stream drained.
+pub(super) struct External(Arc<Recording>);
+
+impl Drop for External {
+    fn drop(&mut self) {
+        let mut inner = held(&self.0.inner);
+        self.0.touch();
+        inner.external -= 1;
+    }
+}
+
 /// The list of ours to use for `this` now, for a call made outside the
 /// stream (a method not written down, an upscaler's or a ray tracing
 /// build's recording): what was handed over before is translated first, so
 /// the call takes its place in order. `this` itself if it is not a title
 /// list written down; null if it has no recording.
-pub(crate) fn for_external(this: This) -> This {
+pub(super) fn for_external(this: This) -> (This, Option<External>) {
     if !is_front(this) {
-        return this;
+        return (this, None);
     }
     let recording = {
         let mut front = locked_front(this);
@@ -3501,7 +3629,15 @@ pub(crate) fn for_external(this: This) -> This {
         if !front.placed && !front.closed && front.recording.is_some() {
             front.take_place();
         }
-        if !front.closed && front.recording.is_some() {
+        let Some(recording) = front.recording.clone() else { return (std::ptr::null(), None) };
+        {
+            let mut inner = held(&recording.inner);
+            if recording.activity.load(Acquire) == EXPIRED {
+                return (std::ptr::null(), None);
+            }
+            inner.external += 1;
+        }
+        if !front.closed {
             front.handed_any = true;
         }
         if front.deferred_rr {
@@ -3509,15 +3645,14 @@ pub(crate) fn for_external(this: This) -> This {
             front.release_rr();
         }
         front.hand_over();
-        front.recording.clone()
+        recording
     };
-    let Some(recording) = recording else { return std::ptr::null() };
     // What is recorded outside the stream may leave the list of ours in a
     // state of its own, or key what it records by that list: it shares it
     // with no other recording ([`carriers`]).
     recording.solo.store(true, Relaxed);
     recording.wait(false);
-    recording.back()
+    (recording.back(), Some(External(recording)))
 }
 
 /// A call to make on the list of ours once its submission has come
@@ -4093,6 +4228,7 @@ impl Batch {
             for &l in lists {
                 if is_front(l)
                     && let Some(r) = &locked_front(l).recording
+                    && r.submit()
                     && !r.done()
                 {
                     priority.get_or_insert_with(Submission::begin);
@@ -4116,6 +4252,13 @@ impl Batch {
                 continue;
             }
             let mut front = locked_front(l);
+            if let Some(r) = &front.recording && !r.submit() {
+                static ONCE: std::sync::Once = std::sync::Once::new();
+                ONCE.call_once(|| tracing::warn!(
+                    "skipping a command list submitted after its idle recording was retired"
+                ));
+                continue;
+            }
             // Workers may take work while this loop closes the rest of the batch.
             if prioritize && let Some(r) = &front.recording && !r.done() {
                 priority.get_or_insert_with(Submission::begin);
@@ -4826,6 +4969,20 @@ const COPY_TEXTURE_SNAPSHOT: u64 = after(22);
 const RR_EVALUATE: u64 = after(23);
 
 struct HairCopySnapshot(Box<[u8]>);
+
+/// Separate from close elision. Heap and pipeline objects are retained
+/// explicitly. Setting heaps reads no staged slot (draw::State::bind takes
+/// its own Live before that lookup), and UPLOAD owns its block. Keep TABLE,
+/// root addresses, vertex/index buffers and unknown commands conservative.
+#[inline]
+const fn names_memory(op: u64) -> bool {
+    !matches!(op,
+        RESET | CLOSE | UPLOAD | VIEWPORTS | SCISSORS | BLEND_FACTOR | HEAPS
+        | COMPUTE_CONSTANTS | GRAPHICS_CONSTANTS | plain_op::COMPUTE_CONSTANT
+        | plain_op::GRAPHICS_CONSTANT | plain_op::STENCIL_REF | plain_op::DEPTH_BOUNDS
+        | plain_op::QUAD_MASK | plain_op::TOPOLOGY | plain_op::SET_PIPELINE
+    )
+}
 
 /// Only translation that can be discarded with a fresh, unshared back.
 /// RESET's initial pipeline is just stored. SET_PIPELINE logs first use,
@@ -9496,7 +9653,7 @@ mod elision_tests {
         let this: This = (&raw mut *list).cast_const().cast();
         assert_eq!(list_reset(this, this, std::ptr::null()), S_OK);
         // RT builds/copies and upscalers reach the back through this drain.
-        let back = for_external(this);
+        let (back, _call) = for_external(this);
         assert!(!back.is_null());
         let rec = {
             let f = locked_front(this);
@@ -11164,6 +11321,246 @@ mod order_tests {
         back
     }
 
+    fn freed_flag() -> Arc<AtomicBool> {
+        let freed = Arc::new(AtomicBool::new(false));
+        let told = freed.clone();
+        crate::descriptor::stage::after_live_lists(Box::new(move || told.store(true, Release)));
+        freed
+    }
+
+    #[test]
+    fn pooled_setup_holds_no_freed_memory() {
+        if run_with_hold_freed("list::thin::order_tests::pooled_setup_holds_no_freed_memory", "1") {
+            return;
+        }
+        let mut front = Front::default();
+        front.begin(0, NULL);
+        for op in [HEAPS, VIEWPORTS, SCISSORS, BLEND_FACTOR, COMPUTE_CONSTANTS, GRAPHICS_CONSTANTS] {
+            front.put_with(op, &[0, 0], &[]);
+        }
+        for op in [
+            plain_op::COMPUTE_CONSTANT, plain_op::GRAPHICS_CONSTANT, plain_op::STENCIL_REF,
+            plain_op::DEPTH_BOUNDS, plain_op::QUAD_MASK, plain_op::TOPOLOGY, plain_op::SET_PIPELINE,
+        ] {
+            front.put([op, 0, 0, 0]);
+        }
+        let upload = Box::new(Upload { block: vec![0; 64], place: 0, size: 64, _lifetime: None });
+        front.put([UPLOAD, Box::into_raw(upload) as u64]);
+        assert!(freed_flag().load(Acquire));
+        assert!(front.has_work, "the upload must still be translated");
+        front.put([TABLE, 0, 0, 0]);
+        let table = freed_flag();
+        assert!(!table.load(Acquire));
+        front.begin(0, NULL);
+        assert!(table.load(Acquire));
+        front.put_with(VERTEX_BUFFERS, &[0, 1], &[&[0; 16]]);
+        assert!(!freed_flag().load(Acquire));
+    }
+
+    #[test]
+    fn active_recording_and_its_submission_keep_concurrent_frees_held() {
+        if run_with_hold_freed(
+            "list::thin::order_tests::active_recording_and_its_submission_keep_concurrent_frees_held", "1",
+        ) {
+            return;
+        }
+        let mut front = Front::default();
+        front.begin(0, NULL);
+        front.put([plain_op::DRAW, 3, 1, 0, 0]);
+        let freed = std::thread::spawn(freed_flag).join().unwrap();
+        crate::queue::present_for_test(3);
+        assert!(!freed.load(Acquire));
+        front.put_with(TARGETS, &[0, 0, 0], &[]);
+        crate::queue::present_for_test(IDLE_PRESENTS - 1);
+        assert!(!freed.load(Acquire), "activity renewed the window");
+        let recording = front.recording.as_ref().unwrap();
+        assert!(recording.submit());
+        let mut back = back_with_stub();
+        let ptr = (&raw mut *back).cast_const().cast();
+        hand_live(recording, ptr);
+        crate::queue::present_for_test(4 * IDLE_PRESENTS);
+        assert!(!freed.load(Acquire), "a submission never ages out");
+        super::super::tables_done(&[ptr]);
+        assert!(freed.load(Acquire));
+    }
+
+    #[test]
+    fn expiry_waits_for_translation_and_retires_the_transferred_place() {
+        if run_with_hold_freed(
+            "list::thin::order_tests::expiry_waits_for_translation_and_retires_the_transferred_place", "1",
+        ) {
+            return;
+        }
+        let mut front = Front::default();
+        front.begin(0, NULL);
+        front.put([plain_op::DRAW, 3, 1, 0, 0]);
+        let recording = front.recording.as_ref().unwrap();
+        let mut back = back_with_stub();
+        back.recorded.get_mut().unwrap().uploads.push(vec![42]);
+        let back = Box::into_raw(back) as This;
+        {
+            let mut inner = held(&recording.inner);
+            inner.back = back as usize;
+            inner.scheduled = true;
+        }
+        let freed = freed_flag();
+        crate::queue::present_for_test(IDLE_PRESENTS);
+        assert!(!freed.load(Acquire));
+        {
+            let mut inner = held(&recording.inner);
+            inner.closed = true;
+            inner.scheduled = false;
+        }
+        crate::queue::present_for_test(1);
+        assert!(!freed.load(Acquire), "handoff still in progress");
+        hand_live(recording, back);
+        recording.done.store(true, Release);
+        crate::queue::present_for_test(1);
+        assert!(freed.load(Acquire));
+        assert!(!recording.submit());
+        assert!(recording.back().is_null());
+        assert_eq!(held(&recording.inner).expired_uploads, [vec![42]]);
+    }
+
+    #[test]
+    fn queued_idle_recording_discards_only_untranslated_payloads() {
+        if run_with_hold_freed(
+            "list::thin::order_tests::queued_idle_recording_discards_only_untranslated_payloads", "1",
+        ) {
+            return;
+        }
+        let mut front = Front::default();
+        front.begin(0, NULL);
+        let owner = Arc::new(());
+        let upload = || Box::new(Upload { block: vec![0; 64], place: 0, size: 64, _lifetime: Some(owner.clone()) });
+        front.put([UPLOAD, Box::into_raw(upload()) as u64]);
+        front.put([plain_op::DRAW, 3, 1, 0, 0]);
+        let recording = front.recording.clone().unwrap();
+        held(&recording.inner).scheduled = true;
+        front.hand_over();
+        assert!(recording.run(false).is_none());
+        assert_eq!(Arc::strong_count(&owner), 1);
+        front.put([UPLOAD, Box::into_raw(upload()) as u64]);
+        held(&recording.inner).scheduled = true;
+        front.hand_over();
+        {
+            let inner = held(&recording.inner);
+            assert_eq!((inner.finished, inner.chunks.len()), (1, 2));
+        }
+        held(&READY).queue.push_back(recording);
+        let freed = freed_flag();
+        crate::queue::present_for_test(IDLE_PRESENTS);
+        assert!(freed.load(Acquire));
+        assert!(held(&READY).queue.is_empty());
+        assert_eq!(Arc::strong_count(&owner), 2, "upload still belongs to the title");
+        front.begin(0, NULL);
+        assert_eq!(Arc::strong_count(&owner), 1);
+    }
+
+    #[test]
+    fn an_external_call_keeps_the_back_until_it_returns() {
+        if run_with_hold_freed("list::thin::order_tests::an_external_call_keeps_the_back_until_it_returns", "1") {
+            return;
+        }
+        let mut list = boxed(0, NULL, Made::Front);
+        let this = (&raw mut *list).cast_const().cast();
+        assert_eq!(list_reset(this, this, NULL), S_OK);
+        let (back, call) = for_external(this);
+        assert!(!back.is_null());
+        let freed = freed_flag();
+        std::thread::spawn(|| crate::queue::present_for_test(2 * IDLE_PRESENTS)).join().unwrap();
+        assert!(!freed.load(Acquire));
+        drop(call);
+        crate::queue::present_for_test(IDLE_PRESENTS - 1);
+        assert!(!freed.load(Acquire));
+        crate::queue::present_for_test(1);
+        assert!(freed.load(Acquire));
+        assert!(for_external(this).0.is_null());
+        assert!(submitted(&[this]).is_empty());
+    }
+
+    #[test]
+    fn an_old_recording_after_the_free_can_still_run() {
+        if run_with_hold_freed("list::thin::order_tests::an_old_recording_after_the_free_can_still_run", "1") {
+            return;
+        }
+        let mut earlier = Front::default();
+        earlier.begin(0, NULL);
+        earlier.put([plain_op::DRAW, 3, 1, 0, 0]);
+        let freed = freed_flag();
+        let mut list = boxed(0, NULL, Made::Front);
+        let this = (&raw mut *list).cast_const().cast();
+        assert_eq!(list_reset(this, this, NULL), S_OK);
+        draw(this, 3, 1, 0, 0);
+        assert_eq!(list_close(this), S_OK);
+        crate::queue::present_for_test(2 * IDLE_PRESENTS);
+        assert!(freed.load(Acquire));
+        assert_eq!(submitted(&[this]).len(), 1, "age alone must not invalidate a later list");
+    }
+
+    #[test]
+    fn idle_clocks_wrap_without_mistaking_a_newer_touch_for_old_work() {
+        let last = (FRAME_MASK << 32) | u64::from(u32::MAX);
+        assert!(!idle_since(last, 14, 999));
+        assert!(!idle_since(last, 15, 998));
+        assert!(idle_since(last, 15, 999));
+        assert!(!idle_since(last, FRAME_MASK - 1, 999));
+        assert!(!idle_since(last, 15, u64::from(u32::MAX) - 1));
+        assert!(!idle_since(EXPIRED, 32, 2_000));
+        assert!(!idle_since(UNWATCHED, 32, 2_000));
+    }
+
+    #[test]
+    fn fast_presents_preserve_a_delayed_submission_until_both_limits_pass() {
+        if run_with_hold_freed(
+            "list::thin::order_tests::fast_presents_preserve_a_delayed_submission_until_both_limits_pass", "1",
+        ) {
+            return;
+        }
+        let mut list = boxed(0, NULL, Made::Front);
+        let this = (&raw mut *list).cast_const().cast();
+        assert_eq!(list_reset(this, this, NULL), S_OK);
+        draw(this, 3, 1, 0, 0);
+        let delayed = freed_flag();
+        crate::queue::present_fast_for_test(32, 200);
+        assert!(!delayed.load(Acquire));
+        assert_eq!(list_close(this), S_OK);
+        assert_eq!(submitted(&[this]).len(), 1, "the delayed list must still run");
+
+        assert_eq!(list_reset(this, this, NULL), S_OK);
+        draw(this, 3, 1, 0, 0);
+        let parked = freed_flag();
+        // Even a second call in the same frame restarts the time window.
+        crate::queue::present_fast_for_test(0, 800);
+        draw(this, 3, 1, 0, 0);
+        crate::queue::present_fast_for_test(16, 999);
+        assert!(!parked.load(Acquire));
+        crate::queue::present_fast_for_test(1, 1);
+        assert!(parked.load(Acquire));
+        assert!(submitted(&[this]).is_empty());
+    }
+
+    #[test]
+    fn parked_recording_releases_freed_memory_before_reset() {
+        if run_with_hold_freed("list::thin::order_tests::parked_recording_releases_freed_memory_before_reset", "1") {
+            return;
+        }
+        let mut list = boxed(0, NULL, Made::Front);
+        let this = (&raw mut *list).cast_const().cast();
+        assert_eq!(list_reset(this, this, NULL), S_OK);
+        draw(this, 3, 1, 0, 0);
+        locked_front(this).close_holding(Some(64));
+        let freed = freed_flag();
+        crate::queue::present_for_test(15);
+        assert!(!freed.load(Acquire));
+        crate::queue::present_for_test(1);
+        assert!(freed.load(Acquire));
+        assert!(submitted(&[this]).is_empty(), "a late submission must never run against recycled memory");
+        assert_eq!(list_reset(this, this, NULL), S_OK);
+        draw(this, 3, 1, 0, 0);
+        assert!(!freed_flag().load(Acquire));
+    }
+
     /// Freed memory a buffered call names is held from the call on, through
     /// the list of ours it is made on later, until that list has run.
     #[test]
@@ -11239,7 +11636,7 @@ mod order_tests {
             held(&recording.inner).back = Box::into_raw(back) as usize;
             assert_eq!(held(&recording.live).serial(), 0, "made and not used");
         }
-        assert!(!for_external(this).is_null());
+        assert!(!for_external(this).0.is_null());
         {
             let front = list.thin.get_mut().unwrap();
             let recording = front.recording.as_ref().unwrap();

@@ -2854,6 +2854,34 @@ mod held_tests {
     }
 
     #[test]
+    fn a_parked_recording_releases_units_after_the_last_running_submission() {
+        if run_with_hold_freed(
+            "pieces::held_tests::a_parked_recording_releases_units_after_the_last_running_submission", "1",
+        ) {
+            return;
+        }
+        setup_table();
+        let (first, span) = place();
+        let parked = crate::list::open_thin_for_test();
+        release_piece(first);
+        crate::queue::present_for_test(15);
+        drain_settle();
+        assert_eq!(state().as_ref().unwrap().held.len(), 1);
+        assert_ne!(place().0, first);
+        test_mark_submission_started(1);
+        crate::queue::present_for_test(1);
+        drain_settle();
+        assert!(state().as_ref().unwrap().held.is_empty());
+        assert_eq!(state().as_ref().unwrap().resting.front().map(|r| r.0), Some(1));
+        assert!(span.upgrade().is_some());
+        assert_ne!(place().0, first);
+        test_finish_submission(1);
+        assert_eq!(place().0, first);
+        assert!(span.upgrade().is_none());
+        drop(parked);
+    }
+
+    #[test]
     fn a_pieces_units_stay_until_the_lists_recorded_before_its_release_have_ended() {
         if run_with_hold_freed(
             "pieces::held_tests::a_pieces_units_stay_until_the_lists_recorded_before_its_release_have_ended",

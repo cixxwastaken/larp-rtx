@@ -216,7 +216,7 @@ fn with_back_state(back: &mut Recorded, f: impl FnOnce(&crate::host::HostList, &
 /// is a host GPU.
 pub(crate) fn with_state(this: This, f: impl FnOnce(&crate::host::HostList, &mut crate::draw::State)) {
     // A title list written down: the list of ours, its stream translated so far.
-    let this = thin::for_external(this);
+    let (this, _call) = thin::for_external(this);
     if this.is_null() {
         return;
     }
@@ -287,21 +287,21 @@ impl std::ops::Deref for Borrowed {
     }
 }
 
-/// A recording method borrows only until its next call on this list.
+/// Called on direct lists and translator backs. External callers must
+/// drain a thin front and keep the guard for the whole borrow.
 #[inline]
 fn recording_host<'a>(this: This) -> Option<&'a crate::host::HostList> {
-    let this = thin::for_external(this);
-    if this.is_null() {
+    if this.is_null() || thin::is_front(this) {
         return None;
     }
-    // SAFETY: the sole recorder owns the back after for_external drains it.
+    // SAFETY: the sole recorder owns the back.
     unsafe { recording(this) }.host.as_deref().map(std::ops::Deref::deref)
 }
 
 /// Queue diagnostics can overlap a detach by another queue.
 #[cfg(any(test, feature = "diagnostics"))]
 pub(crate) fn host_list(this: This) -> Option<Borrowed> {
-    let this = thin::for_external(this);
+    let (this, _call) = thin::for_external(this);
     if this.is_null() {
         return None;
     }
@@ -362,7 +362,7 @@ pub(crate) fn with_recording<R>(
     f: impl FnOnce(&crate::host::HostList, &mut crate::draw::State) -> R,
 ) -> Option<R> {
     // A title list written down (its table is not one of the two below): the list of ours.
-    let this = if this.is_null() { this } else { thin::for_external(this) };
+    let (this, _call) = thin::for_external(this);
     if this.is_null() {
         return None;
     }
@@ -1231,7 +1231,7 @@ extern "system" fn list_type(this: This) -> u32 {
 }
 extern "system" fn close(this: This) -> HRESULT {
     let _zone = larp_tracy::zone!("list: close");
-    let this = thin::for_external(this);
+    let (this, _call) = thin::for_external(this);
     if !this.is_null() {
         // SAFETY: the title passes one of our lists; closed on its recording thread.
         let list = unsafe { recording(this) };
@@ -2190,6 +2190,7 @@ pub(crate) fn copy_into_block(
     footprint: windows::Win32::Graphics::Direct3D12::D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
 ) -> bool {
     use windows::Win32::Graphics::Direct3D12::*;
+    let (this, _call) = thin::for_external(this);
     let (Some(list), Some(copy)) = (recording_host(this), crate::resource::host_copy(resource)) else {
         return false;
     };
@@ -3220,7 +3221,7 @@ extern "system" fn execute_indirect(
 ) {
     count_draw();
     // A title list written down: the list of ours, its stream translated so far.
-    let this = thin::for_external(this);
+    let (this, _call) = thin::for_external(this);
     // SAFETY: the sole recorder owns this list, with nothing left to translate.
     let back = (!this.is_null()).then(|| unsafe { recording(this) });
     execute_indirect_back(
@@ -3650,7 +3651,7 @@ pub use thin::{
     update_dstorage_pressure,
 };
 pub use thin::dstorage_backlog;
-pub(crate) use thin::{Called, DetileQueued, WorkerSlot, defer_rr_evaluate, inline_compile, is_front, pack_owner, rr_early, translating, unpack_owner};
+pub(crate) use thin::{Called, DetileQueued, Recording, WorkerSlot, defer_rr_evaluate, inline_compile, is_front, pack_owner, retire_idle, rr_early, translating, unpack_owner};
 
 /// Configured Windows priority of the list translators, without starting them.
 pub fn translator_priority() -> i32 {
@@ -3927,6 +3928,15 @@ mod legacy_tests {
 
 #[cfg(test)]
 mod wait_tests;
+
+#[cfg(test)]
+pub(crate) fn open_thin_for_test() -> impl Sized {
+    let mut list = boxed(0, std::ptr::null(), Made::Front);
+    list.thin.get_mut().unwrap().begin(0, std::ptr::null());
+    // Drain RESET and take the external call's place, even without a device.
+    with_state((&raw mut *list).cast_const().cast(), |_, _| {});
+    list
+}
 
 #[cfg(test)]
 pub(crate) fn release_back_for_test(state: &mut Box<crate::draw::State>) {
