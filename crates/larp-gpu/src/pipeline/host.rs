@@ -791,13 +791,17 @@ impl InlinePlan {
     }
 }
 
-/// Whether the records of [`ended_entries`] get views with an end: on unless
-/// `LARP_HIT_RECORD_ENDS=0` (or another off word).
+/// Whether the records of [`ended_entries`] get views with an end: off unless
+/// `LARP_HIT_RECORD_ENDS=1` (or another on word). Off by default until it is
+/// seen working in the game: its device test fails at its own control here.
 ///
 /// Adapted from LarpCity `#1150` (`gamingwithhomie`, idea: `ZakME (clubsandwich)`,
 /// `GPL-3.0-or-later`).
 fn parse_hit_record_ends(raw: Option<&std::ffi::OsStr>) -> bool {
-    crate::perf_flags::default_on_flag(raw.map(|v| v.to_string_lossy()).as_deref())
+    let raw = raw.map(|v| v.to_string_lossy());
+    raw.as_deref().map(str::trim).is_some_and(|v| {
+        ["1", "on", "true", "yes"].iter().any(|on| v.eq_ignore_ascii_case(on))
+    })
 }
 
 fn hit_record_ends() -> bool {
@@ -4168,12 +4172,23 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn hit_record_ends_switch_is_on_by_default_and_turns_off_on_off_words() {
+    fn hit_record_ends_switch_is_off_by_default_and_turns_on_on_on_words() {
         use std::ffi::OsStr;
-        for raw in [None, Some(""), Some("  "), Some("1"), Some("on"), Some("TRUE"), Some(" yes "), Some("garbage")] {
+        for raw in [Some("1"), Some("on"), Some("TRUE"), Some(" yes "), Some("1\r")] {
             assert!(parse_hit_record_ends(raw.map(OsStr::new)), "{raw:?}");
         }
-        for raw in [Some("0"), Some("off"), Some("OFF"), Some(" false "), Some("No"), Some("0\r")] {
+        let off = [
+            None,
+            Some(""),
+            Some("  "),
+            Some("0"),
+            Some("off"),
+            Some("OFF"),
+            Some(" false "),
+            Some("No"),
+            Some("garbage"),
+        ];
+        for raw in off {
             assert!(!parse_hit_record_ends(raw.map(OsStr::new)), "{raw:?}");
         }
     }
