@@ -9039,7 +9039,7 @@ impl State {
             // SAFETY: an open list and a live pipeline. A PSO's first bind is
             // not run on two threads at once (`FirstBind`, #2624).
             let set_pipeline = || {
-                first_bind.run(pso.as_raw() as usize, || unsafe { l.SetPipelineState(pso) })
+                first_bind.run(pso.as_raw() as usize, &p.name, || unsafe { l.SetPipelineState(pso) })
             };
             if let Some(trace) = &p.bind_trace {
                 let (bind, elapsed_us) = if compute {
