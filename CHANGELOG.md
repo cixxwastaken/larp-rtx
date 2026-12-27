@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.5.2 - News tab and live notices
+
+**Updating from 0.5.1:** use **Settings → Launcher → Version** in the launcher, or install `LarpRTX-Setup.exe` over your current install. Saves, settings and the shader cache are kept.
+
+### News and notices in the launcher
+
+- **A News tab** at the end of the tab row shows news, tips and known issues from the LarpRTX team, newest first. A dot on the tab means there is something you haven't read.
+- **Notices without an update:** the team can now post a short banner, a note in the corner or a one-time message to the launcher, for example about a known issue, without shipping a new version. Banners close with ✕, and a message's button can take you straight to the page or setting it is about.
+- Messages can be aimed at the PCs they matter for, such as a tip shown only on cards with enough video memory. That check happens on your PC; nothing about it is sent.
+- **What it sends:** the launcher reads one file from GitHub when it starts and every few minutes. The request carries no cookies, no launcher version and nothing about you or your PC.
+- Links in messages open only on the LarpRTX GitHub, Fluxer, Discord and NVIDIA sites.
+- Popups wait until the game, an install or an update has finished, and notes in the corner wait until the launcher is on screen. Animations follow your system's reduce-motion setting.
+- **Turn it off** under **Settings → Launcher → News and messages**. Off means no checks and nothing shown.
+
+### Performance reports
+
+- If you share performance reports, they now also say **which frame generation actually ran** (off, DLSS, FSR or XeSS, and its multiplier), not only what the setting asked for.
+- **Time spent in other windows is left out:** while the game is in the background (for example minimized, or with another window in front), its frame times no longer count, so menus and alt-tabbed time don't skew the figures. The report says how many minutes were left out.
+- Nothing else about reports changes: they are still only sent if you said yes, and are private and never published.
+
 ## 0.5.1 - Performance reports and stability fixes
 
 **Updating from 0.5.0:** use **Settings → Launcher → Version** in the launcher, or install `LarpRTX-Setup.exe` over your current install. Saves, settings and the shader cache are kept.
