@@ -325,6 +325,62 @@ mod tests {
         assert_eq!(json["settings"]["upscaler"], "dlss");
     }
 
+    fn key_paths(value: &serde_json::Value, path: &str, out: &mut Vec<String>) {
+        if let Some(object) = value.as_object() {
+            for (key, inner) in object {
+                let here = format!("{path}{key}");
+                key_paths(inner, &format!("{here}."), out);
+                out.push(here);
+            }
+        }
+    }
+
+    #[test]
+    fn a_full_report_has_exactly_the_workers_fixture_keys() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../telemetry/tests/fixtures/report-full.json"
+        ))
+        .unwrap();
+        let hw = hardware();
+        let settings = Settings::capture(&Config::default(), &values(&[("upscaler", "dlss")]), &hw);
+        let figures = Summary {
+            frame_generation_ran: "dlss",
+            frame_generation_multiplier: Some(2),
+            background_minutes: Some(1.5),
+            ..summary()
+        };
+        let report = build(
+            &"a".repeat(32),
+            Some("b123".into()),
+            &hw,
+            settings,
+            figures,
+            Some(8_325_693_440),
+            true,
+            false,
+        );
+        let json = serde_json::to_value(&report).unwrap();
+        let (mut ours, mut theirs) = (Vec::new(), Vec::new());
+        key_paths(&json, "", &mut ours);
+        key_paths(&fixture, "", &mut theirs);
+        for key in &ours {
+            assert!(theirs.contains(key), "{key} is not in the Worker's fixture");
+        }
+        let session = |paths: &[String]| {
+            let mut s: Vec<String> = paths
+                .iter()
+                .filter(|p| p.starts_with("session."))
+                .cloned()
+                .collect();
+            s.sort();
+            s
+        };
+        assert_eq!(session(&ours), session(&theirs));
+        assert_eq!(json["session"]["frameGenerationRan"], "dlss");
+        assert_eq!(json["session"]["frameGenerationMultiplier"], 2);
+        assert_eq!(json["session"]["backgroundMinutes"], 1.5);
+    }
+
     #[test]
     fn report_never_carries_paths_names_or_mods() {
         let mut config = Config::default();

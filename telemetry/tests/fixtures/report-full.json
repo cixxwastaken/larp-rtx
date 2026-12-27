@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "installId": "0123456789abcdef0123456789abcdef",
+  "launcher": "0.5.2",
+  "build": "b123",
+  "hardware": {
+    "gpu": "NVIDIA GeForce RTX 5070",
+    "gpuVendor": "nvidia",
+    "vramMb": 12227,
+    "driver": "617.70",
+    "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+    "logicalCores": 32,
+    "ramGb": 32,
+    "os": "Windows 11 26100"
+  },
+  "settings": {
+    "display": "2560x1440",
+    "console": "series-x",
+    "resolution": "auto",
+    "upscaler": "dlss",
+    "upscalerMode": "quality",
+    "rt": "hardware",
+    "rayReconstruction": "on",
+    "frameRate": "60",
+    "frameGeneration": "2x",
+    "vsync": false,
+    "asyncCompute": true
+  },
+  "session": {
+    "minutes": 42.5,
+    "fpsAvg": 58.1,
+    "low1pctEst": 41.3,
+    "frameMsMedian": 16.6,
+    "frameMsP95": 21.0,
+    "frameMsP99": 24.2,
+    "frameMsLongest": 88.0,
+    "frameGenerationRan": "dlss",
+    "frameGenerationMultiplier": 2,
+    "backgroundMinutes": 1.5,
+    "vramPeakMb": 7940,
+    "cleanExit": true,
+    "mods": false
+  }
+}

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { readFileSync } from 'node:fs'
 import worker, { validate } from '../worker.js'
 
 // A stand-in for D1 that keeps rows in memory and records every statement.
@@ -147,4 +148,20 @@ test('scheduled deletes rows older than 180 days', async () => {
   const env = { DB: database() }
   await worker.scheduled({}, env, { waitUntil() {} })
   assert.ok(env.DB.statements.some(s => s.sql.includes("DELETE FROM reports WHERE day < date('now', '-180 days')")))
+})
+
+const full = JSON.parse(readFileSync(new URL('./fixtures/report-full.json', import.meta.url), 'utf8'))
+const withSession = session => report({ session: { ...report().session, ...session } })
+
+test('accepts the 0.5.1 shape and the full shape', () => {
+  assert.ok(validate(report()).ok)
+  const checked = validate(full)
+  assert.ok(checked.ok, checked.reason)
+  assert.deepEqual(checked.clean, full)
+})
+
+test('refuses bad frame generation and background values', () => {
+  for (const session of [{ frameGenerationRan: 'turbo' }, { frameGenerationRan: 'DLSS' }, { frameGenerationMultiplier: 5 },
+    { frameGenerationMultiplier: 1 }, { frameGenerationMultiplier: 1.5 }, { backgroundMinutes: -1 }, { backgroundMinutes: 1441 }])
+    assert.equal(validate(withSession(session)).ok, false, JSON.stringify(session))
 })
