@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "messages": [
+    {
+      "id": "2026-12-28-ps5-pro-tip",
+      "kind": "banner",
+      "title": "Tried the PS5 Pro preset yet?",
+      "text": "Sharper picture and more detail on cards with 12 GB or more.",
+      "button": { "label": "Show me", "go": "setting", "target": "preset" },
+      "when": { "from": "2026-12-28", "until": "2027-01-31", "launcher": ">=0.5.2", "preset": ["series-s", "series-x"], "vramGbAtLeast": 12 },
+      "translations": { "de": { "title": "Schon das PS5-Pro-Preset probiert?", "button": "Zeigen" } }
+    },
+    {
+      "id": "2026-12-28-community",
+      "kind": "news",
+      "date": "2026-12-28",
+      "title": "Join the community",
+      "text": "Talk to other players on [Fluxer](https://fluxer.gg/pyn9buDF).",
+      "button": { "label": "Releases", "go": "link", "target": "releases" }
+    }
+  ]
+}

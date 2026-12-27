@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "messages": [
+    { "id": "Bad ID", "kind": "banner", "title": "x" },
+    { "id": "confetti", "kind": "confetti", "title": "x" },
+    { "id": "link", "kind": "banner", "title": "x", "button": { "label": "Go", "go": "link", "target": "https://evil.example/" } },
+    { "id": "inline", "kind": "news", "title": "x", "text": "See [here](https://evil.example/)." }
+  ]
+}
