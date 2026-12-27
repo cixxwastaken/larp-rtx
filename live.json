@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "messages": [
+    {
+      "id": "2026-12-27-save-load-banner",
+      "kind": "banner",
+      "tone": "warning",
+      "title": "Seeing \"couldn't load save\"? Don't panic, your save is fine.",
+      "text": "It's a known timing issue on a cold start, usually the first launch in a while. Ironically, the fix is to close the game and open it again until it loads.",
+      "button": { "label": "Read more", "go": "tab", "target": "News" }
+    },
+    {
+      "id": "2026-12-27-save-load-news",
+      "kind": "news",
+      "tone": "warning",
+      "date": "2026-12-27",
+      "title": "Known issue: \"couldn't load save\"",
+      "text": "**Don't panic: your save isn't corrupted.** When a load fails, nothing is written to your save files, and the very same files load fine on the next try.\n\nWe believe it's a timing problem when the game starts cold, most often the first launch after the PC or game hasn't run for a while. The game reads the save before everything it needs has finished starting up.\n\n**The fix, ironically, is to open the game again.** Close it and start it again until the save loads, which is usually on the first or second retry. We're working on a proper fix."
+    }
+  ]
+}
