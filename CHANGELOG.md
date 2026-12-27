@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.5.1 - Performance reports and stability fixes
+
+**Updating from 0.5.0:** use **Settings → Launcher → Version** in the launcher, or install `LarpRTX-Setup.exe` over your current install. Saves, settings and the shader cache are kept.
+
+### Performance reports (you choose)
+
+- **The launcher asks once** whether it may send a short performance report after each play session of 5 minutes or more. Nothing is collected or sent unless you say yes, and **No thanks** is the default. Closing the question counts as no.
+- **What a report holds:** your graphics card, processor, memory and Windows version; the main graphics settings; how smoothly the game ran (average frame rate, 1% lows and frame times); the peak video memory used; and a random install number the launcher makes, so reports from one PC can be told apart. **Show an example report** in the question shows exactly what your PC would send.
+- **What is never sent:** names, folder paths, saves or your list of mods. Your network address is never stored.
+- **Turn it off any time** under **Settings → Launcher → Share performance reports**. Turning it off deletes the install number.
+- The reports are only for finding problems on different hardware. They are private and never published.
+- The launcher reads the game's own log for this, so the game runs exactly the same whether you say yes or no.
+
+### Fixes
+
+- **Cold starts:** a finished pipeline that a draw is waiting for is now handed over before it is saved to the cache, instead of waiting behind the cache writer for up to five seconds. This removes most dropped or missing draws while the shader cache is still being built.
+- **Graphics cards that are nearly full** keep the game's main graphics heap in video memory, so Windows no longer moves it to system memory. `LARP_RESIDENCY_TITLE_HEAP=0` turns this off.
+- **Explosions:** the sprite particle pass that ended two GPU crashes is now held to the card's limits.
+- **Storage reads on 13 to 16 thread processors and hybrids with 4 to 7 E-cores** no longer stall behind busy cores, which caused freezes while driving. `LARP_DSTORAGE_ECORES=1` binds the readers to the E-cores again.
+- **Memory is given back sooner:** idle upload space, command lists, texture streaming queues, read-back holds and storage scratch space are reclaimed once they are no longer used.
+- **Stale data:** buffer views are refreshed after a copy is cut, padded views read from the right copy, and ray-tracing returns from before a pool drain are dropped.
+- **Fewer hard stops:** the game keeps running when Windows refuses a new thread, a task queued while its port closes still runs, and the title-screen kind lookup answers instead of failing.
+- **Draws get half of the command-list slots,** so a busy frame no longer runs out of them.
+- **The update check** shows the latest release's details and links again when you are already up to date.
+- **Benchmark kits** that ask for exact shader math or for draws to wait for their pipelines now get them.
+- A ported fix for ray-hit lookups (`LARP_HIT_RECORD_ENDS`) is **off by default** until it is seen working on a GPU. `LARP_HIT_RECORD_ENDS=1` turns it on.
+
 ## 0.5.0 - A new LarpRTX
 
 **LarpRTX 0.5.0 is a new foundation, not just the next version.** LarpRTX is now built on the code base of a popular discontinued project, with LarpRTX's own work carried over on top of it. It replaces the LarpCity base that every earlier LarpRTX release used.
