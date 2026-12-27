@@ -7,7 +7,11 @@
       "tone": "warning",
       "title": "Seeing \"couldn't load save\"? Don't panic, your save is fine.",
       "text": "It's a known timing issue on a cold start, usually the first launch in a while. Ironically, the fix is to close the game and open it again until it loads.",
-      "button": { "label": "Read more", "go": "tab", "target": "News" }
+      "button": {
+        "label": "Read more",
+        "go": "tab",
+        "target": "News"
+      }
     },
     {
       "id": "2026-12-27-save-load-news",
@@ -16,6 +20,19 @@
       "date": "2026-12-27",
       "title": "Known issue: \"couldn't load save\"",
       "text": "**Don't panic: your save isn't corrupted.** When a load fails, nothing is written to your save files, and the very same files load fine on the next try.\n\nWe believe it's a timing problem when the game starts cold, most often the first launch after the PC or game hasn't run for a while. The game reads the save before everything it needs has finished starting up.\n\n**The fix, ironically, is to open the game again.** Close it and start it again until the save loads, which is usually on the first or second retry. We're working on a proper fix."
+    },
+    {
+      "id": "2026-12-28-amd-experimental-news",
+      "kind": "news",
+      "tone": "info",
+      "date": "2026-12-28",
+      "title": "AMD Radeon support is here (experimental)",
+      "text": "LarpRTX now runs on **AMD Radeon RX 6000 cards and newer** (RDNA 2 and up) with **8 GB of video memory or more**.\n\n**It's experimental.** NVIDIA RTX is still the tested setup, and on Radeon even high-end cards may crash, show missing textures or fail to start. If it gives you trouble, start with **FSR** as the upscaler and frame generation **off**.\n\nOn RX 6000 and RX 9000 cards, car windows may look dark or flicker: a glass shader is skipped there because some drivers crash while building it.\n\nRunning a Radeon? Tell us how it goes: every report helps make it solid.",
+      "button": {
+        "label": "Report a problem",
+        "go": "link",
+        "target": "report-issue"
+      }
     }
   ]
 }
