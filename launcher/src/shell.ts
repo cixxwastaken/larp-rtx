@@ -29,6 +29,7 @@ import {
   selectSettingsSection,
   syncSettingsCounts,
   settingsPage,
+  revealSetting,
   toggleVramDetails,
 } from './pages/settings'
 import {
@@ -70,6 +71,7 @@ import { drawCoreMismatch } from './core-pairing'
 import { type ProcessKind, type Tab } from './types'
 import { esc } from './ui'
 import { connectViews, type Page } from './views'
+import { connectLiveActions, drawLiveMessages } from './live/messages'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
@@ -1014,6 +1016,13 @@ function fitShell(): void {
   positionUpdateMenu()
 }
 
+/** A message's "updates" button: opens the update menu, which checks. */
+function openUpdateMenu(): void {
+  const menu = el('update-menu')
+  if (menu && !menu.matches(':popover-open')) menu.showPopover()
+  else void checkForUpdates(true)
+}
+
 function mountShell(): void {
   state.tab = normalizeTab(state.tab)
   listenForClose()
@@ -1057,6 +1066,7 @@ function mountShell(): void {
       <main class="canvas" id="canvas">
         <div class="canvas-inner">
           <div class="notice error" id="core-mismatch" role="alert" hidden></div>
+          <div class="live-banners" id="live-banners"></div>
           <div class="notice" id="notice" role="status" hidden></div>
           <div class="launch-notices">${launchNotices()}</div>
           ${renderLogActions()}
@@ -1066,6 +1076,7 @@ function mountShell(): void {
 
       ${actionbar()}
       <div class="update-banner" id="update-progress" role="status" hidden></div>
+      <div class="live-toasts" id="live-toasts" role="status" aria-live="polite"></div>
     </div>
 
     <div class="drawer-backdrop" id="drawer-backdrop"></div>
@@ -1082,6 +1093,8 @@ function mountShell(): void {
     </aside>`
 
   if (state.coreMismatch) drawCoreMismatch()
+  connectLiveActions({ selectTab, revealSetting, checkForUpdates: openUpdateMenu })
+  drawLiveMessages()
   el<HTMLInputElement>('play-after')!.onchange = event => {
     setPlayWhenDone((event.target as HTMLInputElement).checked)
     updateChrome()

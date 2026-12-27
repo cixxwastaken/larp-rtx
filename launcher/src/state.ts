@@ -23,6 +23,7 @@ import {
   type UpdateInfo,
   type UpdateProgress,
   type Values,
+  type LiveView,
 } from './types'
 
 type CacheEdit = { value: string; saved?: Promise<boolean> }
@@ -117,6 +118,8 @@ class LauncherState {
   shaderResult: { interrupted: boolean; notice?: LauncherState['notice'] } | undefined
   mods: ModList | undefined
   modsBusy = false
+  /** Live messages and news (`live/messages.ts`), once read. */
+  live: LiveView | undefined
   modsRequest = 0
   setupChecks: SetupCheck[] = []
   recheckCore = false

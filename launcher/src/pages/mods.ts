@@ -1,3 +1,4 @@
+import { drawLiveMessages } from '../live/messages'
 import { t } from '../i18n'
 import { esc } from '../ui'
 import type { ModChecks, ModSource, ModUpdate } from '../mods'
@@ -31,6 +32,7 @@ async function refreshMods(): Promise<void> {
     next.profiles = profiles
     if (id !== state.modsRequest || root !== state.config.paths.larpExe || extra !== state.config.paths.modsDir) return
     state.mods = next
+    drawLiveMessages()
     if (state.tab === 'Mods') views.renderPane()
   } catch (error) {
     if (id === state.modsRequest && state.tab === 'Mods') setNotice(error, true)

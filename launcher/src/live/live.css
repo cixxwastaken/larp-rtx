@@ -1,0 +1,127 @@
+/* Live messages and news: the launcher's own look, with small motion. */
+
+.live-banners:empty { display: none; }
+.news-post { overflow-wrap: anywhere; }
+.live-banner {
+  animation: live-in 200ms ease-out both;
+  overflow-wrap: anywhere;
+}
+.live-banner.tone-warning { border-inline-start-color: var(--warn); }
+.live-banner .notice-body { gap: 4px; }
+.live-title { font-weight: 600; color: var(--fg); }
+.live-text { color: var(--fg-muted); }
+.live-text a { color: var(--accent); text-decoration: underline; cursor: pointer; }
+.live-text strong { color: var(--fg); }
+.live-banner .notice-actions { margin-top: 4px; }
+
+.live-close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-subtle);
+  cursor: pointer;
+}
+.live-close:hover { background: var(--surface-hover); color: var(--fg); }
+.live-close svg { width: 14px; height: 14px; }
+
+.live-toasts {
+  position: fixed;
+  inset-block-end: 88px;
+  inset-inline-end: 20px;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(360px, calc(100vw - 40px));
+  pointer-events: none;
+}
+.live-toast {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-inline-start: 2px solid var(--accent);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 35%);
+  font-size: 12.5px;
+  line-height: 1.45;
+  pointer-events: auto;
+  animation: live-in 200ms ease-out both;
+  overflow-wrap: anywhere;
+}
+.live-toast.tone-warning { border-inline-start-color: var(--warn); }
+.live-toast .notice-body { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0; }
+
+.live-banner.leaving,
+.live-toast.leaving { animation: live-out 200ms ease-out both; }
+
+.live-popup {
+  margin: auto;
+  padding: 24px;
+  width: min(480px, 92vw);
+  max-height: 90vh;
+  overflow: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  color: var(--fg);
+  font: inherit;
+  animation: live-pop 200ms ease-out both;
+  overflow-wrap: anywhere;
+}
+.live-popup.tone-warning { border-inline-start: 2px solid var(--warn); }
+.live-popup::backdrop { background: rgb(0 0 0 / 56%); }
+.live-popup h2 { font-size: 18px; }
+.live-popup .live-text { display: block; margin-top: 12px; font-size: 14px; line-height: 1.5; }
+.live-popup .version-actions { margin-top: 20px; display: flex; justify-content: flex-end; gap: 8px; }
+
+.live-highlight { animation: live-highlight 1500ms ease-out both; }
+
+.nv .nav-dot-news {
+  position: absolute;
+  inset-block-start: 6px;
+  inset-inline-end: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: live-dot 900ms ease-out 2 both;
+}
+.nv .nav-dot-news[hidden] { display: none; }
+
+@keyframes live-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes live-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes live-pop {
+  from { opacity: 0; transform: scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes live-highlight {
+  from { background-color: color-mix(in srgb, var(--accent) 18%, transparent); }
+  to { background-color: transparent; }
+}
+@keyframes live-dot {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-banner, .live-banner.leaving { animation: none; }
+  .live-toast, .live-toast.leaving { animation: none; }
+  .live-popup { animation: none; }
+  .live-highlight { animation: none; }
+  .nv .nav-dot-news { animation: none; }
+}

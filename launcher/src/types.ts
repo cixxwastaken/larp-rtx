@@ -351,3 +351,14 @@ export interface SaveSource {
   /** False for a folder used before on a network or removable drive. */
   checked: boolean
 }
+
+/** Live messages as the launcher keeps them (`live_status`). */
+export interface LiveView {
+  enabled: boolean
+  feed: unknown
+  dismissed: string[]
+  read: string[]
+  firstSeen: Record<string, string>
+  failed: boolean
+  linkNames: string[]
+}

@@ -1,0 +1,85 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import ts from 'typescript'
+import { modules } from './launcher-source.mjs'
+
+const source = path => readFileSync(new URL('../src/' + path, import.meta.url), 'utf8')
+const liveFiles = () => modules.filter(file => file.fileName.startsWith('live/') || file.fileName === 'pages/news.ts')
+
+test('the banner host sits directly before the notice', () => {
+  assert.match(source('shell.ts'), /<div class="live-banners" id="live-banners"><\/div>\s*<div class="notice" id="notice"/)
+  assert.match(source('shell.ts'), /id="live-toasts"[^>]*role="status"[^>]*aria-live="polite"/)
+})
+
+test('live code never imports the shell', () => {
+  for (const file of liveFiles()) {
+    for (const node of file.statements.filter(ts.isImportDeclaration)) {
+      const from = node.moduleSpecifier.text
+      assert.ok(!/(^|\/)(shell|main)(\.ts)?$/.test(from), file.fileName + ' imports ' + from)
+    }
+  }
+})
+
+test('the rules import nothing from the launcher', () => {
+  const rules = modules.find(file => file.fileName === 'live/rules.ts')
+  assert.equal(rules.statements.filter(ts.isImportDeclaration).length, 0)
+})
+
+test('all motion stops under reduced motion', () => {
+  const css = source('live/live.css')
+  const reduced = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'))
+  assert.ok(reduced.length < css.length, 'no reduced-motion block')
+  for (const name of ['live-banner', 'live-toast', 'live-popup', 'nav-dot-news', 'live-highlight']) {
+    assert.match(reduced, new RegExp('\\.' + name + '[^{]*\\{[^}]*animation: none'), name)
+  }
+})
+
+test('motion follows the agreed timings', () => {
+  const css = source('live/live.css')
+  for (const ms of css.matchAll(/animation:[^;]*?(\d+)ms/g)) {
+    const n = Number(ms[1])
+    assert.ok((n >= 180 && n <= 220) || n === 1500 || n === 900, ms[0])
+  }
+  assert.match(css, /scale\(0\.98\)/)
+  assert.match(css, /translateY\(8px\)/)
+})
+
+test('long words wrap instead of widening the window', () => {
+  const css = source('live/live.css')
+  for (const name of ['live-banner', 'live-toast', 'live-popup', 'news-post']) {
+    assert.match(css, new RegExp('\\.' + name + '[^{]*\\{[^}]*overflow-wrap: anywhere'), name)
+  }
+})
+
+test('message text reaches the page only through formatText or esc', () => {
+  const allowed = /^(esc|formatText)\(|^icons\.\w+$|Markup\(/
+  // rules.ts is formatText itself: it builds from escaped text (live-rules.test.mjs).
+  for (const file of liveFiles().filter(file => file.fileName !== 'live/rules.ts')) {
+    const visit = node => {
+      if (ts.isTemplateExpression(node) && node.getText().includes('<')) {
+        for (const span of node.templateSpans) {
+          const text = span.expression.getText()
+          assert.match(text, allowed, `${file.fileName}: \${${text}}`)
+        }
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(file)
+  }
+})
+
+test('at most two banners, one toast at a time, one popup per opening', () => {
+  const text = source('live/messages.ts')
+  assert.match(text, /export const MAX_BANNERS = 2\b/)
+  assert.match(text, /export const TOAST_MS = 8000\b/)
+  assert.match(text, /export const REFRESH_MS = 5 \* 60_000\b/)
+  assert.match(text, /let popupShown = false/)
+})
+
+test('the shell connects the live actions and the app starts them', () => {
+  assert.match(source('shell.ts'), /connectLiveActions\(\{ selectTab, revealSetting, checkForUpdates: openUpdateMenu \}\)/)
+  assert.match(source('shell.ts'), /function openUpdateMenu\(\): void \{[\s\S]*?showPopover\(\)[\s\S]*?checkForUpdates\(true\)/)
+  assert.match(source('main.ts'), /import '\.\/live\/live\.css'/)
+  assert.match(source('main.ts'), /startLiveMessages\(\)/)
+})

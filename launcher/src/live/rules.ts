@@ -259,17 +259,21 @@ export function localized(message: LiveMessage, language: string): { title: stri
   return out
 }
 
-/** News posts only, newest first: by `date`, then `when.from`, then the day first seen. */
-export function newsOrder(messages: LiveMessage[], firstSeen: Record<string, string>): LiveMessage[] {
+/** Newest first: by `date`, then `when.from`, then the day first seen; file order breaks ties. */
+export function newestFirst(messages: LiveMessage[], firstSeen: Record<string, string>): LiveMessage[] {
   const day = (m: LiveMessage) => {
     const from = m.when.from
     return m.date ?? (typeof from === 'string' && DATE.test(from) ? from : undefined) ?? firstSeen[m.id] ?? ''
   }
   return messages
-    .filter(m => m.kind === 'news')
     .map((m, index) => ({ m, index, day: day(m) }))
     .sort((a, b) => (a.day === b.day ? a.index - b.index : a.day < b.day ? 1 : -1))
     .map(({ m }) => m)
+}
+
+/** News posts only, newest first (see `newestFirst`). */
+export function newsOrder(messages: LiveMessage[], firstSeen: Record<string, string>): LiveMessage[] {
+  return newestFirst(messages.filter(m => m.kind === 'news'), firstSeen)
 }
 
 /** Popups wait while the game runs, something installs or updates, or first run is open. */

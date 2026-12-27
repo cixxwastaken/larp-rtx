@@ -111,6 +111,8 @@ import './style.css'
 import './shell.css'
 import './redesign.css'
 import './brand-dawn.css'
+import './live/live.css'
+import { drawLiveMessages, startLiveMessages } from './live/messages'
 import { showRow, stepRow } from './pages/settings/selector'
 
 function wireEvents(): void {
@@ -662,6 +664,8 @@ async function main(): Promise<void> {
   void refreshSetup()
 
   const hardware = detectHardware().catch(error => setNotice(error, true))
+  void startLiveMessages()
+  void Promise.allSettled([settings, hardware]).then(drawLiveMessages)
   // runtime_status includes the build comparison. Publish the choice before
   // auto-install can target the old installation (including on a Play request).
   state.runtimeAuto?.start(Promise.all([settings, runtimes, hardware]))
