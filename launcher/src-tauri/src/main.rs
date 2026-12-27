@@ -10,6 +10,7 @@ mod displays;
 mod first_run;
 mod hardware;
 mod instance;
+mod live;
 mod memory;
 mod mods;
 mod pcsetup;
@@ -1098,6 +1099,11 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             bootstrap,
+            live::live_status,
+            live::live_refresh,
+            live::live_set_enabled,
+            live::live_mark,
+            live::open_message_link,
             finish_close,
             platform::check_setup,
             platform::install_compiler_ipc,
