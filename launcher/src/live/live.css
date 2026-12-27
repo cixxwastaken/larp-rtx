@@ -3,7 +3,6 @@
 .live-banners:empty { display: none; }
 .news-page { display: flex; flex-direction: column; max-width: 760px; }
 .news-post { overflow-wrap: anywhere; }
-.news-post.tone-warning { border-inline-start-color: var(--warn); }
 .news-post .notice-body { gap: 6px; }
 .news-post h2.live-title { font-size: 14px; }
 .news-date { font-size: 11.5px; color: var(--fg-subtle); }
@@ -13,7 +12,11 @@
   animation: live-in 200ms ease-out both;
   overflow-wrap: anywhere;
 }
-.live-banner.tone-warning { border-inline-start-color: var(--warn); }
+/* Notices draw their edge with an inset shadow (redesign.css sets border: 0). */
+.notice.live-banner.tone-warning,
+.notice.news-post.tone-warning {
+  box-shadow: inset calc(var(--inline-sign) * 3px) 0 0 var(--warn), var(--outline);
+}
 .live-banner .notice-body { gap: 4px; }
 .live-title { font-weight: 600; color: var(--fg); }
 .live-text { color: var(--fg-muted); }

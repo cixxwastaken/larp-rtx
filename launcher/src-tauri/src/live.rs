@@ -46,12 +46,27 @@ pub(crate) fn approved_url(url: &str) -> bool {
         return false;
     };
     parsed.scheme() == "https"
+        && url_chars(parsed.as_str())
         && parsed.username().is_empty()
         && parsed.password().is_none()
         && parsed.port().is_none()
         && APPROVED_PREFIXES
             .iter()
             .any(|prefix| parsed.as_str().starts_with(prefix))
+}
+
+/// Characters an opened address may hold: no commas or brackets, which
+/// Explorer's command line reads as separators (same list as `rules.ts`).
+fn url_chars(url: &str) -> bool {
+    !url.is_empty()
+        && url
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._~:/?#@!$&'()*+;=%".contains(&b))
+}
+
+/// The approved address as it is opened (normalized), or `None`.
+fn approved_target(url: &str) -> Option<String> {
+    approved_url(url).then(|| reqwest::Url::parse(url).ok().map(String::from))?
 }
 
 /// Message IDs: what `rules.ts` accepts.
@@ -206,14 +221,23 @@ fn trim(list: &mut Vec<String>) {
 }
 
 fn refresh_with(base: &Path, url: &str) -> LiveView {
+    let etag = {
+        let _lock = STORE.lock().unwrap_or_else(|e| e.into_inner());
+        let store = load(base);
+        if !store.enabled {
+            return view(store, false);
+        }
+        // Without a saved copy an "unchanged" answer would leave nothing to show.
+        store.feed.as_ref().and(store.etag.clone())
+    };
+    // The check runs unlocked: dismissals and the switch stay quick meanwhile.
+    let fetched = fetch_with(url, etag.as_deref());
     let _lock = STORE.lock().unwrap_or_else(|e| e.into_inner());
     let mut store = load(base);
     if !store.enabled {
         return view(store, false);
     }
-    // Without a saved copy an "unchanged" answer would leave nothing to show.
-    let etag = store.feed.as_ref().and(store.etag.as_deref());
-    let failed = match fetch_with(url, etag) {
+    let failed = match fetched {
         Ok(Fetched::Unchanged) => store.feed.is_none(),
         Ok(Fetched::New { body, etag }) => match accept_feed(&body) {
             Ok(feed) => {
@@ -284,11 +308,15 @@ pub(crate) async fn live_refresh(state: State<'_, Launcher>) -> Reply<LiveView> 
 
 #[tauri::command]
 pub(crate) fn live_set_enabled(state: State<'_, Launcher>, enabled: bool) -> Reply<LiveView> {
+    reply(set_enabled(&state.base, enabled)).map(|store| view(store, false))
+}
+
+fn set_enabled(base: &Path, enabled: bool) -> Result<LiveStore> {
     let _lock = STORE.lock().unwrap_or_else(|e| e.into_inner());
-    let mut store = load(&state.base);
+    let mut store = load(base);
     store.enabled = enabled;
-    reply(save(&state.base, &store))?;
-    Ok(view(store, false))
+    save(base, &store)?;
+    Ok(store)
 }
 
 #[tauri::command]
@@ -299,10 +327,10 @@ pub(crate) fn live_mark(state: State<'_, Launcher>, ids: Vec<String>, read: bool
 #[tauri::command]
 pub(crate) fn open_message_link(url: String) -> Reply<()> {
     reply((|| {
-        if !approved_url(&url) {
+        let Some(target) = approved_target(&url) else {
             bail!("This link is not on an approved site");
-        }
-        crate::platform::open(url.as_ref())
+        };
+        crate::platform::open(target.as_ref())
     })())
 }
 
@@ -317,6 +345,16 @@ mod tests {
     /// A one-request server answering `status` with `headers` and `body`;
     /// the receiver gets the request's head.
     fn server(status: u16, headers: &str, body: &str) -> (String, mpsc::Receiver<String>) {
+        slow_server(Duration::ZERO, status, headers, body)
+    }
+
+    /// Like `server`, answering only after `delay`.
+    fn slow_server(
+        delay: Duration,
+        status: u16,
+        headers: &str,
+        body: &str,
+    ) -> (String, mpsc::Receiver<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/live.json", listener.local_addr().unwrap());
         let (send, receive) = mpsc::channel();
@@ -333,6 +371,7 @@ mod tests {
                 }
                 head.push_str(&line);
             }
+            std::thread::sleep(delay);
             let mut stream = stream;
             write!(
                 stream,
@@ -376,6 +415,9 @@ mod tests {
             "https://fluxer.gg:8443/x",
             "https://discord.com/channels/1",
             "https://fluxer.gg.evil.com/x",
+            "https://github.com/cixxwastaken/a,C:/Windows/System32/calc.exe",
+            "https://github.com/cixxwastaken/a,b",
+            "https://github.com/cixxwastaken/[x]",
             "javascript:alert(1)",
             "",
         ] {
@@ -507,6 +549,38 @@ mod tests {
         assert!(!view.enabled);
         assert_eq!(view.feed, None);
         assert!(head.recv_timeout(Duration::from_millis(200)).is_err());
+    }
+
+    #[test]
+    fn a_dismissal_during_a_slow_check_is_quick_and_kept() {
+        let temp = tempfile::tempdir().unwrap();
+        let (url, _) = slow_server(Duration::from_millis(800), 200, "", FEED);
+        let base = temp.path().to_owned();
+        let refresh = std::thread::spawn(move || refresh_with(&base, &url));
+        std::thread::sleep(Duration::from_millis(200));
+        let started = std::time::Instant::now();
+        mark(temp.path(), vec!["a".into()], false).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_millis(400),
+            "{:?}",
+            started.elapsed()
+        );
+        let view = refresh.join().unwrap();
+        assert_eq!(view.dismissed, ["a"]);
+        assert_eq!(load(temp.path()).dismissed, ["a"]);
+    }
+
+    #[test]
+    fn turning_off_during_a_check_keeps_it_off() {
+        let temp = tempfile::tempdir().unwrap();
+        let (url, _) = slow_server(Duration::from_millis(600), 200, "", FEED);
+        let base = temp.path().to_owned();
+        let refresh = std::thread::spawn(move || refresh_with(&base, &url));
+        std::thread::sleep(Duration::from_millis(200));
+        set_enabled(temp.path(), false).unwrap();
+        let view = refresh.join().unwrap();
+        assert!(!view.enabled);
+        assert!(!load(temp.path()).enabled);
     }
 
     #[test]

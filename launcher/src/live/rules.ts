@@ -59,6 +59,8 @@ const TABS: readonly TabTarget[] = ['Settings', 'Saves', 'Mods', 'System', 'News
 const ID = /^[a-z0-9._-]{1,64}$/
 const SETTING_KEY = /^[A-Za-z0-9_-]{1,64}$/
 const DATE = /^\d{4}-\d{2}-\d{2}$/
+/** Characters an opened address may hold: no commas or brackets, which Explorer's command line reads as separators. */
+const URL_CHARS = /^[A-Za-z0-9\-._~:/?#@!$&'()*+;=%]+$/
 
 type Plain = Record<string, unknown>
 const isPlain = (value: unknown): value is Plain =>
@@ -77,7 +79,7 @@ export function approvedUrl(url: string): boolean {
     return false
   }
   return parsed.protocol === 'https:' && parsed.username === '' && parsed.password === '' && parsed.port === ''
-    && APPROVED_PREFIXES.some(prefix => parsed.href.startsWith(prefix))
+    && URL_CHARS.test(parsed.href) && APPROVED_PREFIXES.some(prefix => parsed.href.startsWith(prefix))
 }
 
 function parseButton(raw: unknown, linkNames: readonly string[]): { label: string; action: Action } | string {
@@ -203,6 +205,52 @@ export function versionMatches(range: string, version: string): boolean {
       default: return d === 0
     }
   })
+}
+
+function realDate(value: unknown): boolean {
+  if (typeof value !== 'string' || !DATE.test(value)) return false
+  const [y, m, d] = value.split('-').map(Number)
+  const date = new Date(Date.UTC(y, m - 1, d))
+  return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d
+}
+
+const VERSION_RANGE = /^(>=|<=|>|<)?\d+(\.\d+)*( (>=|<=|>|<)?\d+(\.\d+)*)?$/
+const stringList = (value: unknown) => Array.isArray(value) && value.length > 0 && value.every(v => typeof v === 'string')
+
+/** Mistakes in a message's conditions that would hide it from everyone (for the posting checker). */
+export function whenProblems(when: Record<string, unknown>): string[] {
+  const problems: string[] = []
+  for (const [name, value] of Object.entries(when)) {
+    switch (name) {
+      case 'from':
+      case 'until':
+        if (!realDate(value)) problems.push(`${name} must be a real date as YYYY-MM-DD`)
+        break
+      case 'launcher':
+        if (typeof value !== 'string' || !VERSION_RANGE.test(value.trim())) {
+          problems.push('launcher must be a version range such as ">=0.5.2" or ">=0.5.2 <0.6.0"')
+        }
+        break
+      case 'preset':
+      case 'gpuVendor':
+      case 'frameGeneration':
+        if (!stringList(value)) problems.push(`${name} must be a list of words, such as ["series-x"]`)
+        break
+      case 'vramGbAtLeast':
+      case 'vramGbBelow':
+        if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) problems.push(`${name} must be a number of GB`)
+        break
+      case 'mods':
+        if (typeof value !== 'boolean') problems.push('mods must be true or false')
+        break
+      default:
+        problems.push(`unknown condition ${JSON.stringify(name)}: the message would show to no one`)
+    }
+  }
+  if (realDate(when.from) && realDate(when.until) && (when.until as string) < (when.from as string)) {
+    problems.push('until is before from: the message would show to no one')
+  }
+  return problems
 }
 
 const listHas = (list: unknown, value: string | null) =>

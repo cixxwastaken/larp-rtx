@@ -45,6 +45,13 @@ test('motion follows the agreed timings', () => {
   assert.match(css, /translateY\(8px\)/)
 })
 
+test('warning banners and posts show the warning edge the way error notices do', () => {
+  const css = source('live/live.css')
+  for (const name of ['live-banner', 'news-post']) {
+    assert.match(css, new RegExp('\\.notice\\.' + name + '\\.tone-warning[^{]*\\{[^}]*box-shadow: inset calc\\(var\\(--inline-sign\\) \\* 3px\\) 0 0 var\\(--warn\\)'), name)
+  }
+})
+
 test('long words wrap instead of widening the window', () => {
   const css = source('live/live.css')
   for (const name of ['live-banner', 'live-toast', 'live-popup', 'news-post']) {
@@ -75,6 +82,14 @@ test('at most two banners, one toast at a time, one popup per opening', () => {
   assert.match(text, /export const TOAST_MS = 8000\b/)
   assert.match(text, /export const REFRESH_MS = 5 \* 60_000\b/)
   assert.match(text, /let popupShown = false/)
+})
+
+test('toasts wait until the launcher is visible and the game is not running', () => {
+  const text = source('live/messages.ts')
+  const show = text.slice(text.indexOf('function showNextLiveToast'), text.indexOf('function drawLiveToasts'))
+  assert.match(show, /if \(document\.hidden \|\| isBusyProcess\(\)\) return/)
+  assert.ok(show.indexOf('document.hidden') < show.indexOf('toastQueue.shift()'), 'checked before a toast is taken')
+  assert.match(text, /document\.addEventListener\('visibilitychange', \(\) => \{ if \(!document\.hidden\) drawLiveMessages\(\) \}\)/)
 })
 
 test('the shell connects the live actions and the app starts them', () => {

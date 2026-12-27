@@ -1,9 +1,84 @@
 {
   "version": 1,
   "messages": [
-    { "id": "Bad ID", "kind": "banner", "title": "x" },
-    { "id": "confetti", "kind": "confetti", "title": "x" },
-    { "id": "link", "kind": "banner", "title": "x", "button": { "label": "Go", "go": "link", "target": "https://evil.example/" } },
-    { "id": "inline", "kind": "news", "title": "x", "text": "See [here](https://evil.example/)." }
+    {
+      "id": "Bad ID",
+      "kind": "banner",
+      "title": "x"
+    },
+    {
+      "id": "confetti",
+      "kind": "confetti",
+      "title": "x"
+    },
+    {
+      "id": "link",
+      "kind": "banner",
+      "title": "x",
+      "button": {
+        "label": "Go",
+        "go": "link",
+        "target": "https://evil.example/"
+      }
+    },
+    {
+      "id": "inline",
+      "kind": "news",
+      "title": "x",
+      "text": "See [here](https://evil.example/)."
+    },
+    {
+      "id": "typo",
+      "kind": "banner",
+      "title": "x",
+      "when": {
+        "vramGbAtleast": 12
+      }
+    },
+    {
+      "id": "short-date",
+      "kind": "banner",
+      "title": "x",
+      "when": {
+        "from": "2026-1-5"
+      }
+    },
+    {
+      "id": "no-such-day",
+      "kind": "banner",
+      "title": "x",
+      "when": {
+        "until": "2026-02-31"
+      }
+    },
+    {
+      "id": "backwards",
+      "kind": "banner",
+      "title": "x",
+      "when": {
+        "from": "2027-01-02",
+        "until": "2027-01-01"
+      }
+    },
+    {
+      "id": "wrong-type",
+      "kind": "banner",
+      "title": "x",
+      "when": {
+        "preset": "series-x",
+        "mods": "yes",
+        "launcher": ">=0.5"
+      }
+    },
+    {
+      "id": "no-row",
+      "kind": "banner",
+      "title": "x",
+      "button": {
+        "label": "Go",
+        "go": "setting",
+        "target": "no_such_row"
+      }
+    }
   ]
 }

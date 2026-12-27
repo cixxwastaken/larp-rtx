@@ -126,7 +126,8 @@ test('approvedUrl matches the Rust list', () => {
   }
   for (const bad of ['http://github.com/cixxwastaken/', 'https://github.com/someoneelse/x', 'https://github.com/cixxwastaken.evil.com/',
     'https://user:pw@fluxer.gg/x', 'https://user@fluxer.gg/x', 'https://fluxer.gg:8443/x', 'https://discord.com/channels/1',
-    'https://fluxer.gg.evil.com/x', 'javascript:alert(1)', '']) {
+    'https://fluxer.gg.evil.com/x', 'https://github.com/cixxwastaken/a,C:/Windows/System32/calc.exe', 'https://github.com/cixxwastaken/a,b',
+    'https://github.com/cixxwastaken/[x]', 'javascript:alert(1)', '']) {
     assert.ok(!approvedUrl(bad), bad)
   }
 })

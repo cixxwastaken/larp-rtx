@@ -160,6 +160,8 @@ function leaveLive(element: HTMLElement, then?: () => void): void {
 function showNextLiveToast(): void {
   const host = document.getElementById('live-toasts')
   if (!host || host.querySelector('.live-toast:not(.leaving)')) return
+  // A toast counts as seen once shown: never while the launcher is hidden or the game runs.
+  if (document.hidden || isBusyProcess()) return
   const next = toastQueue.shift()
   if (!next) return
   const toast = liveElement('div', `live-toast tone-${next.tone}`, next, liveBannerMarkup(next))
@@ -339,6 +341,13 @@ function onLiveClick(event: MouseEvent): void {
 }
 
 function storeLive(view: LiveView): void {
+  // A dismissal or read made while a check ran is kept, never undone by its answer.
+  const before = state.live
+  if (before) {
+    const ids = new Set(parseFeed(view.feed, view.linkNames).messages.map(m => m.id))
+    const merge = (mine: string[], theirs: string[]) => [...new Set([...theirs, ...mine.filter(id => ids.has(id))])]
+    view = { ...view, dismissed: merge(before.dismissed, view.dismissed), read: merge(before.read, view.read) }
+  }
   state.live = view
   drawLiveMessages()
   if (state.tab === 'News') views.renderPane()
@@ -362,6 +371,7 @@ export async function startLiveMessages(): Promise<void> {
   if (started) return
   started = true
   document.addEventListener('click', onLiveClick)
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) drawLiveMessages() })
   try {
     storeLive(await invoke<LiveView>('live_status'))
   } catch {
