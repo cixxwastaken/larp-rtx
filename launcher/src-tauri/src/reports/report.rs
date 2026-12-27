@@ -99,6 +99,11 @@ fn model(text: &str) -> Option<String> {
 }
 
 impl Settings {
+    /// True when the captured setting asks for frame generation.
+    pub(crate) fn frame_generation_on(&self) -> bool {
+        self.frame_generation.as_deref().is_some_and(|v| v != "off")
+    }
+
     /// The settings a session starts with, from the launch options and the
     /// effective `settings.ini` values.
     pub(crate) fn capture(
@@ -206,6 +211,8 @@ pub(crate) fn example(
         frame_ms_p95: 21.0,
         frame_ms_p99: 24.2,
         frame_ms_longest: 88.0,
+        frame_generation_ran: "off",
+        frame_generation_multiplier: None,
     };
     let build_id = crate::updater::installed_build_id(&config.paths.larp_exe);
     build(
@@ -245,6 +252,8 @@ mod tests {
             frame_ms_p95: 21.0,
             frame_ms_p99: 24.2,
             frame_ms_longest: 88.0,
+            frame_generation_ran: "off",
+            frame_generation_multiplier: None,
         }
     }
 
@@ -253,6 +262,20 @@ mod tests {
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect()
+    }
+
+    #[test]
+    fn frame_generation_is_on_unless_off_or_unset() {
+        let on = |v: Option<&str>| {
+            Settings {
+                frame_generation: v.map(str::to_owned),
+                ..Settings::default()
+            }
+            .frame_generation_on()
+        };
+        assert!(on(Some("2x")));
+        assert!(!on(Some("off")));
+        assert!(!on(None));
     }
 
     #[test]

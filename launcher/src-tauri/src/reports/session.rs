@@ -26,6 +26,34 @@ static WINDOW: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+/// The game's own lines saying which frame generation runs (crates/larp-gpu
+/// `dlssfg.rs`, `xefg.rs`).
+static FG_ON: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"\b(DLSS|FSR) frame generation: on, \d+ generated to each frame of the title \(([2-4])x\)",
+    )
+    .unwrap()
+});
+static FG_OFF: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"frame generation: [^;]*;? ?the title's frames are presented as they are|XeSS frame generation declined the swap chain|XeSS frame generation: not loaded",
+    )
+    .unwrap()
+});
+static FG_XESS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"XeSS frame generation: generating\b").unwrap());
+
+/// Frame generation as the game's log last said it, in the order a tie is
+/// settled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Generation {
+    Dlss(u8),
+    Fsr(u8),
+    Xess,
+    Off,
+    Unseen,
+}
+
 struct Window {
     frames: u64,
     median: f64,
@@ -40,6 +68,9 @@ pub(crate) struct SessionStats {
     counted_us: u64,
     longest: f64,
     kept: Vec<Window>,
+    generation: Option<Generation>,
+    /// Counted frames under each frame generation state.
+    generation_frames: Vec<(Generation, u64)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -52,6 +83,12 @@ pub(crate) struct Summary {
     pub frame_ms_p95: f64,
     pub frame_ms_p99: f64,
     pub frame_ms_longest: f64,
+    /// `off`, `dlss`, `fsr`, `xess` or `unknown`: what the game's log said
+    /// ran for most counted frames.
+    pub frame_generation_ran: &'static str,
+    /// 2 to 4, for DLSS and FSR only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame_generation_multiplier: Option<u8>,
 }
 
 impl SessionStats {
@@ -64,6 +101,9 @@ impl SessionStats {
     pub(crate) fn observe(&mut self, line: &str) -> bool {
         let plain = ANSI.replace_all(line, "");
         let Some(caps) = WINDOW.captures(&plain) else {
+            if let Some(generation) = generation_line(&plain) {
+                self.generation = Some(generation);
+            }
             return false;
         };
         let number = |i: usize| {
@@ -91,6 +131,15 @@ impl SessionStats {
         self.frames += frames;
         self.counted_us += us;
         self.longest = self.longest.max(longest);
+        let generation = self.generation.unwrap_or(Generation::Unseen);
+        match self
+            .generation_frames
+            .iter_mut()
+            .find(|(g, _)| *g == generation)
+        {
+            Some((_, n)) => *n += frames,
+            None => self.generation_frames.push((generation, frames)),
+        }
         if self.kept.len() < KEPT_WINDOWS {
             self.kept.push(Window {
                 frames,
@@ -103,7 +152,9 @@ impl SessionStats {
     }
 
     /// The session's figures, or `None` under 5 counted minutes.
-    pub(crate) fn summary(&self) -> Option<Summary> {
+    /// `frame_generation_setting_on`: what the settings asked for, used only
+    /// when the log never said.
+    pub(crate) fn summary(&self, frame_generation_setting_on: bool) -> Option<Summary> {
         if self.counted_us < LEAST_US || self.kept.is_empty() {
             return None;
         }
@@ -136,6 +187,7 @@ impl SessionStats {
         } else {
             0.0
         };
+        let ran = self.generation_ran(frame_generation_setting_on);
         Some(Summary {
             minutes: round1((self.counted_us as f64 / 60e6).min(MAX_MINUTES)),
             fps_avg: rate(self.frames as f64 * 1e6 / self.counted_us as f64),
@@ -144,8 +196,41 @@ impl SessionStats {
             frame_ms_p95: ms(weighted_median(|w| w.p95)),
             frame_ms_p99: ms(weighted_median(|w| w.p99)),
             frame_ms_longest: ms(self.longest),
+            frame_generation_ran: ran.0,
+            frame_generation_multiplier: ran.1,
         })
     }
+
+    fn generation_ran(&self, setting_on: bool) -> (&'static str, Option<u8>) {
+        let most = self
+            .generation_frames
+            .iter()
+            .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))
+            .map_or(Generation::Unseen, |(g, _)| *g);
+        match most {
+            Generation::Dlss(m) => ("dlss", Some(m)),
+            Generation::Fsr(m) => ("fsr", Some(m)),
+            Generation::Xess => ("xess", None),
+            Generation::Off => ("off", None),
+            Generation::Unseen if setting_on => ("unknown", None),
+            Generation::Unseen => ("off", None),
+        }
+    }
+}
+
+fn generation_line(plain: &str) -> Option<Generation> {
+    if let Some(caps) = FG_ON.captures(plain) {
+        let m = caps[2].parse().ok()?;
+        return Some(if &caps[1] == "DLSS" {
+            Generation::Dlss(m)
+        } else {
+            Generation::Fsr(m)
+        });
+    }
+    if FG_XESS.is_match(plain) {
+        return Some(Generation::Xess);
+    }
+    FG_OFF.is_match(plain).then_some(Generation::Off)
 }
 
 fn round1(value: f64) -> f64 {
@@ -172,13 +257,116 @@ mod tests {
         stats
     }
 
+    const FG: &str = "2026-12-27T10:00:00Z \u{1b}[32m INFO\u{1b}[0m larp_gpu::dlssfg: ";
+
+    fn minutes_of(stats: &mut SessionStats, minutes: u32) {
+        for _ in 0..minutes * 12 {
+            stats.observe(&line(300, 10.0, 12.0, 14.0, 30.0, 5_000_000));
+        }
+    }
+
+    #[test]
+    fn records_dlss_and_its_multiplier_from_the_log() {
+        let mut stats = warmed();
+        assert!(!stats.observe(&format!(
+            "{FG}DLSS frame generation: on, 1 generated to each frame of the title (2x); Streamline presents and paces generated_each=1"
+        )));
+        minutes_of(&mut stats, 6);
+        let s = stats.summary(true).unwrap();
+        assert_eq!(s.frame_generation_ran, "dlss");
+        assert_eq!(s.frame_generation_multiplier, Some(2));
+    }
+
+    #[test]
+    fn the_generator_with_most_counted_frames_wins() {
+        let mut stats = warmed();
+        stats.observe(&format!(
+            "{FG}FSR frame generation: on, 1 generated to each frame of the title (2x)"
+        ));
+        minutes_of(&mut stats, 4);
+        stats.observe(&format!(
+            "{FG}frame generation: off; the title's frames are presented as they are"
+        ));
+        minutes_of(&mut stats, 2);
+        let s = stats.summary(true).unwrap();
+        assert_eq!(
+            (s.frame_generation_ran, s.frame_generation_multiplier),
+            ("fsr", Some(2))
+        );
+    }
+
+    #[test]
+    fn xess_is_recorded_without_a_multiplier() {
+        let mut stats = warmed();
+        stats.observe(&format!("{FG}XeSS frame generation: generating shown=2"));
+        minutes_of(&mut stats, 6);
+        let s = stats.summary(true).unwrap();
+        assert_eq!(
+            (s.frame_generation_ran, s.frame_generation_multiplier),
+            ("xess", None)
+        );
+    }
+
+    #[test]
+    fn xess_declining_counts_as_off() {
+        let mut stats = warmed();
+        stats.observe(&format!(
+            "{FG}XeSS frame generation declined the swap chain, using plain presentation why=x"
+        ));
+        minutes_of(&mut stats, 6);
+        let s = stats.summary(true).unwrap();
+        assert_eq!(
+            (s.frame_generation_ran, s.frame_generation_multiplier),
+            ("off", None)
+        );
+    }
+
+    #[test]
+    fn fsr_failing_to_start_counts_as_off() {
+        let mut stats = warmed();
+        stats.observe(&format!(
+            "{FG}FSR frame generation: the context could not be made; the title's frames are presented as they are"
+        ));
+        minutes_of(&mut stats, 6);
+        assert_eq!(stats.summary(true).unwrap().frame_generation_ran, "off");
+    }
+
+    #[test]
+    fn no_line_is_off_only_when_the_setting_is_off() {
+        let mut stats = warmed();
+        minutes_of(&mut stats, 6);
+        assert_eq!(stats.summary(false).unwrap().frame_generation_ran, "off");
+        assert_eq!(stats.summary(true).unwrap().frame_generation_ran, "unknown");
+        assert_eq!(
+            stats.summary(true).unwrap().frame_generation_multiplier,
+            None
+        );
+    }
+
+    #[test]
+    fn paused_lines_change_nothing() {
+        let mut stats = warmed();
+        stats.observe(&format!(
+            "{FG}DLSS frame generation: on, 2 generated to each frame of the title (3x)"
+        ));
+        for _ in 0..72 {
+            stats.observe(&format!("{FG}DLSS frame generation: paused for frame"));
+            stats.observe(&line(300, 10.0, 12.0, 14.0, 30.0, 5_000_000));
+        }
+        let s = stats.summary(true).unwrap();
+        assert_eq!(
+            (s.frame_generation_ran, s.frame_generation_multiplier),
+            ("dlss", Some(3))
+        );
+    }
+
     #[test]
     fn the_first_minute_does_not_count() {
         let mut stats = warmed();
         for _ in 0..60 {
             stats.observe(&line(300, 10.0, 12.0, 14.0, 30.0, 5_000_000));
         }
-        let summary = stats.summary().unwrap();
+        let summary = stats.summary(false).unwrap();
         assert_eq!(summary.minutes, 5.0);
         assert_eq!(summary.fps_avg, 60.0);
         assert_eq!(summary.frame_ms_median, 10.0);
@@ -194,7 +382,7 @@ mod tests {
         for _ in 0..59 {
             stats.observe(&line(300, 10.0, 12.0, 14.0, 30.0, 5_000_000));
         }
-        assert_eq!(stats.summary(), None);
+        assert_eq!(stats.summary(false), None);
     }
 
     #[test]
@@ -204,7 +392,7 @@ mod tests {
             stats.observe(&line(100, 30.0, 35.0, 40.0, 50.0, 5_000_000));
             stats.observe(&line(500, 8.0, 9.0, 10.0, 20.0, 5_000_000));
         }
-        let summary = stats.summary().unwrap();
+        let summary = stats.summary(false).unwrap();
         assert_eq!(summary.frame_ms_median, 8.0);
         assert_eq!(summary.fps_avg, 60.0);
         assert_eq!(summary.frame_ms_longest, 50.0);
@@ -239,7 +427,7 @@ mod tests {
             stats.observe(&line(300, 10.0, 12.0, 14.0, 30.0, 5_000_000));
         }
         stats.observe(&line(300, 10.0, 12.0, 14.0, 90_000.0, 5_000_000));
-        assert_eq!(stats.summary().unwrap().frame_ms_longest, 60_000.0);
+        assert_eq!(stats.summary(false).unwrap().frame_ms_longest, 60_000.0);
     }
 
     #[test]
@@ -248,7 +436,7 @@ mod tests {
         for _ in 0..17_400 {
             stats.observe(&line(300, 10.0, 12.0, 14.0, 30.0, 5_000_000));
         }
-        assert_eq!(stats.summary().unwrap().minutes, 1440.0);
+        assert_eq!(stats.summary(false).unwrap().minutes, 1440.0);
     }
 
     #[test]
@@ -260,7 +448,7 @@ mod tests {
         for _ in 0..80 {
             stats.observe(&line(300, 50.0, 60.0, 70.0, 99.0, 5_000_000));
         }
-        let summary = stats.summary().unwrap();
+        let summary = stats.summary(false).unwrap();
         assert_eq!(summary.frame_ms_median, 10.0);
         assert_eq!(summary.frame_ms_longest, 99.0);
         assert_eq!(summary.minutes, 366.7);

@@ -124,7 +124,9 @@ pub(crate) fn finish_with(
 ) -> Option<JoinHandle<()>> {
     let vram_peak = collecting.vram.and_then(Sampler::finish);
     let url = url?.to_owned();
-    let summary = collecting.stats.summary()?;
+    let summary = collecting
+        .stats
+        .summary(collecting.settings.frame_generation_on())?;
     // The player may have turned reports off while the game ran.
     let current = store::load(base);
     let today = store::utc_today();
