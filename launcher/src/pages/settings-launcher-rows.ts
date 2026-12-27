@@ -36,6 +36,15 @@ export function renderLauncherRows(): string {
         ${renderSwitch('launcher', 'performanceReports', 'Share performance reports', savingReports ?? state.performanceReports.answer === 'yes', savingReports !== undefined)}
       </div>
     </div>` : ''}
+    <div class="setting-row" data-row-key="liveMessages">
+      <div class="setting-info">
+        <label class="setting-label" for="launcher-liveMessages">${tx('News and messages')}</label>
+        <p class="setting-desc">${tx('Shows news, tips and known issues from the LarpRTX team. Checks GitHub every few minutes and sends nothing about you.')}</p>
+      </div>
+      <div class="setting-control-cell">
+        ${renderSwitch('launcher', 'liveMessages', 'News and messages', state.live?.enabled ?? true)}
+      </div>
+    </div>
     <div class="setting-row" data-row-key="playtime">
       <div class="setting-info">
         <span class="setting-label">${tx('Total playtime')}</span>

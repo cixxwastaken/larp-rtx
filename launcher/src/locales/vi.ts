@@ -2447,4 +2447,10 @@ export default {
   "No thanks": "Không, cảm ơn",
   "Share performance reports": "Chia sẻ báo cáo hiệu năng",
   "After each play session of 5 minutes or more, send an anonymous report of your hardware, settings and how smoothly the game ran. Never published.": "Sau mỗi phiên chơi từ 5 phút trở lên, gửi một báo cáo ẩn danh về phần cứng, cài đặt và độ mượt của trò chơi. Không bao giờ công bố.",
+  "News": "Tin tức",
+  "No news yet.": "Chưa có tin tức.",
+  "News couldn't be loaded. It will try again in a few minutes.": "Không thể tải tin tức. Sẽ thử lại sau vài phút.",
+  "News and messages are turned off.": "Tin tức và thông báo đang tắt.",
+  "News and messages": "Tin tức và thông báo",
+  "Shows news, tips and known issues from the LarpRTX team. Checks GitHub every few minutes and sends nothing about you.": "Hiển thị tin tức, mẹo và sự cố đã biết từ nhóm LarpRTX. Kiểm tra GitHub vài phút một lần và không gửi bất cứ thông tin nào về bạn.",
 } satisfies Record<string, string>

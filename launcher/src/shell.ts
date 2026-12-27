@@ -18,6 +18,7 @@ import { resetRemap } from './pages/remap'
 import { logsPage, renderLogActions, runLogAction } from './pages/logs'
 import { benchmarkPage } from './pages/benchmark'
 import { modsPage, refreshMods, runModAction } from './pages/mods'
+import { newsPage } from './pages/news'
 import { gameFileWarning, launchNotices, playHeading, playPage, updateFactsBar, updateQuickGraphics, updateShaderDrawer } from './pages/play'
 import { refreshSaveSources, runSaveAction, savesPage } from './pages/saves'
 import {
@@ -83,6 +84,7 @@ const pages: Record<Tab, { label: string; icon: string; page: Page }> = {
   Mods: { label: 'Mods', icon: icons.mods, page: modsPage },
   System: { label: 'System', icon: icons.setup, page: systemPage },
   Logs: { label: 'Logs', icon: icons.console, page: logsPage },
+  News: { label: 'News', icon: icons.news, page: newsPage },
 }
 
 const app = document.querySelector<HTMLDivElement>('#app')!
@@ -165,6 +167,7 @@ function getTopbarSubtitle(): string {
     case 'Saves':
       return t('LarpRTX backs up your saves before every import or update.')
     case 'Logs':
+    case 'News':
       return ''
   }
 }
@@ -415,7 +418,7 @@ function applyTokenColorChange(tokenKey: string, hexValue: string, fromCoreAccen
   scheduleColorSave()
 }
 
-const primary: Tab[] = ['Settings', 'Saves', 'Mods', 'System']
+const primary: Tab[] = ['Settings', 'Saves', 'Mods', 'System', 'News']
 const subTabs: Partial<Record<Tab, string[]>> = {
   get System() {
     return state.boot?.platform.actions.includes('benchmark')
@@ -630,6 +633,7 @@ function normalizeTab(value: string): Tab {
     case 'Saves':
     case 'Mods':
     case 'System':
+    case 'News':
     case 'Logs': return value
     default: return 'Settings'
   }
@@ -1048,6 +1052,7 @@ function mountShell(): void {
           ${primary.map(id => `<button class="nv" id="tab-${id}" role="tab" data-tab="${id}" aria-controls="pane"
             aria-selected="${id === primaryTab()}">${tx(id)}
             ${id === 'System' ? '<span class="badge" id="nav-badge-system" aria-hidden="true" hidden></span>' : ''}
+            ${id === 'News' ? '<span class="nav-dot-news" id="nav-dot-news" aria-hidden="true" hidden></span>' : ''}
           </button>`).join('')}
         </nav>
         <div class="grow" data-tauri-drag-region></div>

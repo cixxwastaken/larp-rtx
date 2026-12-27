@@ -53,7 +53,7 @@ test('long words wrap instead of widening the window', () => {
 })
 
 test('message text reaches the page only through formatText or esc', () => {
-  const allowed = /^(esc|formatText)\(|^icons\.\w+$|Markup\(/
+  const allowed = /^(esc|formatText|tx|renderSwitch)\(|^icons\.\w+$|Markup\(/
   // rules.ts is formatText itself: it builds from escaped text (live-rules.test.mjs).
   for (const file of liveFiles().filter(file => file.fileName !== 'live/rules.ts')) {
     const visit = node => {

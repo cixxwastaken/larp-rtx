@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { posix } from 'node:path'
 import test from 'node:test'
@@ -47,7 +48,7 @@ function fixture() {
     boot: { platform: { actions: ['benchmark'] } },
     tab: 'Play', icons: {}, canvas, pane, calls,
     playPage: page('play'), settingsPage: page('settings'), benchmarkPage: page('benchmark'), savesPage: page('saves'),
-    modsPage: page('mods'), systemPage: page('system'), logsPage: page('logs'),
+    modsPage: page('mods'), systemPage: page('system'), logsPage: page('logs'), newsPage: page('news'),
     pathStates: { dataDir: { state: 'ok' } },
     el(id) {
       if (id === 'canvas') return canvas
@@ -63,12 +64,12 @@ function fixture() {
     refreshSaveSources: () => calls.push('saves'),
   }
   const ids = runInNewContext(script, state)
-  assert.deepEqual([...runInNewContext('primary', state)], ['Settings', 'Saves', 'Mods', 'System'])
+  assert.deepEqual([...runInNewContext('primary', state)], ['Settings', 'Saves', 'Mods', 'System', 'News'])
   const original = state.el
   state.badge = {}
   state.tabSystem = { ...original('tab-System'), setAttribute(k, v) { this[k] = v }, removeAttribute(k) { delete this[k] } }
   state.el = id => id === 'nav-badge-system' ? state.badge : id === 'tab-System' ? state.tabSystem : original(id)
-  assert.deepEqual([...ids], ['Play', 'Settings', 'Benchmark', 'Saves', 'Mods', 'System', 'Logs'])
+  assert.deepEqual([...ids], ['Play', 'Settings', 'Benchmark', 'Saves', 'Mods', 'System', 'Logs', 'News'])
   for (const id of ids) assert.equal(state.normalizeTab(id), id)
   return state
 }
@@ -198,4 +199,38 @@ test('the idle game file warning opens System Health even from a different Syste
   assert.equal(s.tab, 'System')
   assert.equal(s.subTab, 'Health')
   assert.ok(s.calls.includes('checks'))
+})
+
+const read = path => readFileSync(new URL('../src/' + path, import.meta.url), 'utf8')
+
+test('News is the fifth tab and the first four are unchanged', () => {
+  assert.match(read('shell.ts'), /const primary: Tab\[\] = \['Settings', 'Saves', 'Mods', 'System', 'News'\]/)
+  assert.match(read('types.ts'), /export type Tab = 'Play' \| 'Settings' \| 'Benchmark' \| 'Saves' \| 'Mods' \| 'System' \| 'Logs' \| 'News'/)
+})
+
+test('News is a known tab with its dot and the subtitle switch covers it', () => {
+  const shell = read('shell.ts')
+  assert.match(shell, /News: \{ label: 'News', icon: icons\.news, page: newsPage \}/)
+  assert.match(shell, /case 'News':\s*case 'Logs': return value/)
+  const subtitle = shell.slice(shell.indexOf('function getTopbarSubtitle'), shell.indexOf('function updatePaletteTrigger'))
+  assert.match(subtitle, /case 'News':/)
+  assert.match(shell, /id === 'News' \? '<span class="nav-dot-news" id="nav-dot-news" aria-hidden="true" hidden><\/span>' : ''/)
+  assert.match(read('controls.ts'), /^ {2}news: `<svg/m)
+})
+
+test('the News switch sits after the reports switch', () => {
+  const rows = read('pages/settings-launcher-rows.ts')
+  const reports = rows.indexOf('launcher-performanceReports')
+  const news = rows.indexOf('launcher-liveMessages')
+  assert.ok(reports > 0 && news > reports, 'order')
+  assert.match(rows, /renderSwitch\('launcher', 'liveMessages', 'News and messages'/)
+  assert.match(read('main.ts'), /target\.dataset\.launcher === 'liveMessages'[\s\S]{0,200}setLiveEnabled\(/)
+})
+
+test('opening News marks what it shows as read', () => {
+  const news = read('pages/news.ts')
+  assert.match(news, /mounted\(\)[\s\S]*?markRead\(/)
+  for (const text of ['No news yet.', "News couldn't be loaded. It will try again in a few minutes.", 'News and messages are turned off.']) {
+    assert.ok(news.includes(text), text)
+  }
 })

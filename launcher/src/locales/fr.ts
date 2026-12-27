@@ -2498,4 +2498,10 @@ export default {
   "No thanks": "Non merci",
   "Share performance reports": "Partager les rapports de performances",
   "After each play session of 5 minutes or more, send an anonymous report of your hardware, settings and how smoothly the game ran. Never published.": "Après chaque session de jeu de 5 minutes ou plus, envoie un rapport anonyme sur votre matériel, vos paramètres et la fluidité du jeu. Jamais publié.",
+  "News": "Actualités",
+  "No news yet.": "Pas encore d'actualités.",
+  "News couldn't be loaded. It will try again in a few minutes.": "Impossible de charger les actualités. Nouvel essai dans quelques minutes.",
+  "News and messages are turned off.": "Les actualités et messages sont désactivés.",
+  "News and messages": "Actualités et messages",
+  "Shows news, tips and known issues from the LarpRTX team. Checks GitHub every few minutes and sends nothing about you.": "Affiche les actualités, conseils et problèmes connus de l'équipe LarpRTX. Consulte GitHub toutes les quelques minutes et n'envoie rien vous concernant.",
 } satisfies Record<string, string>

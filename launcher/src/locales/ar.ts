@@ -2269,4 +2269,10 @@ export default {
   "No thanks": "لا، شكرًا",
   "Share performance reports": "مشاركة تقارير الأداء",
   "After each play session of 5 minutes or more, send an anonymous report of your hardware, settings and how smoothly the game ran. Never published.": "بعد كل جلسة لعب مدتها 5 دقائق أو أكثر، يُرسل تقريرًا مجهول الهوية عن عتادك وإعداداتك ومدى سلاسة اللعبة. لا يُنشر أبدًا.",
+  "News": "الأخبار",
+  "No news yet.": "لا توجد أخبار بعد.",
+  "News couldn't be loaded. It will try again in a few minutes.": "تعذّر تحميل الأخبار. ستتم المحاولة مرة أخرى بعد بضع دقائق.",
+  "News and messages are turned off.": "الأخبار والرسائل متوقفة.",
+  "News and messages": "الأخبار والرسائل",
+  "Shows news, tips and known issues from the LarpRTX team. Checks GitHub every few minutes and sends nothing about you.": "يعرض الأخبار والنصائح والمشكلات المعروفة من فريق LarpRTX. يتحقق من GitHub كل بضع دقائق ولا يرسل أي شيء عنك.",
 } satisfies Record<string, string>

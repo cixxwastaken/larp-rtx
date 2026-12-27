@@ -2425,4 +2425,10 @@ export default {
   "No thanks": "いいえ、送信しない",
   "Share performance reports": "パフォーマンスレポートを共有",
   "After each play session of 5 minutes or more, send an anonymous report of your hardware, settings and how smoothly the game ran. Never published.": "5 分以上のプレイセッションのたびに、ハードウェア、設定、ゲームの滑らかさに関する匿名のレポートを送信します。公開されることはありません。",
+  "News": "ニュース",
+  "No news yet.": "ニュースはまだありません。",
+  "News couldn't be loaded. It will try again in a few minutes.": "ニュースを読み込めませんでした。数分後にもう一度試します。",
+  "News and messages are turned off.": "ニュースとメッセージはオフです。",
+  "News and messages": "ニュースとメッセージ",
+  "Shows news, tips and known issues from the LarpRTX team. Checks GitHub every few minutes and sends nothing about you.": "LarpRTX チームからのニュース、ヒント、既知の問題を表示します。数分ごとに GitHub を確認し、あなたに関する情報は何も送信しません。",
 } satisfies Record<string, string>

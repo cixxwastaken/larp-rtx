@@ -112,7 +112,7 @@ import './shell.css'
 import './redesign.css'
 import './brand-dawn.css'
 import './live/live.css'
-import { drawLiveMessages, startLiveMessages } from './live/messages'
+import { drawLiveMessages, setLiveEnabled, startLiveMessages } from './live/messages'
 import { showRow, stepRow } from './pages/settings/selector'
 
 function wireEvents(): void {
@@ -297,6 +297,12 @@ function wireEvents(): void {
       })
     } else if (target.dataset.launcher === 'performanceReports' && target instanceof HTMLInputElement) {
       void setReportsPreference(target)
+    } else if (target.dataset.launcher === 'liveMessages' && target instanceof HTMLInputElement) {
+      const input = target
+      input.disabled = true
+      void setLiveEnabled(input.checked)
+        .catch(error => { input.checked = !input.checked; setNotice(error, true) })
+        .finally(() => { input.disabled = false; if (state.tab === 'News') renderPane() })
     } else if (target.dataset.kbRange && state.changedOnly) {
       drawSettingsTabContent()
     } else if (target.dataset.launcherLanguage) {

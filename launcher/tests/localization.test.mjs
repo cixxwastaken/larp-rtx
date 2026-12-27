@@ -1658,3 +1658,20 @@ test('the rendered Allow tearing row is disabled and explained in every language
   }
   await setLanguage('en', null)
 })
+
+const NEWS_KEYS = ['News', 'No news yet.', "News couldn't be loaded. It will try again in a few minutes.",
+  'News and messages are turned off.', 'News and messages',
+  'Shows news, tips and known issues from the LarpRTX team. Checks GitHub every few minutes and sends nothing about you.',
+  'Dismiss', 'Close']
+
+test('news and live message text is translated in all 14 locales', async () => {
+  assert.equal(languages.length, 14)
+  for (const code of languages) {
+    const catalog = (await import('../src/locales/' + code + '.ts')).default
+    for (const key of NEWS_KEYS) {
+      assert.ok(catalog[key]?.trim(), code + ' untranslated ' + key)
+      assert.notEqual(catalog[key], key, code + ' untranslated ' + key)
+    }
+    assert.ok(catalog[NEWS_KEYS[5]].includes('LarpRTX') && catalog[NEWS_KEYS[5]].includes('GitHub'), code)
+  }
+})

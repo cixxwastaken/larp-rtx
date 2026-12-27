@@ -2498,4 +2498,10 @@ export default {
   "No thanks": "不用了，謝謝",
   "Share performance reports": "分享效能報告",
   "After each play session of 5 minutes or more, send an anonymous report of your hardware, settings and how smoothly the game ran. Never published.": "每次遊玩 5 分鐘或更久後，傳送一份關於硬體、設定與遊戲流暢度的匿名報告。絕不公開。",
+  "News": "新聞",
+  "No news yet.": "尚無新聞。",
+  "News couldn't be loaded. It will try again in a few minutes.": "無法載入新聞。將在幾分鐘後重試。",
+  "News and messages are turned off.": "新聞和訊息已關閉。",
+  "News and messages": "新聞和訊息",
+  "Shows news, tips and known issues from the LarpRTX team. Checks GitHub every few minutes and sends nothing about you.": "顯示來自 LarpRTX 團隊的新聞、提示和已知問題。每隔幾分鐘檢查一次 GitHub，不會傳送任何關於你的資訊。",
 } satisfies Record<string, string>

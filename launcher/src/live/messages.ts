@@ -11,6 +11,7 @@ import { isBusyProcess, settingValue } from '../render'
 import { state } from '../state'
 import type { LiveView } from '../types'
 import { esc } from '../ui'
+import { views } from '../views'
 import {
   type Action, canShowPopup, formatText, type LiveContext, type LiveMessage, localized, matches, newestFirst, newsOrder,
   parseFeed,
@@ -340,6 +341,7 @@ function onLiveClick(event: MouseEvent): void {
 function storeLive(view: LiveView): void {
   state.live = view
   drawLiveMessages()
+  if (state.tab === 'News') views.renderPane()
 }
 
 async function refreshLive(): Promise<void> {

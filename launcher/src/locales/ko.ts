@@ -2473,4 +2473,10 @@ export default {
   "No thanks": "아니요",
   "Share performance reports": "성능 보고서 공유",
   "After each play session of 5 minutes or more, send an anonymous report of your hardware, settings and how smoothly the game ran. Never published.": "5분 이상의 플레이 세션이 끝날 때마다 하드웨어, 설정, 게임의 부드러움에 대한 익명 보고서를 보냅니다. 공개되지 않습니다.",
+  "News": "소식",
+  "No news yet.": "아직 소식이 없습니다.",
+  "News couldn't be loaded. It will try again in a few minutes.": "소식을 불러오지 못했습니다. 몇 분 후 다시 시도합니다.",
+  "News and messages are turned off.": "소식 및 메시지가 꺼져 있습니다.",
+  "News and messages": "소식 및 메시지",
+  "Shows news, tips and known issues from the LarpRTX team. Checks GitHub every few minutes and sends nothing about you.": "LarpRTX 팀의 소식, 팁, 알려진 문제를 보여줍니다. 몇 분마다 GitHub를 확인하며 사용자에 관한 정보는 보내지 않습니다.",
 } satisfies Record<string, string>
