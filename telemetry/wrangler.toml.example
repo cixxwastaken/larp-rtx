@@ -1,0 +1,18 @@
+# Copy to wrangler.toml and fill in database_id from `wrangler d1 create`.
+name = "larprtx-reports"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "larprtx-reports"
+database_id = "<from wrangler d1 create>"
+
+# Daily clean-up of reports older than 180 days.
+[triggers]
+crons = ["17 3 * * *"]
+
+# Keep request logs off: the Worker never logs, and Cloudflare's own logs
+# would hold addresses.
+[observability]
+enabled = false

@@ -75,6 +75,8 @@ fn main() {
     println!("cargo:rerun-if-env-changed=VODKA_BUILD_ID");
     let id = env::var("VODKA_BUILD_ID").ok().filter(|v| !v.is_empty());
     println!("cargo:rustc-env=VODKA_BUILD_ID={}", id.as_deref().unwrap_or("dev"));
+    // Where opt-in performance reports go (src/reports); unset builds never ask.
+    println!("cargo:rerun-if-env-changed=LARPRTX_REPORT_URL");
     println!("cargo:rerun-if-env-changed=VODKA_SOURCE_COMMIT");
     let commit = env::var("VODKA_SOURCE_COMMIT").unwrap_or_else(|_| "dev".into());
     println!("cargo:rustc-env=VODKA_SOURCE_COMMIT={commit}");

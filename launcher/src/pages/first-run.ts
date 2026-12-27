@@ -1,3 +1,4 @@
+import { maybeAskForReports } from '../performance-reports'
 import { renderRunnerSetup, requiredSetupFailure, runnerBlocked } from '../runner-settings'
 import type { ImportResult } from '../api/saves'
 import { backendText } from '../backend-text'
@@ -241,6 +242,7 @@ async function finishSetup(): Promise<void> {
     // A fully auto-detected installation may never have needed a config write.
     if (state.boot.firstRun) await saveConfig()
     state.firstRunPending = false
+    void maybeAskForReports()
     saves = undefined
     redrawSetup('topbar-launch')
   } catch {

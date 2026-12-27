@@ -252,6 +252,7 @@ impl Runner {
             history: self.history.clone(),
             status: Status::starting(kind),
             attempt,
+            reports: crate::reports::send::begin(base, kind, &config, &hardware),
         };
         let base = base.to_owned();
         let user_details = std::env::var_os(gpu_details::SWITCH);
@@ -403,6 +404,20 @@ impl Runner {
                 crate::diagnostics::Outcome::Finished
             };
             output.history.lock().unwrap().end(attempt, outcome);
+            if let Some(collecting) = output.reports.take() {
+                let (base, failed) = (base.clone(), output.status.failed);
+                let exe = config.paths.larp_exe.clone();
+                // Counted before the status goes out, so quick play waits for it.
+                let sending = crate::reports::send::Sending::start();
+                thread::spawn(move || {
+                    let _sending = sending;
+                    let build = crate::updater::installed_build_id(&exe);
+                    let send = crate::reports::send::finish(collecting, &base, failed, build);
+                    if let Some(send) = send {
+                        let _ = send.join();
+                    }
+                });
+            }
             operation.finish(output.status, message, |status| {
                 let _ = output.app.emit("process-status", status);
             });
@@ -524,6 +539,9 @@ impl Runner {
             crate::platform::WRAPPED,
             Instant::now(),
         );
+        if let Some(reports) = &mut output.reports {
+            reports.watch_process(running.child.id());
+        }
         // The Unix wrapper's PID cannot identify a guest crash record.
         let pid = if !crate::platform::WRAPPED {
             running.child.id()
@@ -600,6 +618,9 @@ impl Runner {
                     }
                 }
                 diagnostics.observe(output.status.kind, line, &lower);
+                if let Some(reports) = &mut output.reports {
+                    reports.stats.observe(&line.text);
+                }
                 if crate::platform::WRAPPED && output.status.kind == Kind::Shaders {
                     if log_file.is_none()
                         && let Some(path) = line.text.strip_prefix("LarpRTX log: ")

@@ -8,7 +8,8 @@ import { setNotice } from './feedback'
 import { setLanguage, t } from './i18n'
 import { type ModChange } from './mods'
 import { firstRunProcessChanged, runFirstRunAction } from './pages/first-run'
-import { editShortcut, setWindowPreference } from './pages/settings-launcher-rows'
+import { editShortcut, setReportsPreference, setWindowPreference } from './pages/settings-launcher-rows'
+import { maybeAskForReports } from './performance-reports'
 import {
   commitCapturedKey,
   domKeyToToken,
@@ -292,6 +293,8 @@ function wireEvents(): void {
         if (state.changedOnly) drawSettingsTabContent()
         else syncSettingsCounts()
       })
+    } else if (target.dataset.launcher === 'performanceReports' && target instanceof HTMLInputElement) {
+      void setReportsPreference(target)
     } else if (target.dataset.kbRange && state.changedOnly) {
       drawSettingsTabContent()
     } else if (target.dataset.launcherLanguage) {
@@ -596,6 +599,7 @@ async function main(): Promise<void> {
   state.config = state.boot.config.linux ? structuredClone(state.boot.config) : state.boot.config
   state.config.rememberWindowState ??= true
   state.firstRunPending = state.boot.firstRun
+  state.performanceReports = state.boot.performanceReports
   if (state.firstRunPending) state.tab = 'Play'
   await setLanguage(state.config.language, state.boot.systemLanguage).catch(() => setLanguage('en', null))
   if (state.boot.platform?.importPath) {
@@ -642,6 +646,8 @@ async function main(): Promise<void> {
   const repair = state.boot.platform?.messages.find(([id]) => id === 'repairInstall' || id === 'repairPaths' || id === 'coreConflict')
   if (repair && !state.boot.notice) setNotice(repair[1], true)
   deliverStartupStatus(state.boot.startupStatus)
+  // After the splash and intro, so the question is not drawn under them.
+  if (!state.firstRunPending) window.setTimeout(() => void maybeAskForReports(), 2000)
 
   void refreshReady()
   const settings = refreshSettings()

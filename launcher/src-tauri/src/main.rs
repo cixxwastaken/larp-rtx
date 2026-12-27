@@ -18,6 +18,7 @@ mod playtime;
 mod process;
 mod profiles;
 mod quick_play;
+mod reports;
 mod runtimes;
 mod save_import;
 mod settings;
@@ -136,6 +137,7 @@ struct Bootstrap {
     definitions: Vec<settings::Definition>,
     notice: Option<String>,
     startup_status: Option<serde_json::Value>,
+    performance_reports: reports::Status,
 }
 
 #[tauri::command]
@@ -179,12 +181,41 @@ fn load_when_available(state: &Launcher, waiting: impl FnOnce()) -> Reply<Bootst
         definitions: settings::definitions(),
         notice,
         startup_status: state.session.lock().unwrap().take_status(),
+        performance_reports: reports::status(&state.base),
     })
 }
 
 #[tauri::command]
 async fn hardware_info() -> Reply<hardware::Hardware> {
     async_runtime::spawn_blocking(hardware::detect).await.map_err(|e|e.to_string())
+}
+
+#[tauri::command]
+fn performance_reports_status(state: State<'_, Launcher>) -> Reply<reports::Status> {
+    Ok(reports::status(&state.base))
+}
+
+#[tauri::command]
+fn set_performance_reports(state: State<'_, Launcher>, yes: bool) -> Reply<reports::Status> {
+    if !reports::available() {
+        return Err("This build does not send performance reports".into());
+    }
+    let store = reply(reports::store::set_answer(&state.base, yes))?;
+    Ok(reports::Status { available: true, answer: store.answer })
+}
+
+#[tauri::command]
+async fn performance_report_example(state: State<'_, Launcher>) -> Reply<String> {
+    let base = state.base.clone();
+    async_runtime::spawn_blocking(move || {
+        let config = Config::load(&base).unwrap_or_else(|_| Config::initial(&base));
+        let values = settings::load(&config.paths.data_dir).unwrap_or_default();
+        let id = reports::store::load(&base).install_id.unwrap_or_else(|| "0".repeat(32));
+        let report = reports::report::example(&id, &config, &values, &hardware::detect());
+        serde_json::to_string_pretty(&report).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1072,6 +1103,9 @@ fn main() {
             platform::install_compiler_ipc,
             platform::import_launcher_settings,
             hardware_info,
+            performance_reports_status,
+            set_performance_reports,
+            performance_report_example,
             displays::game_displays,
             check_path,
             is_bundled_shader_dir,

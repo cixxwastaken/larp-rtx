@@ -132,6 +132,62 @@ fn auto_ultrawide_output_is_the_display_size() {
     }
 }
 
+/// The processor's model name, as Windows or Linux reports it.
+pub(crate) fn cpu_name() -> Option<String> {
+    #[cfg(windows)]
+    let name = registry_string(
+        r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+        "ProcessorNameString",
+    );
+    #[cfg(not(windows))]
+    let name = std::fs::read_to_string("/proc/cpuinfo").ok().and_then(|info| {
+        let line = info.lines().find(|line| line.starts_with("model name"))?;
+        Some(line.split_once(':')?.1.to_owned())
+    });
+    name.map(|name| name.trim().chars().take(96).collect())
+}
+
+/// The Windows build number, e.g. 26100.
+#[cfg(windows)]
+pub(crate) fn os_build() -> Option<u32> {
+    let build = registry_string(
+        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+        "CurrentBuildNumber",
+    )?;
+    build.trim().parse().ok()
+}
+
+#[cfg(windows)]
+fn registry_string(subkey: &str, name: &str) -> Option<String> {
+    use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+    use windows::core::HSTRING;
+
+    let (key, name) = (HSTRING::from(subkey), HSTRING::from(name));
+    let mut size = 0u32;
+    // SAFETY: both names are NUL-terminated. No data buffer on the size query.
+    let status = unsafe {
+        RegGetValueW(HKEY_LOCAL_MACHINE, &key, &name, RRF_RT_REG_SZ, None, None, Some(&mut size))
+    };
+    status.ok().ok()?;
+    let mut data = vec![0u16; (size as usize).div_ceil(2) + 1];
+    let mut len = u32::try_from(std::mem::size_of_val(data.as_slice())).ok()?;
+    // SAFETY: `len` is the writable byte capacity of the UTF-16 buffer.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            &key,
+            &name,
+            RRF_RT_REG_SZ,
+            None,
+            Some(data.as_mut_ptr().cast()),
+            Some(&mut len),
+        )
+    };
+    status.ok().ok()?;
+    let end = data.iter().position(|&c| c == 0).unwrap_or(data.len());
+    Some(String::from_utf16_lossy(&data[..end]))
+}
+
 pub(crate) fn architecture(name: Option<&str>) -> String {
     adapter_family(name.unwrap_or_default()).into()
 }

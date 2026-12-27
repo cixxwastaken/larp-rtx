@@ -169,7 +169,11 @@ export interface Bootstrap {
   singleKeyActions: string[]
   definitions: Definition[]
   notice: string | null
+  performanceReports: PerformanceReports
 }
+
+// Opt-in performance reports: available only in builds with a report address.
+export type PerformanceReports = { available: boolean; answer: 'unasked' | 'yes' | 'no' }
 
 export interface UpdateInfo {
   currentVersion: string

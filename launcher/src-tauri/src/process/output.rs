@@ -67,6 +67,8 @@ pub(crate) struct Output {
     pub(super) history: Arc<Mutex<crate::diagnostics::History>>,
     /// The diagnostics attempt this operation belongs to.
     pub(super) attempt: u32,
+    /// The session's performance report, only after the player's yes.
+    pub(super) reports: Option<crate::reports::send::Collecting>,
 }
 
 impl Output {

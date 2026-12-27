@@ -8,8 +8,10 @@ import { el, isBusyProcess, tx } from '../render'
 import { state } from '../state'
 import { renderSwitch } from '../ui'
 import { views } from '../views'
+import { setPerformanceReports } from '../performance-reports'
 
 let savingWindowState: boolean | undefined
+let savingReports: boolean | undefined
 let editingShortcut = false
 let shortcutError: typeof state.notice
 
@@ -25,6 +27,15 @@ export function renderLauncherRows(): string {
         ${renderSwitch('launcher', 'rememberWindowState', 'Remember window size and maximized state', checked, savingWindowState !== undefined)}
       </div>
     </div>
+    ${state.performanceReports?.available ? `<div class="setting-row" data-row-key="performanceReports">
+      <div class="setting-info">
+        <label class="setting-label" for="launcher-performanceReports">${tx('Share performance reports')}</label>
+        <p class="setting-desc">${tx('After each play session of 5 minutes or more, send an anonymous report of your hardware, settings and how smoothly the game ran. Never published.')}</p>
+      </div>
+      <div class="setting-control-cell">
+        ${renderSwitch('launcher', 'performanceReports', 'Share performance reports', savingReports ?? state.performanceReports.answer === 'yes', savingReports !== undefined)}
+      </div>
+    </div>` : ''}
     <div class="setting-row" data-row-key="playtime">
       <div class="setting-info">
         <span class="setting-label">${tx('Total playtime')}</span>
@@ -43,6 +54,25 @@ export function renderLauncherRows(): string {
         <button type="button" class="btn sm ghost" id="shortcut-remove" data-shortcut="remove"${disabled}>${tx('Remove shortcut')}</button>
       </div>
     </div>`}`
+}
+
+export async function setReportsPreference(input: HTMLInputElement, value = input.checked): Promise<void> {
+  if (savingReports !== undefined) return
+  savingReports = value
+  input.disabled = true
+  try {
+    await setPerformanceReports(value)
+    flashSaved(t('Saved'))
+  } catch (error) {
+    setNotice(String(error), true)
+  } finally {
+    savingReports = undefined
+    const current = el<HTMLInputElement>('launcher-performanceReports')
+    if (current) {
+      current.checked = state.performanceReports.answer === 'yes'
+      current.disabled = false
+    }
+  }
 }
 
 export async function resetPlaytime(): Promise<void> {

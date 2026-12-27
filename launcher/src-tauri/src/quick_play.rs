@@ -142,7 +142,13 @@ fn focus(app: &AppHandle) {
 fn act(app: &AppHandle, action: Action) {
     let refusal = match action {
         Action::Exit => {
-            app.exit(0);
+            // Let a performance report from the session just ended go out
+            // first. No window is shown and the game has already ended.
+            let app = app.clone();
+            std::thread::spawn(move || {
+                crate::reports::send::wait_for_sends(std::time::Duration::from_secs(25));
+                app.exit(0);
+            });
             None
         }
         Action::Open => {

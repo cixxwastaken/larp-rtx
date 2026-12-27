@@ -79,6 +79,7 @@ class LauncherState {
   saveFlashTimer: number | undefined
   ready = false
   firstRunPending = false
+  performanceReports: import('./types').PerformanceReports = { available: false, answer: 'no' }
   pathStates: Record<keyof Paths, PathCheckState> = {
     gameDir: { state: 'missing', detail: 'Checking…' },
     larpExe: { state: 'missing', detail: 'Checking…' },
