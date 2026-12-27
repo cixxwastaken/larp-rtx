@@ -174,3 +174,18 @@ test('popups wait for play, installs, updates and first run', () => {
   assert.equal(canShowPopup(idle), true)
   for (const k of Object.keys(idle)) assert.equal(canShowPopup({ ...idle, [k]: true }), false, k)
 })
+
+test('a popup can name its close button, translated, and only a popup', () => {
+  const popup = { ...good, kind: 'popup', dismiss: 'Maybe later', translations: { de: { dismiss: 'Vielleicht später' } } }
+  const m = one(popup).messages[0]
+  assert.equal(m.dismiss, 'Maybe later')
+  assert.equal(localized(m, 'de').dismiss, 'Vielleicht später')
+  assert.equal(localized(m, 'fr').dismiss, 'Maybe later')
+  assert.equal(localized(msg({ kind: 'popup' }), 'en').dismiss, undefined)
+  const long = one({ ...popup, dismiss: 'x'.repeat(33) })
+  assert.equal(long.messages[0].dismiss, undefined)
+  assert.match(long.errors.join('\n'), /close label must be 1 to 32 characters; "Close" is shown/)
+  const banner = one({ ...good, dismiss: 'Maybe later' })
+  assert.equal(banner.messages[0].dismiss, undefined)
+  assert.match(banner.errors.join('\n'), /only a popup has a close label/)
+})

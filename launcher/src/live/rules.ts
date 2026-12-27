@@ -11,7 +11,7 @@ export type Action =
   | { go: 'link'; target: string }
   | { go: 'updates' }
 
-export interface Translation { title?: string; text?: string; button?: string }
+export interface Translation { title?: string; text?: string; button?: string; dismiss?: string }
 
 export interface LiveMessage {
   id: string
@@ -21,6 +21,8 @@ export interface LiveMessage {
   text: string
   date?: string
   button?: { label: string; action: Action }
+  /** A popup's close button, such as "Maybe later"; "Close" when unset. */
+  dismiss?: string
   when: Record<string, unknown>
   translations: Record<string, Translation>
 }
@@ -116,6 +118,7 @@ function parseTranslations(raw: unknown, kind: Kind): Record<string, Translation
     if (fits(value.title, LIMITS.title, 1)) entry.title = value.title
     if (fits(value.text, textLimit(kind))) entry.text = value.text
     if (fits(value.button, LIMITS.label, 1)) entry.button = value.button
+    if (kind === 'popup' && fits(value.dismiss, LIMITS.label, 1)) entry.dismiss = value.dismiss
     out[code] = entry
   }
   return out
@@ -169,6 +172,12 @@ export function parseFeed(feed: unknown, linkNames: readonly string[]): { messag
       const button = parseButton(raw.button, linkNames)
       if (typeof button === 'string') errors.push(`${named}: ${button}; the button is left out`)
       else message.button = button
+    }
+    if (raw.dismiss !== undefined) {
+      if (kind !== 'popup') errors.push(`${named}: only a popup has a close label; it is left out`)
+      else if (!fits(raw.dismiss, LIMITS.label, 1)) {
+        errors.push(`${named}: close label must be 1 to ${LIMITS.label} characters; "Close" is shown`)
+      } else message.dismiss = raw.dismiss
     }
     messages.push(message)
   })
@@ -297,13 +306,17 @@ export function formatText(text: string): string {
 }
 
 /** The message in `language` where translated, English otherwise. */
-export function localized(message: LiveMessage, language: string): { title: string; text: string; button?: string } {
+export function localized(
+  message: LiveMessage,
+  language: string,
+): { title: string; text: string; button?: string; dismiss?: string } {
   const t = message.translations[language] ?? message.translations[language.split('-')[0]] ?? {}
-  const out: { title: string; text: string; button?: string } = {
+  const out: { title: string; text: string; button?: string; dismiss?: string } = {
     title: t.title ?? message.title,
     text: t.text ?? message.text,
   }
   if (message.button) out.button = t.button ?? message.button.label
+  if (message.dismiss) out.dismiss = t.dismiss ?? message.dismiss
   return out
 }
 

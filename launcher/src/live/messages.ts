@@ -203,7 +203,7 @@ function livePopupMarkup(m: LiveMessage): string {
   return `<h2 id="live-popup-title">${esc(text.title)}</h2>
     <div id="live-popup-text" class="live-text">${formatText(text.text)}</div>
     <form method="dialog" class="version-actions">
-      <button class="btn sm" value="close" autofocus>${esc(t('Close'))}</button>
+      <button class="btn sm" value="close" autofocus>${esc(text.dismiss ?? t('Close'))}</button>
       ${livePopupButtonMarkup(m.button && text.button)}
     </form>`
 }

@@ -98,3 +98,9 @@ test('the shell connects the live actions and the app starts them', () => {
   assert.match(source('main.ts'), /import '\.\/live\/live\.css'/)
   assert.match(source('main.ts'), /startLiveMessages\(\)/)
 })
+
+test('the popup close button shows the message close label, or Close', () => {
+  const text = source('live/messages.ts')
+  const markup = text.slice(text.indexOf('function livePopupMarkup'), text.indexOf('function drawLivePopup'))
+  assert.match(markup, /esc\(text\.dismiss \?\? t\('Close'\)\)/)
+})
