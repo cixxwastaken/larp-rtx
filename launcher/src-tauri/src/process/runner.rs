@@ -619,7 +619,7 @@ impl Runner {
                 }
                 diagnostics.observe(output.status.kind, line, &lower);
                 if let Some(reports) = &mut output.reports {
-                    reports.stats.observe(&line.text);
+                    reports.observe_line(&line.text);
                 }
                 if crate::platform::WRAPPED && output.status.kind == Kind::Shaders {
                     if log_file.is_none()

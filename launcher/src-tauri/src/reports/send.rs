@@ -6,6 +6,7 @@ use std::sync::{Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use super::foreground::{self, Foreground};
 use super::report::{self, Settings};
 use super::session::SessionStats;
 use super::store::{self, Answer};
@@ -51,8 +52,9 @@ pub(crate) fn wait_for_sends(limit: Duration) -> bool {
 
 /// A play session that collects: it exists only after the player's yes.
 pub(crate) struct Collecting {
-    pub(crate) stats: SessionStats,
+    stats: SessionStats,
     vram: Option<Sampler>,
+    foreground: Option<Foreground>,
     settings: Settings,
     mods: bool,
     hardware: Hardware,
@@ -64,6 +66,17 @@ impl Collecting {
         if self.vram.is_none() && pid != 0 {
             self.vram = vram::for_process(pid);
         }
+        if self.foreground.is_none() && pid != 0 {
+            self.foreground = foreground::for_process(pid);
+        }
+    }
+
+    /// Takes one line of the game's output; see [`SessionStats::observe`].
+    pub(crate) fn observe_line(&mut self, line: &str) -> bool {
+        let foreground = &self.foreground;
+        self.stats.observe(line, || {
+            foreground.as_ref().map(Foreground::take_away_seconds)
+        })
     }
 }
 
@@ -92,6 +105,7 @@ pub(crate) fn begin_with(
     Some(Collecting {
         stats: SessionStats::new(),
         vram: None,
+        foreground: None,
         settings: Settings::capture(config, &values, hardware),
         mods: report::mods_on(config),
         hardware: hardware.clone(),
@@ -123,10 +137,13 @@ pub(crate) fn finish_with(
     build: Option<String>,
 ) -> Option<JoinHandle<()>> {
     let vram_peak = collecting.vram.and_then(Sampler::finish);
+    // Never seen in front (another process's window, or no check): every
+    // window counts and the report leaves the field out.
+    let tracked = collecting.foreground.is_some_and(Foreground::finish);
     let url = url?.to_owned();
     let summary = collecting
         .stats
-        .summary(collecting.settings.frame_generation_on())?;
+        .summary(collecting.settings.frame_generation_on(), tracked)?;
     // The player may have turned reports off while the game ran.
     let current = store::load(base);
     let today = store::utc_today();
@@ -277,7 +294,7 @@ mod tests {
         let mut collecting =
             begin_with(true, base, Kind::Play, &Config::default(), &hardware()).unwrap();
         for _ in 0..(12 + 72) {
-            collecting.stats.observe(&window());
+            collecting.observe_line(&window());
         }
         collecting
     }
@@ -452,7 +469,7 @@ mod tests {
         )
         .unwrap();
         for _ in 0..(12 + 59) {
-            collecting.stats.observe(&window());
+            collecting.observe_line(&window());
         }
         let (url, _asked) = server(204);
         assert!(finish_with(Some(&url), collecting, temp.path(), false, None).is_none());

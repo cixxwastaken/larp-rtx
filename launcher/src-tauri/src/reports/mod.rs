@@ -1,6 +1,7 @@
 //! Opt-in performance reports: nothing is collected or sent before the
 //! player's yes, and a build without a report address never asks.
 
+pub(crate) mod foreground;
 pub(crate) mod report;
 pub(crate) mod send;
 pub(crate) mod session;

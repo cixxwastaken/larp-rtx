@@ -213,6 +213,7 @@ pub(crate) fn example(
         frame_ms_longest: 88.0,
         frame_generation_ran: "off",
         frame_generation_multiplier: None,
+        background_minutes: None,
     };
     let build_id = crate::updater::installed_build_id(&config.paths.larp_exe);
     build(
@@ -254,6 +255,7 @@ mod tests {
             frame_ms_longest: 88.0,
             frame_generation_ran: "off",
             frame_generation_multiplier: None,
+            background_minutes: None,
         }
     }
 
