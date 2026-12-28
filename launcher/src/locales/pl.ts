@@ -2353,7 +2353,6 @@ export default {
   "Show my runs on my profile": "Show my runs on my profile",
   "My runs": "My runs",
   "No runs posted yet.": "No runs posted yet.",
-  "Turn on \"Show my runs on my profile\" to list your posted runs here.": "Turn on \"Show my runs on my profile\" to list your posted runs here.",
   "Your account is banned.": "Your account is banned.",
   "Reported": "Reported",
   "Report": "Report",

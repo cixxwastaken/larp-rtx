@@ -153,7 +153,7 @@ export async function profile(request, env, now = Date.now()) {
   const shown = { name: row.name, joinedMonth: row.joined.slice(0, 7), moderator: isModerator(env, row.key), runsPosted: count?.n ?? 0 }
   if (row.hardware !== null) shown.hardware = JSON.parse(row.hardware)
   if (row.playtime_hours !== null) shown.playtimeHours = row.playtime_hours
-  if (row.show_runs === 1) {
+  if (row.show_runs === 1 || row.key === caller) {
     const listed = await d1(() =>
       env.DB.prepare('SELECT id, day, board_group, gpu, fps_mean, capped FROM runs WHERE key = ? AND hidden = 0 ORDER BY id DESC LIMIT 50').bind(row.key).all())
     shown.runs = listed.results.map(r => ({ id: r.id, day: r.day, boardGroup: r.board_group, gpu: r.gpu, fpsMean: r.fps_mean, capped: Boolean(r.capped) }))

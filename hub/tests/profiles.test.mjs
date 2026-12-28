@@ -46,6 +46,17 @@ test('a profile shows only shared fields', async () => {
   })
 })
 
+test('the owner sees their own runs with showRuns off, another caller does not', async () => {
+  const env = environment({ MOD_KEYS: '' })
+  const owner = await member(env)
+  const viewer = await member(env, 'BraveOtter-102')
+  env.DB.runs.push({ id: 1, key: owner.key, day: '2026-12-01', board_group: 'g', gpu: 'RTX', fps_mean: 90, capped: 0, hidden: 0 })
+  const own = await (await call(env, 'GET', '/v1/profile/QuietFalcon-417', undefined, owner.auth)).json()
+  assert.deepEqual(own.runs, [{ id: 1, day: '2026-12-01', boardGroup: 'g', gpu: 'RTX', fpsMean: 90, capped: false }])
+  const other = await (await call(env, 'GET', '/v1/profile/QuietFalcon-417', undefined, viewer.auth)).json()
+  assert.equal('runs' in other, false)
+})
+
 test('the moderator badge follows MOD_KEYS', async () => {
   const env = environment()
   const mod = await member(env)

@@ -90,7 +90,8 @@ const { setLanguage } = await import('../src/i18n.ts')
 await setLanguage('en', null)
 const source = path => readFileSync(new URL('../src/' + path, import.meta.url), 'utf8')
 
-const joined = { available: true, joined: 'yes', name: 'QuietFalcon-417', moderator: false, banned: false }
+const off = { hardware: false, playtime: false, runs: false }
+const joined = { available: true, joined: 'yes', name: 'QuietFalcon-417', moderator: false, banned: false, sharing: off, joinUnconfirmed: false }
 const mine = (extra = {}) => { state.hub = { ...joined, ...extra }; return state.hub }
 
 test('shouldConnectChat is true only on the Chat sub-tab while joined', () => {
@@ -114,16 +115,16 @@ test('the Hub tab, Post button and Settings row are hidden without a hub address
   }
   const { renderLauncherRows } = await import('../src/pages/settings-launcher-rows.ts')
   state.config = { rememberWindowState: true }
-  state.hub = { available: false, joined: 'no', moderator: false, banned: false }
+  state.hub = { available: false, joined: 'no', moderator: false, banned: false, sharing: off, joinUnconfirmed: false }
   assert.doesNotMatch(renderLauncherRows(), /data-row-key="hubAccount"/)
-  state.hub = { available: true, joined: 'yes', moderator: false, banned: false }
+  state.hub = { available: true, joined: 'yes', moderator: false, banned: false, sharing: off, joinUnconfirmed: false }
   const rows = renderLauncherRows()
   assert.match(rows, /data-row-key="hubAccount"/)
   for (const label of ['Back up my hub key', 'Restore a hub key', 'Delete my hub account', 'Copy my hub ID', 'Anyone who has this file can use your hub name.']) {
     assert.ok(rows.includes(label), label)
   }
   // Before joining there is nothing to back up or delete; Restore stays.
-  state.hub = { available: true, joined: 'no', moderator: false, banned: false }
+  state.hub = { available: true, joined: 'no', moderator: false, banned: false, sharing: off, joinUnconfirmed: false }
   const before = renderLauncherRows()
   assert.ok(before.includes('Restore a hub key'))
   assert.ok(!before.includes('Delete my hub account'))
@@ -253,8 +254,8 @@ test('no hub file builds markup from a string', () => {
 
 test('the hub page makes no invoke other than hub_status before Join is pressed', async () => {
   const hub = await import('../src/pages/hub.ts')
-  reset({ hub_status: { available: true, joined: 'no', moderator: false, banned: false }, hub_runs: { runs: [], more: false } })
-  state.hub = { available: true, joined: 'no', moderator: false, banned: false }
+  reset({ hub_status: { available: true, joined: 'no', moderator: false, banned: false, sharing: off, joinUnconfirmed: false }, hub_runs: { runs: [], more: false } })
+  state.hub = { available: true, joined: 'no', moderator: false, banned: false, sharing: off, joinUnconfirmed: false }
   state.tab = 'Hub'
   state.subTab = 'Chat'
   const root = new FakeNode('div')
@@ -279,7 +280,7 @@ test('the hub page makes no invoke other than hub_status before Join is pressed'
 
 test('an unreadable key offers Restore and a confirmed Start over', async () => {
   const hub = await import('../src/pages/hub.ts')
-  state.hub = { available: true, joined: 'unreadable', moderator: false, banned: false }
+  state.hub = { available: true, joined: 'unreadable', moderator: false, banned: false, sharing: off, joinUnconfirmed: false }
   const root = new FakeNode('div')
   hub.drawHub(root)
   const out = html(root)
@@ -352,10 +353,51 @@ test('hub page shows the busy notice and keeps other tabs working', async () => 
   assert.ok(!html(root).includes('The hub is busy'))
 })
 
+test('Join again is offered from the joinUnconfirmed flag alone', async () => {
+  const hub = await import('../src/pages/hub.ts')
+  state.tab = 'Hub'
+  state.subTab = 'Results'
+  // A failed sign-in without the flag is only an error: no Join screen.
+  reset({ hub_open: new Error(JSON.stringify({ kind: 'refused', status: 401 })) })
+  mine({ name: undefined })
+  const plain = new FakeNode('div')
+  await hub.enterHub()
+  hub.drawHub(plain)
+  assert.ok(!html(plain).includes('Join the hub'), html(plain))
+  // With the flag, Join shows even when sign-in worked.
+  reset({ hub_open: { ...joined, joinUnconfirmed: true }, hub_runs: { runs: [], more: false } })
+  mine({ joinUnconfirmed: true })
+  const kept = new FakeNode('div')
+  await hub.enterHub()
+  state.hub = { ...joined, joinUnconfirmed: true }
+  hub.drawHub(kept)
+  assert.ok(html(kept).includes('Join the hub'))
+})
+
+test('the share switches render from the status and nothing uses localStorage', async () => {
+  const hub = await import('../src/pages/hub.ts')
+  mine({ sharing: { hardware: true, playtime: false, runs: true } })
+  state.subTab = 'Me'
+  const root = new FakeNode('div')
+  hub.drawHub(root)
+  const boxes = elements(root).filter(node => node.dataset.hubShare)
+  assert.deepEqual(boxes.map(box => [box.dataset.hubShare, box.checked]), [['hardware', true], ['playtime', false], ['runs', true]])
+  mine()
+  hub.drawHub(root)
+  assert.deepEqual(elements(root).filter(node => node.dataset.hubShare).map(box => box.checked), [false, false, false])
+  // A change goes through hub_set_sharing and the answer is the new truth.
+  reset({ hub_set_sharing: { ...joined, sharing: { hardware: true, playtime: false, runs: false } }, hub_profile: { name: 'QuietFalcon-417' } })
+  state.tab = 'Hub'
+  await hub.shareChanged('hardware', true)
+  assert.ok(sent.includes('hub_set_sharing'))
+  assert.equal(state.hub.sharing.hardware, true)
+  for (const file of ['pages/hub.ts', 'pages/hub-chat.ts', 'hub/api.ts', 'hub/account.ts']) assert.doesNotMatch(source(file), /localStorage|sessionStorage/, file)
+})
+
 test('a kept key that was never confirmed still offers Join', async () => {
   const hub = await import('../src/pages/hub.ts')
   reset({ hub_open: new Error(JSON.stringify({ kind: 'refused', status: 401 })) })
-  mine({ name: undefined })
+  mine({ name: undefined, joinUnconfirmed: true })
   state.tab = 'Hub'
   state.subTab = 'Chat'
   const root = new FakeNode('div')
@@ -392,7 +434,7 @@ function benchmarkDetail(hubState, run) {
 
 test('Post to hub shows the exact copy and is hidden for unpostable runs', () => {
   const run = { id: 'run-1', started: 1, passes: [], track: 'atlantic', variant: 0, settings: {}, postable: true, adapter: null, vodka: '1', virage: '0.7.3', duration: null, message: null }
-  const on = { available: true, joined: 'yes', moderator: false, banned: false }
+  const on = { available: true, joined: 'yes', moderator: false, banned: false, sharing: off, joinUnconfirmed: false }
   const shown = benchmarkDetail(on, run)
   assert.match(shown, /data-bench-post="run-1"/)
   assert.ok(shown.includes("Posts this run with your PC's hardware under your hub name."))

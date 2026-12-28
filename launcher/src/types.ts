@@ -27,6 +27,10 @@ export interface HubStatus {
   name?: string
   moderator: boolean
   banned: boolean
+  /** What the player chose to share, from the saved choice. Off until chosen. */
+  sharing: { hardware: boolean; playtime: boolean; runs: boolean }
+  /** A join went out and its answer was never seen: offer Join again. */
+  joinUnconfirmed: boolean
 }
 
 export type SettingsTab = 'graphics' | 'display' | 'controls' | 'game' | 'launcher' | 'advanced' | 'experimental' | 'keybinds' | 'buttons' | 'version'

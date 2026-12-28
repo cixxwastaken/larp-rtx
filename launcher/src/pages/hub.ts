@@ -13,12 +13,12 @@ import { button, fill, h } from '../hub/dom'
 import { hubErrorText, parseHubError, type HubError } from '../hub/errors'
 import { t } from '../i18n'
 import { state } from '../state'
+import type { HubStatus } from '../types'
 import { views, type Page } from '../views'
 import { chatClick, drawChat, initChat, syncChat } from './hub-chat'
 import './hub.css'
 
-const SHARING_KEY = 'larprtx-hub-sharing'
-type Sharing = { hardware: boolean; playtime: boolean; runs: boolean }
+type Sharing = HubStatus['sharing']
 
 export const hubUi = {
   /** What the last call that failed said; cleared by the next success. */
@@ -40,28 +40,6 @@ export const hubUi = {
   busy: false,
   /** The page has signed in this visit, so a sub-tab may ask for its data. */
   ready: false,
-  sharing: readSharing(),
-}
-
-/** Hardware and playtime sharing are off until the player turns them on. */
-function readSharing(): Sharing {
-  const off = { hardware: false, playtime: false, runs: false }
-  try {
-    const saved = JSON.parse(localStorage.getItem(SHARING_KEY) ?? 'null')
-    return saved && typeof saved === 'object'
-      ? { hardware: saved.hardware === true, playtime: saved.playtime === true, runs: saved.runs === true }
-      : off
-  } catch {
-    return off
-  }
-}
-
-function saveSharing(): void {
-  try {
-    localStorage.setItem(SHARING_KEY, JSON.stringify(hubUi.sharing))
-  } catch {
-    // Without storage the switches start off again next time.
-  }
 }
 
 function redrawHub(): void {
@@ -172,7 +150,7 @@ function hubNotice(error: HubError): HTMLElement {
 }
 
 function joinScreen(): HTMLElement {
-  const kept = state.hub.joined === 'yes'
+  const kept = state.hub.joined === 'yes' && state.hub.joinUnconfirmed
   return h('section', { class: 'card hub-join' },
     h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, t('Join the hub'))),
     h('p', {}, t('The hub is a place for LarpRTX players to post benchmark results, compare them and chat.')),
@@ -300,7 +278,7 @@ function drawBoards(host: HTMLElement): void {
 
 function shareSwitch(key: keyof Sharing, label: string): HTMLElement {
   const box = h('input', { type: 'checkbox', attrs: { role: 'switch', 'aria-label': label }, data: { hubShare: key } }) as HTMLInputElement
-  box.checked = hubUi.sharing[key]
+  box.checked = state.hub.sharing[key]
   return h('label', { class: 'hub-share' },
     h('span', { class: 'switch' }, box, h('span', { class: 'switch-track', attrs: { 'aria-hidden': 'true' } })),
     h('span', {}, label))
@@ -325,12 +303,12 @@ function drawMe(host: HTMLElement): void {
         ? h('table', { class: 'bench-table hub-table' }, h('tbody', {}, ...runs.map(run => h('tr', {},
           h('td', {}, run.boardGroup), h('td', {}, run.gpu ?? '—'), h('td', {}, fps(run.fpsMean)), h('td', {}, run.day),
           h('td', {}, button(t('Delete'), { hub: 'delete-run', id: String(run.id) }, { class: 'btn sm ghost' }))))))
-        : h('p', { class: 'setting-desc' }, hubUi.sharing.runs ? t('No runs posted yet.') : t('Turn on "Show my runs on my profile" to list your posted runs here.'))))
+        : h('p', { class: 'setting-desc' }, t('No runs posted yet.'))))
 }
 
 export function drawHub(root: HTMLElement): void {
   const joined = state.hub.joined
-  const unconfirmed = joined === 'yes' && !state.hub.name && !!hubUi.error && hubUi.error.kind !== 'busy' && hubUi.error.kind !== 'offline'
+  const unconfirmed = joined === 'yes' && state.hub.joinUnconfirmed
   if (joined === 'unreadable') {
     root.replaceChildren(unreadableScreen())
     return
@@ -388,12 +366,10 @@ async function showProfile(name: string): Promise<void> {
   redrawHub()
 }
 
-async function shareChanged(key: keyof Sharing, on: boolean): Promise<void> {
-  const next = { ...hubUi.sharing, [key]: on }
+export async function shareChanged(key: keyof Sharing, on: boolean): Promise<void> {
+  const next: Sharing = { ...state.hub.sharing, [key]: on }
   try {
     state.hub = await hubSetSharing(next.hardware, next.playtime, next.runs)
-    hubUi.sharing = next
-    saveSharing()
     hubUi.mine = undefined
     hubUi.loaded = ''
   } catch (error) {

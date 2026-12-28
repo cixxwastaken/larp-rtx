@@ -53,6 +53,18 @@ pub(crate) struct HubStatus {
     name: Option<String>,
     moderator: bool,
     banned: bool,
+    /// What the player chose to share (all off until chosen), from `hub-local.json`.
+    sharing: Sharing,
+    /// A join request went out and its answer was never seen: Join sends it again.
+    join_unconfirmed: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Sharing {
+    hardware: bool,
+    playtime: bool,
+    runs: bool,
 }
 
 /// The run list's filters, as the Worker takes them.
@@ -135,16 +147,27 @@ impl Hub {
 
     /// No network call: what the key file and the last sign-in say.
     pub(crate) fn status(&self) -> HubStatus {
-        let mut status = HubStatus { available: self.url.is_some(), joined: Joined::No, name: None, moderator: false, banned: false };
+        let mut status = HubStatus {
+            available: self.url.is_some(),
+            joined: Joined::No,
+            name: None,
+            moderator: false,
+            banned: false,
+            sharing: Sharing::default(),
+            join_unconfirmed: false,
+        };
         if self.url.is_none() {
             return status;
         }
+        let saved = local::load(&self.base);
+        status.sharing = Sharing { hardware: saved.share_hardware, playtime: saved.share_playtime, runs: saved.share_runs };
+        status.join_unconfirmed = saved.join_unconfirmed;
         match identity::load(&self.base) {
             identity::Loaded::Missing => {}
             identity::Loaded::Unreadable => status.joined = Joined::Unreadable,
             identity::Loaded::Ready(_) => {
                 status.joined = Joined::Yes;
-                if let Some(account) = self.client.account().or_else(|| local::load(&self.base).account) {
+                if let Some(account) = self.client.account().or(saved.account) {
                     status.name = Some(account.name).filter(|name| !name.is_empty());
                     status.moderator = account.moderator;
                     status.banned = account.banned;
@@ -1018,6 +1041,25 @@ mod tests {
         assert!(!temp.path().join(identity::FILE).exists());
         assert!(!temp.path().join(local::FILE).exists());
         assert_eq!(hub.status().joined, Joined::No);
+    }
+
+    #[test]
+    fn status_carries_the_saved_sharing_and_the_unconfirmed_join() {
+        let temp = tempfile::tempdir().unwrap();
+        let stub = Stub::start(answer);
+        let hub = hub_at(temp.path(), &stub);
+        let fresh = hub.status();
+        assert_eq!(fresh.sharing, Sharing::default());
+        assert!(!fresh.join_unconfirmed);
+        let json = serde_json::to_value(&fresh).unwrap();
+        assert_eq!(json["sharing"], json!({"hardware": false, "playtime": false, "runs": false}));
+        assert_eq!(json["joinUnconfirmed"], false);
+        let hub = joined(temp.path(), &stub);
+        let shared = hub.set_sharing(true, false, true).unwrap();
+        assert_eq!(shared.sharing, Sharing { hardware: true, playtime: false, runs: true });
+        assert_eq!(hub_at(temp.path(), &stub).status().sharing, shared.sharing);
+        hub.set_join_unconfirmed(true);
+        assert!(hub.status().join_unconfirmed);
     }
 
     #[test]
