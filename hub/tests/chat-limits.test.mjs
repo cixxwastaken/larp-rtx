@@ -261,3 +261,24 @@ test('connect builds the history before accepting the socket', async () => {
   await assert.rejects(open(room, 'K1'))
   assert.equal(room.ctx.sockets.length, 0)
 })
+
+test('two sends from one key fired together store one message and refuse the other with rate', async () => {
+  const room = rig()
+  const socket = await open(room, 'K1')
+  await Promise.all([say(room, socket, 'a'), say(room, socket, 'b')])
+  assert.equal((await messages(room)).length, 1)
+  assert.deepEqual(socket.frames().filter(f => f.type === 'error'), [{ type: 'error', code: 'rate' }])
+  assert.equal(socket.frames().filter(f => f.type === 'message').length, 1)
+})
+
+test('two reports fired together at 9 of 10 used make one queue row and one reports error', async () => {
+  const room = rig()
+  const author = await open(room, 'AUTHOR', 'BoldOtter-208')
+  const reporter = await open(room, 'REPORTER')
+  const { id } = await speak(room, author, 'hi')
+  room.ctx.storage.data.set('reports:REPORTER:2026-12-28', 9)
+  await Promise.all([report(room, reporter, id), report(room, reporter, id)])
+  assert.equal(room.room.env.DB.queue.length, 1)
+  assert.deepEqual(reporter.frames().filter(f => f.type === 'error'), [{ type: 'error', code: 'reports' }])
+  assert.equal(room.ctx.storage.data.get('reports:REPORTER:2026-12-28'), 10)
+})

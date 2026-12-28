@@ -279,12 +279,15 @@ export function roomContext() {
   const data = new Map()
   const sockets = []
   let alarm = null
+  // Every operation yields once before it touches the data, like real storage, so calls from two handlers really interleave.
+  const hop = () => new Promise(resolve => setImmediate(resolve))
   const storage = {
     data,
-    get: async key => structuredClone(data.get(key)),
-    put: async (key, value) => void data.set(key, structuredClone(value)),
-    delete: async key => data.delete(key),
+    get: async key => (await hop(), structuredClone(data.get(key))),
+    put: async (key, value) => (await hop(), void data.set(key, structuredClone(value))),
+    delete: async key => (await hop(), data.delete(key)),
     list: async ({ prefix = '', reverse = false, limit } = {}) => {
+      await hop()
       let keys = [...data.keys()].filter(k => k.startsWith(prefix)).sort()
       if (reverse) keys.reverse()
       if (limit) keys = keys.slice(0, limit)

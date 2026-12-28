@@ -78,6 +78,7 @@ export class ChatRoom {
     this.env = env
     this.now = env?.CLOCK ?? Date.now
     this.rates = new Map()
+    this.tail = Promise.resolve()
   }
 
   async fetch(request) {
@@ -158,6 +159,13 @@ export class ChatRoom {
     this.broadcast({ type: 'message', message })
   }
 
+  // Runs fn after every earlier exclusive call has finished, so a read-then-write on storage can't interleave with another.
+  exclusive(fn) {
+    const run = this.tail.then(fn)
+    this.tail = run.catch(() => {})
+    return run
+  }
+
   // A report is its own handler: the D1 insert never sits between a send's reads and writes.
   // The daily count lives in room storage (cheaper than counting D1 rows, and it needs no query).
   async report(ws, frame) {
@@ -169,9 +177,14 @@ export class ChatRoom {
     if (!message) return fail('gone')
     const minute = minuteOf(this.now())
     const counter = `reports:${sender.key}:${minute.slice(0, 10)}`
-    const used = (await storage.get(counter)) ?? 0
-    if (used >= REPORTS_PER_DAY) return fail('reports')
-    await storage.put(counter, used + 1) // reserved before the insert, so parallel reports can't pass the limit together
+    // Reserved before the insert, and under the lock, so parallel reports can't pass the limit together.
+    const reserved = await this.exclusive(async () => {
+      const used = (await storage.get(counter)) ?? 0
+      if (used >= REPORTS_PER_DAY) return false
+      await storage.put(counter, used + 1)
+      return true
+    })
+    if (!reserved) return fail('reports')
     await this.armAlarm()
     try {
       await d1(() => this.env.DB.prepare('INSERT INTO queue (day, minute, reporter, message_id, message_from, message_name, text) VALUES (?, ?, ?, ?, ?, ?, ?)')
