@@ -27,7 +27,11 @@ async function open(rig, key, name, { mod = '0', banned = '0' } = {}) {
   return rig.server()
 }
 
-const say = (rig, socket, text) => rig.room.webSocketMessage(socket, JSON.stringify({ type: 'send', text }))
+// Each line moves the injected clock on, so the room's 2-second rule never gets in the way of tests about other things.
+const say = (rig, socket, text) => {
+  rig.clock.now += 4000
+  return rig.room.webSocketMessage(socket, JSON.stringify({ type: 'send', text }))
+}
 
 test('connecting sends history of at most 100 messages, the slow and locked state, and the sender\'s name', async () => {
   const rig = roomNamespace(ChatRoom)

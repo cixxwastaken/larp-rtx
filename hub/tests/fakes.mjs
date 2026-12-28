@@ -11,6 +11,7 @@ const { FASTEST, GROUPS, PLAYTIME, RUNS } = SQL
 export function database({ failAll = false, clashNames = 0 } = {}) {
   const accounts = []
   const runs = []
+  const queue = []
   const statements = []
   let clashes = clashNames
 
@@ -48,6 +49,11 @@ export function database({ failAll = false, clashNames = 0 } = {}) {
         id, key, day, run_id: runId, track, virage, track_hash: trackHash, board_group: group, gpu, gpu_vendor: vendor, launcher, resolution, capped, fps_mean: fps, hidden: 0, body,
       })
       return { success: true, meta: { changes: 1, last_row_id: id } }
+    }
+    if (kind === 'run' && sql === 'INSERT INTO queue (day, minute, reporter, message_id, message_from, message_name, text) VALUES (?, ?, ?, ?, ?, ?, ?)') {
+      const [day, minute, reporter, messageId, from, name, text] = args
+      queue.push({ id: queue.length + 1, day, minute, reporter, message_id: messageId, message_from: from, message_name: name, text, closed: 0 })
+      return { success: true, meta: { changes: 1 } }
     }
     if (sql === 'DELETE FROM runs WHERE id = ? AND key = ?') {
       const at = runs.findIndex(r => r.id === args[0] && r.key === args[1])
@@ -161,6 +167,7 @@ export function database({ failAll = false, clashNames = 0 } = {}) {
   return {
     accounts,
     runs,
+    queue,
     statements,
     prepare(sql) {
       return {

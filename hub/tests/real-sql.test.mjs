@@ -124,3 +124,12 @@ test('real SQL: the daily limit holds at 20', async () => {
   assert.equal(last, 429)
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM runs WHERE key = ?').get(ann).n, 20)
 })
+
+test('real SQL: the chat report insert fits the queue table', async () => {
+  const { db, env } = realEnvironment()
+  await env.DB.prepare('INSERT INTO queue (day, minute, reporter, message_id, message_from, message_name, text) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .bind('2026-12-28', '2026-12-28T12:00', 'REPORTER', '0123456789abcdef', 'AUTHOR', 'BoldOtter-208', 'spam').run()
+  assert.deepEqual({ ...db.prepare('SELECT * FROM queue').get() }, {
+    id: 1, day: '2026-12-28', minute: '2026-12-28T12:00', reporter: 'REPORTER', message_id: '0123456789abcdef', message_from: 'AUTHOR', message_name: 'BoldOtter-208', text: 'spam', closed: 0,
+  })
+})

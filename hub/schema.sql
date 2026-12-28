@@ -35,3 +35,17 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 CREATE INDEX IF NOT EXISTS runs_board ON runs (board_group, capped, hidden);
 CREATE INDEX IF NOT EXISTS runs_key ON runs (key);
+
+-- Reported chat messages waiting for a moderator (see chat.js). Day and minute are UTC, no seconds.
+CREATE TABLE IF NOT EXISTS queue (
+  id INTEGER PRIMARY KEY,
+  day TEXT NOT NULL,
+  minute TEXT NOT NULL,
+  reporter TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  message_from TEXT NOT NULL,
+  message_name TEXT NOT NULL,
+  text TEXT NOT NULL,
+  closed INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS queue_open ON queue (closed, id);
