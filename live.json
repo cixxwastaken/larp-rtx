@@ -33,6 +33,27 @@
         "go": "link",
         "target": "report-issue"
       }
+    },
+    {
+      "id": "2026-12-28-try-ps5-pro",
+      "kind": "popup",
+      "tone": "info",
+      "title": "Your PC can handle more: try PS5 Pro mode?",
+      "text": "Your graphics card has the video memory for the **PS5 Pro** console mode, the game's most detailed look: more ray-traced shadows, full reflections, and higher-quality lighting, shadows and water. It asks more of your PC, so expect a lower frame rate than Series X.\n\n**Yeah, sure** takes you to the console mode setting: pick **PS5 Pro** there. You can switch back any time, and your saves aren't affected.",
+      "button": {
+        "label": "Yeah, sure",
+        "go": "setting",
+        "target": "console"
+      },
+      "dismiss": "Maybe later",
+      "when": {
+        "launcher": ">=0.5.3",
+        "vramGbAtLeast": 12,
+        "preset": [
+          "series-s",
+          "series-x"
+        ]
+      }
     }
   ]
 }
