@@ -1,5 +1,6 @@
 // Join and sign-in. An account is a device public key, a generated name and a join date, nothing else.
-import { isPublicKey, makeChallenge, makeToken, verifySignIn, isModerator } from './auth.js'
+import { isPublicKey, makeChallenge, makeToken, verifySignIn, isModerator, checkToken } from './auth.js'
+import { checkHardware } from './hardware.js'
 import { randomName } from './names.js'
 import { reply, readCapped, d1 } from './http.js'
 
@@ -28,8 +29,8 @@ const randomInt = n => crypto.getRandomValues(new Uint32Array(1))[0] % n
 const dayOf = ms => new Date(ms).toISOString().slice(0, 10)
 const isClash = (error, column) => String(error?.cause?.message ?? error?.message ?? error).includes(`UNIQUE constraint failed: accounts.${column}`)
 
-async function readJson(request) {
-  const body = await readCapped(request, MAX_BODY)
+async function readJson(request, max = MAX_BODY) {
+  const body = await readCapped(request, max)
   if (body === null) return { status: 413 }
   try {
     const parsed = JSON.parse(body)
@@ -39,12 +40,12 @@ async function readJson(request) {
   }
 }
 
-async function tellRoom(env, key, at) {
+async function tellRoom(env, event, payload) {
   try {
     const room = env.CHAT.get(env.CHAT.idFromName('global'))
-    await room.fetch('https://room/joined', { method: 'POST', body: JSON.stringify({ key, at }) })
+    await room.fetch('https://room/' + event, { method: 'POST', body: JSON.stringify(payload) })
   } catch {
-    // The account exists either way; the room only learns the join time for its new-account wait.
+    // The database change stands either way; the room catches up on the next event.
   }
 }
 
@@ -71,7 +72,7 @@ export async function join(request, env, now = Date.now(), pick = randomInt) {
       if (isClash(error, 'key')) return reply(409, { ok: false, reason: 'exists' })
       throw error
     }
-    await tellRoom(env, key, now)
+    await tellRoom(env, 'joined', { key, at: now })
     return reply(200, { name })
   }
   throw new Error('no free name')
@@ -94,4 +95,105 @@ export async function session(request, env, now = Date.now()) {
   if (!account) return reply(401, { ok: false })
   const { token, expires } = await makeToken(env, key, now)
   return reply(200, { token, expires, name: account.name, moderator: isModerator(env, key), banned: account.banned === 1 })
+}
+
+// ---- Profiles, rename and delete. Every route needs a session token. ----
+
+const MAX_PROFILE_BODY = 2048
+const MAX_PLAYTIME_HOURS = 100000
+const REROLL_WAIT_DAYS = 30
+const DAY_MS = 86_400_000
+const NAME_PATTERN = /^[A-Z][a-z]+[A-Z][a-z]+-\d{3}$/
+
+const addDays = (day, days) => dayOf(Date.parse(day + 'T00:00:00Z') + days * DAY_MS)
+const signedIn = (request, env, now) => checkToken(env, request.headers.get('authorization'), now)
+const refuse = reason => reply(400, { ok: false, reason })
+
+export async function updateProfile(request, env, now = Date.now()) {
+  const key = await signedIn(request, env, now)
+  if (!key) return reply(401, { ok: false })
+  const read = await readJson(request, MAX_PROFILE_BODY)
+  if (!read.value) return reply(read.status, { ok: false })
+  const body = read.value
+  for (const field of ['hardware', 'playtimeHours', 'showRuns']) if (!Object.hasOwn(body, field)) return refuse('missing ' + field)
+
+  let hardware = null
+  if (body.hardware !== null) {
+    const checked = checkHardware(body.hardware)
+    if (!checked.clean) return refuse(checked.reason)
+    hardware = JSON.stringify(checked.clean)
+  }
+  const hours = body.playtimeHours
+  if (hours !== null && !(typeof hours === 'number' && Number.isFinite(hours) && hours >= 0 && hours <= MAX_PLAYTIME_HOURS)) return refuse('bad playtimeHours')
+  if (typeof body.showRuns !== 'boolean') return refuse('bad showRuns')
+
+  const result = await d1(() =>
+    env.DB.prepare('UPDATE accounts SET hardware = ?, playtime_hours = ?, show_runs = ? WHERE key = ?').bind(hardware, hours, body.showRuns ? 1 : 0, key).run())
+  return result.meta.changes === 0 ? reply(401, { ok: false }) : reply(200, { ok: true })
+}
+
+export async function profile(request, env, now = Date.now()) {
+  if (!(await signedIn(request, env, now))) return reply(401, { ok: false })
+  let name
+  try {
+    name = decodeURIComponent(new URL(request.url).pathname.slice('/v1/profile/'.length))
+  } catch {
+    return reply(404, { ok: false })
+  }
+  if (!NAME_PATTERN.test(name)) return reply(404, { ok: false })
+  const row = await d1(() =>
+    env.DB.prepare('SELECT key, name, joined, banned, hardware, playtime_hours, show_runs FROM accounts WHERE name = ?').bind(name).first())
+  if (!row || row.banned === 1) return reply(404, { ok: false })
+  const count = await d1(() => env.DB.prepare('SELECT COUNT(*) AS n FROM runs WHERE key = ? AND hidden = 0').bind(row.key).first())
+  const shown = { name: row.name, joinedMonth: row.joined.slice(0, 7), moderator: isModerator(env, row.key), runsPosted: count?.n ?? 0 }
+  if (row.hardware !== null) shown.hardware = JSON.parse(row.hardware)
+  if (row.playtime_hours !== null) shown.playtimeHours = row.playtime_hours
+  if (row.show_runs === 1) {
+    const listed = await d1(() =>
+      env.DB.prepare('SELECT id, day, board_group, gpu, fps_mean, capped FROM runs WHERE key = ? AND hidden = 0 ORDER BY id DESC LIMIT 50').bind(row.key).all())
+    shown.runs = listed.results.map(r => ({ id: r.id, day: r.day, board_group: r.board_group, gpu: r.gpu, fps_mean: r.fps_mean, capped: Boolean(r.capped) }))
+  }
+  return reply(200, shown)
+}
+
+export async function rename(request, env, now = Date.now(), pick = randomInt) {
+  const key = await signedIn(request, env, now)
+  if (!key) return reply(401, { ok: false })
+  const today = dayOf(now)
+  const cutoff = addDays(today, -REROLL_WAIT_DAYS)
+  const wait = async () => {
+    const row = await d1(() => env.DB.prepare('SELECT rerolled_on FROM accounts WHERE key = ?').bind(key).first())
+    if (!row) return reply(401, { ok: false })
+    if (row.rerolled_on !== null && row.rerolled_on > cutoff) return reply(429, { ok: false, reason: 'wait', nextDay: addDays(row.rerolled_on, REROLL_WAIT_DAYS) })
+    return null
+  }
+  const early = await wait()
+  if (early) return early
+
+  for (let attempt = 0; attempt < NAME_TRIES; attempt++) {
+    const name = randomName(pick)
+    let result
+    try {
+      // The date test is repeated in the statement so two quick requests cannot both pass.
+      result = await d1(() =>
+        env.DB.prepare('UPDATE accounts SET name = ?, rerolled_on = ?, free_reroll_used = 1 WHERE key = ? AND (rerolled_on IS NULL OR rerolled_on <= ?)')
+          .bind(name, today, key, cutoff).run())
+    } catch (error) {
+      if (isClash(error, 'name')) continue
+      throw error
+    }
+    if (result.meta.changes === 0) return (await wait()) ?? reply(401, { ok: false })
+    await tellRoom(env, 'renamed', { key, name })
+    return reply(200, { name })
+  }
+  throw new Error('no free name')
+}
+
+export async function deleteAccount(request, env, now = Date.now()) {
+  const key = await signedIn(request, env, now)
+  if (!key) return reply(401, { ok: false })
+  await d1(() => env.DB.prepare('DELETE FROM runs WHERE key = ?').bind(key).run())
+  await d1(() => env.DB.prepare('DELETE FROM accounts WHERE key = ?').bind(key).run())
+  await tellRoom(env, 'deleted', { key })
+  return reply(200, { ok: true })
 }

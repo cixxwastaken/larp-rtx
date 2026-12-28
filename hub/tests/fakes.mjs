@@ -4,6 +4,7 @@
 // Options: failAll makes every statement throw; clashNames makes that many inserts fail on a taken name.
 export function database({ failAll = false, clashNames = 0 } = {}) {
   const accounts = []
+  const runs = []
   const statements = []
   let clashes = clashNames
 
@@ -20,6 +21,43 @@ export function database({ failAll = false, clashNames = 0 } = {}) {
       if (sql === 'SELECT name, banned FROM accounts WHERE key = ?') {
         const row = accounts.find(a => a.key === args[0])
         return row ? { name: row.name, banned: row.banned } : null
+      }
+    }
+    if (kind === 'first') {
+      if (sql === 'SELECT key, name, joined, banned, hardware, playtime_hours, show_runs FROM accounts WHERE name = ?')
+        return accounts.find(a => a.name === args[0]) ?? null
+      if (sql === 'SELECT rerolled_on FROM accounts WHERE key = ?') {
+        const row = accounts.find(a => a.key === args[0])
+        return row ? { rerolled_on: row.rerolled_on } : null
+      }
+      if (sql === 'SELECT COUNT(*) AS n FROM runs WHERE key = ? AND hidden = 0')
+        return { n: runs.filter(r => r.key === args[0] && !r.hidden).length }
+    }
+    if (kind === 'all' && sql === 'SELECT id, day, board_group, gpu, fps_mean, capped FROM runs WHERE key = ? AND hidden = 0 ORDER BY id DESC LIMIT 50')
+      return { results: runs.filter(r => r.key === args[0] && !r.hidden).sort((a, b) => b.id - a.id).slice(0, 50) }
+    if (kind === 'run') {
+      if (sql === 'UPDATE accounts SET hardware = ?, playtime_hours = ?, show_runs = ? WHERE key = ?') {
+        const row = accounts.find(a => a.key === args[3])
+        if (row) Object.assign(row, { hardware: args[0], playtime_hours: args[1], show_runs: args[2] })
+        return { success: true, meta: { changes: row ? 1 : 0 } }
+      }
+      if (sql === 'UPDATE accounts SET name = ?, rerolled_on = ?, free_reroll_used = 1 WHERE key = ? AND (rerolled_on IS NULL OR rerolled_on <= ?)') {
+        const [name, day, key, cutoff] = args
+        const row = accounts.find(a => a.key === key)
+        if (!row || (row.rerolled_on !== null && row.rerolled_on > cutoff)) return { success: true, meta: { changes: 0 } }
+        if (accounts.some(a => a.name === name && a.key !== key)) throw new Error('D1_ERROR: UNIQUE constraint failed: accounts.name')
+        Object.assign(row, { name, rerolled_on: day, free_reroll_used: 1 })
+        return { success: true, meta: { changes: 1 } }
+      }
+      if (sql === 'DELETE FROM runs WHERE key = ?') {
+        const before = runs.length
+        for (let i = runs.length - 1; i >= 0; i--) if (runs[i].key === args[0]) runs.splice(i, 1)
+        return { success: true, meta: { changes: before - runs.length } }
+      }
+      if (sql === 'DELETE FROM accounts WHERE key = ?') {
+        const at = accounts.findIndex(a => a.key === args[0])
+        if (at >= 0) accounts.splice(at, 1)
+        return { success: true, meta: { changes: at >= 0 ? 1 : 0 } }
       }
     }
     if (kind === 'run' && sql === 'INSERT INTO accounts (key, name, joined) VALUES (?, ?, ?)') {
@@ -40,12 +78,14 @@ export function database({ failAll = false, clashNames = 0 } = {}) {
 
   return {
     accounts,
+    runs,
     statements,
     prepare(sql) {
       return {
         bind: (...args) => ({
           first: async () => execute(sql, args, 'first'),
           run: async () => execute(sql, args, 'run'),
+          all: async () => execute(sql, args, 'all'),
         }),
       }
     },

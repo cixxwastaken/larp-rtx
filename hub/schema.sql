@@ -12,3 +12,24 @@ CREATE TABLE IF NOT EXISTS accounts (
   show_runs INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS accounts_joined ON accounts (joined);
+
+-- Posted runs (see runs.js). Created here because profiles count and delete them.
+CREATE TABLE IF NOT EXISTS runs (
+  id INTEGER PRIMARY KEY,
+  key TEXT NOT NULL,
+  day TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  track_hash TEXT NOT NULL,
+  board_group TEXT NOT NULL,
+  gpu TEXT,
+  gpu_vendor TEXT,
+  launcher TEXT NOT NULL,
+  resolution TEXT NOT NULL,
+  capped INTEGER NOT NULL,
+  fps_mean REAL NOT NULL,
+  hidden INTEGER NOT NULL DEFAULT 0,
+  body TEXT NOT NULL,
+  UNIQUE (key, run_id, track_hash)
+);
+CREATE INDEX IF NOT EXISTS runs_board ON runs (board_group, capped, hidden);
+CREATE INDEX IF NOT EXISTS runs_key ON runs (key);
