@@ -162,12 +162,16 @@ impl Hub {
             identity::Loaded::Unreadable => return Err(HubError::Unreadable),
             identity::Loaded::Missing => (identity::create(&self.base).map_err(local_error)?, true),
         };
-        let unconfirmed = created || local::load(&self.base).join_unconfirmed;
-        if unconfirmed {
+        // Set only by an earlier request whose answer was never seen.
+        let was_unconfirmed = !created && local::load(&self.base).join_unconfirmed;
+        if created || was_unconfirmed {
             self.set_join_unconfirmed(true);
             match self.client.join(&identity.public_key_b64()) {
-                // 409 "exists": an earlier, unanswered request did create it.
-                Ok(_) | Err(HubError::Refused { status: 409, .. }) => self.set_join_unconfirmed(false),
+                Ok(_) => self.set_join_unconfirmed(false),
+                // 409 "exists" is success only for a key an earlier, unanswered request may have made.
+                Err(HubError::Refused { status: 409, reason: Some(reason), .. }) if was_unconfirmed && reason == "exists" => {
+                    self.set_join_unconfirmed(false);
+                }
                 // The request may have arrived: keep the key, ask again next time.
                 Err(HubError::Offline) => return Err(HubError::Offline),
                 Err(error) => {
@@ -323,7 +327,13 @@ impl Hub {
         let _one_at_a_time = Self::lock(&self.join);
         identity::import(&self.base, from).map_err(local_error)?;
         self.client.drop_session();
-        self.remember(None);
+        {
+            let _guard = Self::lock(&self.local);
+            let mut local = local::load(&self.base);
+            local.account = None;
+            local.join_unconfirmed = false;
+            let _ = local::save(&self.base, &local);
+        }
         Ok(self.status())
     }
 
@@ -667,6 +677,61 @@ mod tests {
         // Confirmed: a further join only signs in.
         hub.join().unwrap();
         assert_eq!(stub.requests().iter().filter(|r| r.path == "/v1/join").count(), 1);
+    }
+
+    fn unconfirmed_hub(base: &Path, reply: (u16, &'static str)) -> (Stub, Hub) {
+        identity::create(base).unwrap();
+        local::save(base, &local::Local { join_unconfirmed: true, ..local::Local::default() }).unwrap();
+        let stub = Stub::start(move |request, count| {
+            if request.path == "/v1/join" {
+                return (reply.0, reply.1.to_owned());
+            }
+            answer(request, count)
+        });
+        let hub = hub_at(base, &stub);
+        (stub, hub)
+    }
+
+    #[test]
+    fn a_409_with_another_reason_while_unconfirmed_is_a_refusal() {
+        let temp = tempfile::tempdir().unwrap();
+        let (stub, hub) = unconfirmed_hub(temp.path(), (409, r#"{"ok":false,"reason":"other"}"#));
+        assert_eq!(err(hub.join()), HubError::Refused { status: 409, reason: Some("other".into()), next_day: None });
+        assert_eq!(stub.lines(), ["POST /v1/join"]);
+        // Still unconfirmed, key kept: it was not made by this attempt.
+        assert!(local::load(temp.path()).join_unconfirmed);
+        assert_eq!(hub.status().joined, Joined::Yes);
+    }
+
+    #[test]
+    fn a_409_exists_on_a_fresh_key_is_a_refusal_and_leaves_no_key() {
+        let temp = tempfile::tempdir().unwrap();
+        let stub = Stub::start(|request, count| {
+            if request.path == "/v1/join" {
+                return (409, r#"{"ok":false,"reason":"exists"}"#.to_owned());
+            }
+            answer(request, count)
+        });
+        let hub = hub_at(temp.path(), &stub);
+        assert_eq!(err(hub.join()), HubError::Refused { status: 409, reason: Some("exists".into()), next_day: None });
+        assert_eq!(stub.lines(), ["POST /v1/join"]);
+        assert!(!temp.path().join(identity::FILE).exists());
+        assert!(!local::load(temp.path()).join_unconfirmed);
+    }
+
+    #[test]
+    fn delete_and_import_clear_the_unconfirmed_flag() {
+        let temp = tempfile::tempdir().unwrap();
+        let (_stub, hub) = unconfirmed_hub(temp.path(), (200, r#"{"name":"QuietFalcon-417"}"#));
+        let backup = temp.path().join("backup.json");
+        hub.export_key(&backup).unwrap();
+        hub.import_key(&backup).unwrap();
+        assert!(!local::load(temp.path()).join_unconfirmed);
+        // After an import a 409 is no longer swallowed by a stale flag.
+        local::save(temp.path(), &local::Local { join_unconfirmed: true, ..local::Local::default() }).unwrap();
+        hub.delete_account().unwrap();
+        assert!(!local::load(temp.path()).join_unconfirmed);
+        assert!(!temp.path().join(identity::FILE).exists());
     }
 
     #[test]
