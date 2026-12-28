@@ -57,6 +57,8 @@ pub(crate) struct HubStatus {
     sharing: Sharing,
     /// A join request went out and its answer was never seen: Join sends it again.
     join_unconfirmed: bool,
+    /// A sharing change the hub has not been told yet: it is sent on the next open.
+    sharing_pending: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -155,6 +157,7 @@ impl Hub {
             banned: false,
             sharing: Sharing::default(),
             join_unconfirmed: false,
+            sharing_pending: false,
         };
         if self.url.is_none() {
             return status;
@@ -162,6 +165,7 @@ impl Hub {
         let saved = local::load(&self.base);
         status.sharing = Sharing { hardware: saved.share_hardware, playtime: saved.share_playtime, runs: saved.share_runs };
         status.join_unconfirmed = saved.join_unconfirmed;
+        status.sharing_pending = saved.pending;
         match identity::load(&self.base) {
             identity::Loaded::Missing => {}
             identity::Loaded::Unreadable => status.joined = Joined::Unreadable,
@@ -190,32 +194,49 @@ impl Hub {
         // Set only by an earlier request whose answer was never seen.
         let was_unconfirmed = !created && local::load(&self.base).join_unconfirmed;
         if created || was_unconfirmed {
-            self.set_join_unconfirmed(true);
-            match self.client.join(&identity.public_key_b64()) {
-                Ok(_) => self.set_join_unconfirmed(false),
-                // 409 "exists" is success only for a key an earlier, unanswered request may have made.
-                Err(HubError::Refused { status: 409, reason: Some(reason), .. }) if was_unconfirmed && reason == "exists" => {
-                    self.set_join_unconfirmed(false);
-                }
-                // The request may have arrived: keep the key, ask again next time.
-                Err(HubError::Offline) => return Err(HubError::Offline),
-                Err(error) => {
-                    // A definite refusal: nothing was created for a key made just now.
-                    if created {
-                        let _ = identity::forget(&self.base);
-                        self.set_join_unconfirmed(false);
-                    }
-                    return Err(error);
-                }
-            }
+            self.send_join(&identity, created)?;
         }
-        let account = self.client.sign_in()?;
+        let account = match self.client.sign_in() {
+            // The hub has no account for a key this PC kept (deleted on another PC, or the hub was reset):
+            // join again with the same key. A 409 "exists" then means it came back meanwhile, which is fine.
+            Err(HubError::Gone) if !created => {
+                self.send_join(&identity, false)?;
+                self.client.sign_in()?
+            }
+            other => other?,
+        };
         self.remember(Some(account));
         Ok(self.status())
     }
 
+    /// One join request. `created`: the key was made just now, so a definite
+    /// refusal forgets it, and a 409 "exists" is a refusal (someone else's key).
+    fn send_join(&self, identity: &identity::Identity, created: bool) -> Outcome<()> {
+        self.set_join_unconfirmed(true);
+        match self.client.join(&identity.public_key_b64()) {
+            Ok(_) => self.set_join_unconfirmed(false),
+            // 409 "exists" is success only for a key an earlier request may have made.
+            Err(HubError::Refused { status: 409, reason: Some(reason), .. }) if !created && reason == "exists" => {
+                self.set_join_unconfirmed(false);
+            }
+            // The request may have arrived: keep the key, ask again next time.
+            Err(HubError::Offline) => return Err(HubError::Offline),
+            Err(error) => {
+                // A definite refusal: nothing was created for a key made just now.
+                if created {
+                    let _ = identity::forget(&self.base);
+                    self.set_join_unconfirmed(false);
+                }
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     /// Signs in, and sends the profile when something is due: a sharing change
-    /// that never arrived, or playtime not yet sent today (UTC).
+    /// that never arrived, or playtime not yet sent today (UTC). A send that
+    /// fails does not fail the open: the change stays pending (the status says
+    /// so) and goes again next time.
     pub(crate) fn open(&self) -> Outcome<HubStatus> {
         self.open_on(&local::utc_today())
     }
@@ -228,7 +249,8 @@ impl Hub {
         let mut local = local::load(&self.base);
         let playtime_due = local.share_playtime && local.playtime_sent_on.as_deref() != Some(today);
         if local.pending || playtime_due {
-            self.push_profile(&mut local, today)?;
+            // Kept pending on failure; the Me tab shows it.
+            let _ = self.push_profile(&mut local, today);
         }
         Ok(self.status())
     }
@@ -236,7 +258,7 @@ impl Hub {
     /// Sends exactly what is shared now; what isn't shared goes as null, which
     /// deletes it on the server.
     fn push_profile(&self, local: &mut local::Local, today: &str) -> Outcome<()> {
-        let hardware = if local.share_hardware { (self.detect)().map(run_post::clean_hardware) } else { None };
+        let hardware = if local.share_hardware { (self.detect)().map(run_post::profile_hardware) } else { None };
         let hours = local.share_playtime.then(|| playtime::total_seconds(&self.base) / 3600);
         let body = json!({ "hardware": hardware, "playtimeHours": hours, "showRuns": local.share_runs });
         self.client.call(Method::PUT, "/v1/me/profile", Some(body))?;
@@ -296,8 +318,10 @@ impl Hub {
     /// Builds the post from the saved run (nothing detected now), then sends it.
     pub(crate) fn post_run(&self, id: &str) -> Outcome<Value> {
         self.ensure_joined()?;
-        let entry = crate::benchmark::load_entry(&self.base, id).map_err(local_error)?;
-        let body = run_post::build(&entry).map_err(local_error)?;
+        // A run that is gone, unreadable or not a finished, warmed run with its hardware saved: one local code.
+        let unpostable = |_| HubError::Local { reason: UNPOSTABLE.into() };
+        let entry = crate::benchmark::load_entry(&self.base, id).map_err(unpostable)?;
+        let body = run_post::build(&entry).map_err(unpostable)?;
         self.client.call(Method::POST, "/v1/runs", Some(body))
     }
 
@@ -331,12 +355,16 @@ impl Hub {
         Ok(self.status())
     }
 
-    /// Server first; only when that worked is the key forgotten.
+    /// Server first; only when that worked is the key forgotten. An account the
+    /// hub no longer has counts as deleted: the key here is forgotten too.
     pub(crate) fn delete_account(&self) -> Outcome<()> {
         self.ensure_joined()?;
         self.chat.close();
         let _one_at_a_time = Self::lock(&self.join);
-        self.client.call(Method::DELETE, "/v1/me", None)?;
+        match self.client.call(Method::DELETE, "/v1/me", None) {
+            Ok(_) | Err(HubError::Gone) => {}
+            Err(error) => return Err(error),
+        }
         identity::forget(&self.base).map_err(local_error)?;
         self.client.drop_session();
         let _guard = Self::lock(&self.local);
@@ -388,7 +416,11 @@ impl Hub {
     pub(crate) fn import_key(&self, from: &Path) -> Outcome<HubStatus> {
         self.require()?;
         let _one_at_a_time = Self::lock(&self.join);
-        identity::import(&self.base, from).map_err(local_error)?;
+        identity::import(&self.base, from).map_err(|error| {
+            if error.downcast_ref::<identity::NotBackup>().is_some() { HubError::Local { reason: NOT_BACKUP.into() } } else { local_error(error) }
+        })?;
+        // The open socket belongs to the old key: it must not keep posting as that account.
+        self.chat.close();
         self.client.drop_session();
         {
             let _guard = Self::lock(&self.local);
@@ -400,7 +432,7 @@ impl Hub {
         Ok(self.status())
     }
 
-    /// Drops a key this PC can't read, so the player can join again. A readable key is never dropped here.
+    /// Moves a key this PC can't read aside (never deletes it), so the player can join again. A readable key is never touched here.
     pub(crate) fn start_over(&self) -> Outcome<HubStatus> {
         self.require()?;
         let _one_at_a_time = Self::lock(&self.join);
@@ -408,7 +440,7 @@ impl Hub {
             return Err(HubError::Local { reason: "There is no unreadable hub key to replace.".into() });
         }
         self.chat.close();
-        identity::forget(&self.base).map_err(local_error)?;
+        identity::set_aside(&self.base).map_err(local_error)?;
         self.client.drop_session();
         let _guard = Self::lock(&self.local);
         local::reset(&self.base).map_err(local_error)?;
@@ -435,6 +467,10 @@ impl Hub {
         self.client.call(Method::POST, &path, Some(json!({ "hidden": hidden }))).map(|_| ())
     }
 }
+
+/// Local failure codes the UI shows in the player's language (`HubError::Local { reason }`).
+const NOT_BACKUP: &str = "notBackup";
+const UNPOSTABLE: &str = "unpostable";
 
 fn local_error(error: anyhow::Error) -> HubError {
     HubError::Local { reason: format!("{error:#}") }
@@ -1030,6 +1066,110 @@ mod tests {
         assert_eq!(serde_json::from_str::<Value>(&hide.body).unwrap(), json!({"hidden": true}));
     }
 
+    /// A hub whose account for this key is gone (deleted on another PC, or the database reset) until a join arrives.
+    fn forgetful_hub(join_reply: (u16, &'static str)) -> (Stub, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        let rejoined = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = rejoined.clone();
+        let stub = Stub::start(move |request, count| match request.path.as_str() {
+            "/v1/join" => {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                (join_reply.0, join_reply.1.to_owned())
+            }
+            "/v1/session" if !flag.load(std::sync::atomic::Ordering::SeqCst) => (401, json!({"ok": false, "reason": "unknown"}).to_string()),
+            _ => answer(request, count),
+        });
+        (stub, rejoined)
+    }
+
+    #[test]
+    fn a_key_whose_account_is_gone_joins_again_with_the_same_key() {
+        for join_reply in [(200, r#"{"name":"QuietFalcon-417"}"#), (409, r#"{"ok":false,"reason":"exists"}"#)] {
+            let temp = tempfile::tempdir().unwrap();
+            identity::create(temp.path()).unwrap();
+            let (stub, _) = forgetful_hub(join_reply);
+            let hub = hub_at(temp.path(), &stub);
+            let key = hub.copy_id().unwrap();
+            // Opening says gone, not "signed out": there is nothing to sign in to.
+            assert_eq!(err(hub.open()), HubError::Gone);
+            assert_eq!(hub.status().joined, Joined::Yes);
+            // Join again sends the join for the same key, then signs in.
+            let status = hub.join().unwrap();
+            assert_eq!(status.joined, Joined::Yes);
+            assert_eq!(status.name.as_deref(), Some("QuietFalcon-417"));
+            assert_eq!(hub.copy_id().unwrap(), key);
+            let joins: Vec<_> = stub.requests().into_iter().filter(|r| r.path == "/v1/join").collect();
+            assert_eq!(joins.len(), 1, "{:?}", stub.lines());
+            assert_eq!(serde_json::from_str::<Value>(&joins[0].body).unwrap(), json!({"publicKey": key}));
+            assert!(!local::load(temp.path()).join_unconfirmed);
+            hub.open().unwrap();
+        }
+    }
+
+    #[test]
+    fn deleting_an_account_that_is_already_gone_forgets_the_key_here() {
+        let temp = tempfile::tempdir().unwrap();
+        identity::create(temp.path()).unwrap();
+        local::save(temp.path(), &local::Local { share_runs: true, ..local::Local::default() }).unwrap();
+        let (stub, _) = forgetful_hub((500, r#"{"ok":false}"#));
+        let hub = hub_at(temp.path(), &stub);
+        hub.delete_account().unwrap();
+        assert!(!temp.path().join(identity::FILE).exists());
+        assert!(!temp.path().join(local::FILE).exists());
+        assert_eq!(hub.status().joined, Joined::No);
+        assert!(!stub.lines().contains(&"POST /v1/join".to_owned()));
+    }
+
+    #[test]
+    fn opening_still_works_when_the_profile_send_fails_and_says_it_is_pending() {
+        let temp = tempfile::tempdir().unwrap();
+        let stub = Stub::start(|request, count| {
+            if request.method == "PUT" {
+                return (503, json!({"ok": false, "busy": true}).to_string());
+            }
+            answer(request, count)
+        });
+        let hub = joined(temp.path(), &stub);
+        assert_eq!(hub.set_sharing(false, false, true).map(|_| ()), Err(HubError::Busy));
+        let status = hub.open_on("2026-12-28").unwrap();
+        assert_eq!(status.name.as_deref(), Some("QuietFalcon-417"));
+        assert!(status.sharing_pending);
+        assert!(local::load(temp.path()).pending, "the change is sent again next time");
+        assert_eq!(serde_json::to_value(&status).unwrap()["sharingPending"], true);
+    }
+
+    #[test]
+    fn the_profile_never_carries_the_driver_or_the_core_count() {
+        fn with_driver() -> Option<HardwareFields> {
+            serde_json::from_value(json!({
+                "gpu": "NVIDIA GeForce RTX 5070", "gpuVendor": "nvidia", "vramMb": 12288, "driver": "576.80",
+                "cpu": "AMD Ryzen 9 7950X", "logicalCores": 32, "ramGb": 64, "os": "Windows 11 26100",
+            }))
+            .ok()
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let stub = Stub::start(answer);
+        let hub = Hub::with(temp.path().to_path_buf(), Some(stub.url.clone()), with_driver);
+        hub.join().unwrap();
+        hub.set_sharing(true, false, false).unwrap();
+        assert_eq!(
+            profile_puts(&stub)[0]["hardware"],
+            json!({"gpu": "NVIDIA GeForce RTX 5070", "gpuVendor": "nvidia", "vramMb": 12288, "cpu": "AMD Ryzen 9 7950X", "ramGb": 64, "os": "Windows 11 26100"})
+        );
+    }
+
+    #[test]
+    fn known_local_failures_have_their_own_codes() {
+        let temp = tempfile::tempdir().unwrap();
+        let stub = Stub::start(answer);
+        let hub = joined(temp.path(), &stub);
+        let not_a_backup = temp.path().join("notes.json");
+        std::fs::write(&not_a_backup, r#"{"hello": 1}"#).unwrap();
+        assert_eq!(err(hub.import_key(&not_a_backup)), HubError::Local { reason: "notBackup".into() });
+        let entry = run_post::tests::saved(temp.path(), |meta| meta["warmed"] = json!(false));
+        assert_eq!(err(hub.post_run(&entry.id)), HubError::Local { reason: "unpostable".into() });
+        assert_eq!(err(hub.post_run("run-gone00")), HubError::Local { reason: "unpostable".into() });
+    }
+
     #[test]
     fn deleting_the_account_forgets_the_key_and_local_state() {
         let temp = tempfile::tempdir().unwrap();
@@ -1073,6 +1213,13 @@ mod tests {
         assert_eq!(hub.status().joined, Joined::Unreadable);
         assert_eq!(hub.start_over().map(|s| s.joined), Ok(Joined::No));
         assert!(!temp.path().join(identity::FILE).exists());
+        // Moved aside, not deleted: a read error that passes (an antivirus lock) loses nothing.
+        let aside = temp.path().join(format!("{}.unreadable-1", identity::FILE));
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), "{not json");
+        std::fs::write(temp.path().join(identity::FILE), "{again").unwrap();
+        hub.start_over().unwrap();
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), "{not json");
+        assert_eq!(std::fs::read_to_string(temp.path().join(format!("{}.unreadable-2", identity::FILE))).unwrap(), "{again");
     }
 
     #[test]
@@ -1185,6 +1332,48 @@ mod tests {
             assert!(std::time::Instant::now() < until, "the socket stayed open");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn restoring_a_key_closes_the_chat_socket_of_the_old_account() {
+        struct Quiet;
+        impl chat::Sink for Quiet {
+            fn frame(&self, _: Value) {}
+            fn state(&self, _: Value) {}
+        }
+        struct Fixed;
+        impl chat::Tokens for Fixed {
+            fn token(&self) -> Result<String, HubError> {
+                Ok("t".into())
+            }
+            fn renew(&self, _: &str) -> Result<String, HubError> {
+                Ok("t".into())
+            }
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        identity::create(other.path()).unwrap();
+        let backup = other.path().join("backup.json");
+        identity::export(other.path(), &backup).unwrap();
+        let stub = Stub::start(answer);
+        let hub = joined(temp.path(), &stub);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept()
+                && let Ok(mut socket) = tungstenite::accept(stream)
+            {
+                while socket.read().is_ok() {}
+            }
+        });
+        hub.chat.open(&address, std::sync::Arc::new(Fixed), std::sync::Arc::new(Quiet)).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while hub.chat.send_text("ping").is_err() {
+            assert!(std::time::Instant::now() < until, "the chat never opened");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        hub.import_key(&backup).unwrap();
+        assert!(!hub.chat.is_running(), "the socket would keep posting as the old account");
     }
 
     #[test]

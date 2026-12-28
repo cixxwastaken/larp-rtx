@@ -19,6 +19,9 @@ pub(crate) enum HubError {
     Unreadable,
     Busy,
     Offline,
+    /// The key signed in fine but the hub has no account for it (deleted on
+    /// another PC, or the hub was reset): join again with the same key.
+    Gone,
     /// The build has no hub address.
     Unavailable,
     Refused {
@@ -43,6 +46,7 @@ impl std::fmt::Display for HubError {
             Self::Busy => f.write_str("The hub is busy right now. Try again after midnight UTC."),
             Self::Offline => f.write_str("Can't reach the hub. Check your connection and try again."),
             Self::Unavailable => f.write_str("The hub is not built into this launcher."),
+            Self::Gone => f.write_str("The hub no longer has an account for this key."),
             Self::Refused { status: 401, .. } => f.write_str("Signed out of the hub. Try again."),
             Self::Refused { status: 403, .. } => f.write_str("The hub refused this: the account is banned or locked."),
             Self::Refused { status: 409, .. } => f.write_str("This was already posted."),
@@ -78,6 +82,9 @@ const SIGN_IN_PREFIX: &str = "larprtx-hub-signin\n";
 
 /// The server's reply as the launcher sees it. A 503 saying busy, and a
 /// 429 that is not our own JSON (Cloudflare's), both mean the hub is busy.
+/// A 5xx that is not our own JSON (Cloudflare's 502/503/504 pages) means the
+/// hub can't be reached right now. A session 401 saying `unknown` means the
+/// account for this key is gone.
 pub(crate) fn map_reply(status: u16, text: &str) -> Result<Value, HubError> {
     let ours = serde_json::from_str::<Value>(text).ok().filter(|value| value.get("ok").is_some());
     if (200..300).contains(&status) {
@@ -87,7 +94,13 @@ pub(crate) fn map_reply(status: u16, text: &str) -> Result<Value, HubError> {
     if (status == 503 && busy) || (status == 429 && ours.is_none()) {
         return Err(HubError::Busy);
     }
+    if status >= 500 && ours.is_none() {
+        return Err(HubError::Offline);
+    }
     let text_of = |name: &str| ours.as_ref().and_then(|value| value[name].as_str().map(str::to_owned));
+    if status == 401 && text_of("reason").as_deref() == Some("unknown") {
+        return Err(HubError::Gone);
+    }
     Err(HubError::Refused { status, reason: text_of("reason"), next_day: text_of("nextDay") })
 }
 
@@ -256,8 +269,42 @@ mod tests {
             Err(HubError::Refused { status: 429, reason: Some("wait".into()), next_day: Some("2027-01-01".into()) })
         );
         assert_eq!(map_reply(409, r#"{"ok":false,"reason":"posted"}"#), Err(HubError::Refused { status: 409, reason: Some("posted".into()), next_day: None }));
-        assert_eq!(map_reply(500, ""), Err(HubError::Refused { status: 500, reason: None, next_day: None }));
+        assert_eq!(map_reply(500, r#"{"ok":false}"#), Err(HubError::Refused { status: 500, reason: None, next_day: None }));
         assert_eq!(map_reply(503, r#"{"ok":false}"#), Err(HubError::Refused { status: 503, reason: None, next_day: None }));
+    }
+
+    #[test]
+    fn a_5xx_that_is_not_the_hubs_own_json_is_offline() {
+        // Cloudflare's own error pages in front of the Worker: the hub can't be reached right now, and Try again shows.
+        for status in [500, 502, 503, 504, 520, 522] {
+            assert_eq!(map_reply(status, "<html><body>Bad gateway</body></html>"), Err(HubError::Offline), "{status}");
+            assert_eq!(map_reply(status, ""), Err(HubError::Offline), "{status}");
+        }
+        // The hub's own JSON keeps its meaning.
+        assert_eq!(map_reply(503, r#"{"ok":false,"busy":true}"#), Err(HubError::Busy));
+        assert_eq!(map_reply(500, r#"{"ok":false}"#), Err(HubError::Refused { status: 500, reason: None, next_day: None }));
+        // A 4xx that is not ours is still a refusal.
+        assert_eq!(map_reply(404, "<html>Not found</html>"), Err(HubError::Refused { status: 404, reason: None, next_day: None }));
+    }
+
+    #[test]
+    fn a_session_401_saying_unknown_means_the_account_is_gone() {
+        assert_eq!(map_reply(401, r#"{"ok":false,"reason":"unknown"}"#), Err(HubError::Gone));
+        assert_eq!(map_reply(401, r#"{"ok":false}"#), Err(HubError::Refused { status: 401, reason: None, next_day: None }));
+        assert_eq!(serde_json::to_string(&HubError::Gone).unwrap(), r#"{"kind":"gone"}"#);
+    }
+
+    #[test]
+    fn a_gone_account_is_not_retried_as_an_expired_token() {
+        let temp = tempfile::tempdir().unwrap();
+        signed_up(temp.path());
+        let stub = Stub::start(|request, _| match request.path.as_str() {
+            "/v1/challenge" => (200, json!({"challenge": "1.abc"}).to_string()),
+            _ => (401, json!({"ok": false, "reason": "unknown"}).to_string()),
+        });
+        let client = Client::new(stub.url.clone(), temp.path().to_path_buf());
+        assert_eq!(client.call(Method::DELETE, "/v1/me", None), Err(HubError::Gone));
+        assert_eq!(stub.lines(), ["POST /v1/challenge", "POST /v1/session"]);
     }
 
     #[test]

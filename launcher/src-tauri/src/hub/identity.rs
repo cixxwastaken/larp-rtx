@@ -247,20 +247,47 @@ pub(crate) fn export(base: &Path, to: &Path) -> Result<()> {
     crate::settings::atomic_write(to, &bytes)
 }
 
+/// The chosen file is not a hub key backup (the UI says so in the player's language).
+#[derive(Debug)]
+pub(crate) struct NotBackup;
+
+impl std::fmt::Display for NotBackup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("That is not a hub key backup")
+    }
+}
+
+impl std::error::Error for NotBackup {}
+
 /// Replaces the current key with the one in a backup.
 pub(crate) fn import(base: &Path, from: &Path) -> Result<Identity> {
-    let backup: Backup = serde_json::from_slice(&Zeroizing::new(std::fs::read(from).context("Reading the backup")?))
-        .context("That is not a hub key backup")?;
-    if backup.version != VERSION {
-        bail!("That is not a hub key backup");
-    }
-    let seed = URL_SAFE_NO_PAD
-        .decode(backup.key.as_bytes())
+    let bytes = Zeroizing::new(std::fs::read(from).context("Reading the backup")?);
+    let seed = serde_json::from_slice::<Backup>(&bytes)
         .ok()
+        .filter(|backup| backup.version == VERSION)
+        .and_then(|backup| URL_SAFE_NO_PAD.decode(backup.key.as_bytes()).ok())
         .and_then(seed_from)
-        .context("That is not a hub key backup")?;
+        .ok_or(NotBackup)?;
     write(base, &seed, true)?;
     Ok(Identity::from_seed(&seed))
+}
+
+/// Moves a key file this PC can't read out of the way, to
+/// `hub-identity.json.unreadable-<n>` (the first free n), instead of deleting
+/// it: a read error that passes (an antivirus lock) loses nothing.
+pub(crate) fn set_aside(base: &Path) -> Result<()> {
+    let path = base.join(FILE);
+    if !path.try_exists().unwrap_or(true) {
+        return Ok(());
+    }
+    for n in 1..=1000 {
+        let aside = base.join(format!("{FILE}.unreadable-{n}"));
+        if aside.try_exists().unwrap_or(true) {
+            continue;
+        }
+        return std::fs::rename(&path, &aside).context("Moving the unreadable hub key aside");
+    }
+    bail!("Too many unreadable hub keys set aside")
 }
 
 /// Deletes the key file. A missing file is fine.

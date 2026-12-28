@@ -124,6 +124,27 @@ pub(crate) fn clean_hardware(mut hardware: HardwareFields) -> HardwareFields {
     hardware
 }
 
+/// The profile's "Show my hardware": GPU, VRAM, CPU, RAM and Windows build
+/// (with the vendor the Worker checks the GPU name against). Driver and core
+/// count only ever go with a posted run.
+pub(crate) fn profile_hardware(hardware: HardwareFields) -> Value {
+    let clean = clean_hardware(hardware);
+    let mut value = json!({ "gpuVendor": clean.gpu_vendor });
+    let fields: [(&str, Option<Value>); 5] = [
+        ("gpu", clean.gpu.map(Value::from)),
+        ("vramMb", clean.vram_mb.map(Value::from)),
+        ("cpu", clean.cpu.map(Value::from)),
+        ("ramGb", clean.ram_gb.map(Value::from)),
+        ("os", clean.os.map(Value::from)),
+    ];
+    for (name, field) in fields {
+        if let Some(field) = field {
+            value[name] = field;
+        }
+    }
+    value
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
