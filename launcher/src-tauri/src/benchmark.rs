@@ -21,6 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     config::{self, Config, GAME_EXE},
+    reports::report::{HardwareFields, hardware_fields},
     settings::{self, DEFAULT, SETTINGS, Values},
 };
 
@@ -119,7 +120,7 @@ struct Variant {
     texture_detail: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Metadata {
     batch: String,
@@ -136,6 +137,20 @@ struct Metadata {
     vodka: String,
     virage: String,
     adapter: Option<String>,
+    // What a hub post needs. Runs saved before these existed lack them and are
+    // never postable.
+    #[serde(default)]
+    profile: Option<String>,
+    #[serde(default)]
+    render_resolution: Option<String>,
+    #[serde(default)]
+    uncapped: Option<bool>,
+    #[serde(default)]
+    vsync: Option<bool>,
+    #[serde(default)]
+    build: Option<String>,
+    #[serde(default)]
+    hardware: Option<HardwareFields>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -179,6 +194,8 @@ pub struct Entry {
     track_hash: Option<String>,
     summary: Option<Summary>,
     passes: Vec<Pass>,
+    /// A finished, warmed run that recorded everything a hub post needs.
+    postable: bool,
 }
 
 #[derive(Serialize)]
@@ -255,32 +272,71 @@ fn cache_ready(root: &Path) -> bool {
     false
 }
 
+/// One run folder as a history entry; `None` when it has no readable metadata.
+fn entry_at(path: &Path, active: bool) -> Option<Entry> {
+    let mut meta: Metadata = read_json(&path.join("vodka.json"))?;
+    let saved = report::<Report>(path);
+    if !active && meta.status == "running" {
+        meta.status = "interrupted".to_owned();
+    }
+    let id = path.file_name()?.to_str()?.to_owned();
+    let (track_hash, summary, passes) = saved.map_or((None, None, Vec::new()), |report| {
+        (
+            report.track.map(|track| track.sha256),
+            report.summary,
+            report.passes,
+        )
+    });
+    let postable = postable(&meta, summary.as_ref());
+    Some(Entry {
+        id,
+        meta,
+        track_hash,
+        summary,
+        passes,
+        postable,
+    })
+}
+
+/// Complete, warmed, measured, and every fact the hub asks for was recorded.
+fn postable(meta: &Metadata, summary: Option<&Summary>) -> bool {
+    meta.status == "complete"
+        && meta.warmed
+        && summary.is_some()
+        && meta.hardware.is_some()
+        && meta.render_resolution.is_some()
+        && meta.profile.is_some()
+}
+
+/// One saved run, by its folder name (Task 10 builds a post from it).
+#[allow(dead_code)]
+pub(crate) fn load_entry(base: &Path, id: &str) -> Result<Entry> {
+    let dir = run_directory(base, id)?;
+    entry_at(&dir, false).context("Unreadable benchmark metadata")
+}
+
+/// The size the run rendered at: the chosen one, else what Auto picks for the
+/// profile on this display. `None` when Auto can't be resolved (no display).
+fn effective_resolution(
+    snapshot: &Values,
+    profile: &str,
+    display: Option<(u32, u32)>,
+) -> Option<String> {
+    let chosen = snapshot.get("resolution").map_or(DEFAULT, String::as_str);
+    if chosen == DEFAULT {
+        return display
+            .map(|display| crate::hardware::default_resolution(profile, Some(display)).to_owned());
+    }
+    let (width, height) = chosen.split_once('x')?;
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    (digits(width) && digits(height)).then(|| chosen.to_owned())
+}
+
 pub fn overview(base: &Path, control: &Control, cache_dir: &Path) -> Overview {
     let active = control.active.load(Ordering::Acquire);
     let mut runs: Vec<_> = directories(&base.join("benchmarks"))
         .into_iter()
-        .filter_map(|path| {
-            let mut meta: Metadata = read_json(&path.join("vodka.json"))?;
-            let saved = report::<Report>(&path);
-            if !active && meta.status == "running" {
-                meta.status = "interrupted".to_owned();
-            }
-            let id = path.file_name()?.to_str()?.to_owned();
-            let (track_hash, summary, passes) = saved.map_or((None, None, Vec::new()), |report| {
-                (
-                    report.track.map(|track| track.sha256),
-                    report.summary,
-                    report.passes,
-                )
-            });
-            Some(Entry {
-                id,
-                meta,
-                track_hash,
-                summary,
-                passes,
-            })
-        })
+        .filter_map(|path| entry_at(&path, active))
         .collect();
     runs.sort_by(|a, b| (&b.meta.started, &b.id).cmp(&(&a.meta.started, &a.id)));
     let virage_installed = complete(&base.join("benchmark-tools").join(PACKAGE));
@@ -722,7 +778,12 @@ pub fn run(
         "VIrage track is missing: {}",
         track.display()
     );
-    let adapter = crate::hardware::detect().gpu;
+    // Detected once for the whole batch.
+    let detected = crate::hardware::detect();
+    let adapter = detected.gpu.clone();
+    let display = detected.display_width.zip(detected.display_height);
+    let hardware = hardware_fields(&detected);
+    let build = crate::updater::installed_build_id(&config.paths.larp_exe);
     let history = base.join("benchmarks");
     fs::create_dir_all(&history)?;
     let scratch = tempfile::tempdir_in(base)?;
@@ -794,10 +855,16 @@ pub fn run(
                 track: request.track.clone(),
                 status: "running".into(),
                 message: None,
-                settings: snapshot,
                 vodka: crate::updater::CURRENT_VERSION.to_owned(),
                 virage: VERSION.to_owned(),
                 adapter: adapter.clone(),
+                render_resolution: effective_resolution(&snapshot, &config.launch.console, display),
+                profile: snapshot.get("profile").cloned(),
+                uncapped: Some(request.uncapped),
+                vsync: snapshot.get("vsync").map(|value| value == "on"),
+                build: build.clone(),
+                hardware: Some(hardware.clone()),
+                settings: snapshot,
             };
             execute_run(runner, cancel, &dir, &mut meta)?;
             if meta.warmup {
@@ -841,6 +908,140 @@ fn clear_leftover_mod(mods: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn display_hardware() -> crate::hardware::Hardware {
+        serde_json::from_value(serde_json::json!({
+            "gpu": "NVIDIA GeForce RTX 5070", "arch": "blackwell", "vendorId": 0x10de,
+            "vramBytes": 12_820_939_776u64, "displayWidth": 2560, "displayHeight": 1440,
+            "logicalCores": 32, "os": "Windows", "driver": "617.70",
+        }))
+        .unwrap()
+    }
+
+    /// A run folder as the launcher leaves it, with an optional finished report.
+    fn save_run(base: &Path, id: &str, meta: &Metadata, report: Option<&str>) {
+        let dir = base.join("benchmarks").join(id);
+        fs::create_dir_all(&dir).unwrap();
+        write_metadata(&dir, meta).unwrap();
+        if let Some(report) = report {
+            fs::create_dir_all(dir.join("result")).unwrap();
+            fs::write(dir.join("result/run.json"), report).unwrap();
+        }
+    }
+
+    const FINISHED: &str = r#"{"status":"complete","summary":
+        {"fps_mean":61.5,"frametime_p95_ms":18.0,"frametime_p99_ms":22.0}}"#;
+
+    fn postable_meta() -> Metadata {
+        Metadata {
+            status: "complete".into(),
+            warmed: true,
+            track: "atlantic".into(),
+            profile: Some("series-s".into()),
+            render_resolution: Some("1920x1080".into()),
+            hardware: Some(hardware_fields(&display_hardware())),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn old_metadata_without_new_fields_loads_and_is_not_postable() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("benchmarks/run-old");
+        fs::create_dir_all(dir.join("result")).unwrap();
+        fs::write(
+            dir.join("vodka.json"),
+            r#"{"batch":"b","variant":0,"repeat":1,"warmup":false,"warmed":true,
+                "started":1,"duration":60,"track":"atlantic","status":"complete",
+                "message":null,"settings":{"vsync":"off"},"vodka":"0.4","virage":"0.7.3",
+                "adapter":null}"#,
+        )
+        .unwrap();
+        fs::write(dir.join("result/run.json"), FINISHED).unwrap();
+        let entry = load_entry(base.path(), "run-old").unwrap();
+        assert!(entry.summary.is_some());
+        assert!(entry.meta.hardware.is_none() && entry.meta.render_resolution.is_none());
+        assert!(!entry.postable);
+        let json = serde_json::to_value(&entry).unwrap();
+        assert_eq!(json["postable"], false);
+    }
+
+    #[test]
+    fn complete_warmed_run_with_hardware_is_postable() {
+        let base = tempfile::tempdir().unwrap();
+        save_run(base.path(), "run-a", &postable_meta(), Some(FINISHED));
+        let entry = load_entry(base.path(), "run-a").unwrap();
+        assert!(entry.postable);
+        let listed = overview(base.path(), &Control::default(), base.path());
+        assert!(listed.runs[0].postable);
+        // Each fact is required on its own.
+        for drop in 0..3 {
+            let mut meta = postable_meta();
+            match drop {
+                0 => meta.hardware = None,
+                1 => meta.render_resolution = None,
+                _ => meta.profile = None,
+            }
+            save_run(base.path(), "run-b", &meta, Some(FINISHED));
+            assert!(!load_entry(base.path(), "run-b").unwrap().postable, "{drop}");
+        }
+    }
+
+    #[test]
+    fn cold_or_failed_runs_are_not_postable() {
+        let base = tempfile::tempdir().unwrap();
+        let mut cold = postable_meta();
+        cold.warmed = false;
+        save_run(base.path(), "cold", &cold, Some(FINISHED));
+        let mut failed = postable_meta();
+        failed.status = "failed".into();
+        save_run(base.path(), "failed", &failed, Some(FINISHED));
+        save_run(base.path(), "no-report", &postable_meta(), None);
+        let mut running = postable_meta();
+        running.status = "running".into();
+        save_run(base.path(), "running", &running, Some(FINISHED));
+        for id in ["cold", "failed", "no-report", "running"] {
+            assert!(!load_entry(base.path(), id).unwrap().postable, "{id}");
+        }
+    }
+
+    #[test]
+    fn default_resolution_is_saved_as_the_effective_size() {
+        let chosen = Values::from([("resolution".into(), "2560x1440".into())]);
+        let auto = Values::from([("resolution".into(), DEFAULT.into())]);
+        let display = Some((2560, 1440));
+        assert_eq!(
+            effective_resolution(&chosen, "series-x", None).as_deref(),
+            Some("2560x1440")
+        );
+        // Auto is the profile's size on this display, never the word "default".
+        assert_eq!(
+            effective_resolution(&auto, "series-s", Some((3840, 2160))).as_deref(),
+            Some("2560x1440")
+        );
+        assert_eq!(
+            effective_resolution(&auto, "series-x", Some((3840, 2160))).as_deref(),
+            Some("3840x2160")
+        );
+        assert_eq!(
+            effective_resolution(&auto, "series-s", display).as_deref(),
+            Some("2560x1440")
+        );
+        // No display: don't guess.
+        assert_eq!(effective_resolution(&auto, "series-s", None), None);
+        assert_eq!(effective_resolution(&Values::new(), "series-s", None), None);
+        let odd = Values::from([("resolution".into(), "huge".into())]);
+        assert_eq!(effective_resolution(&odd, "series-s", display), None);
+    }
+
+    #[test]
+    fn load_entry_refuses_ids_that_leave_the_history() {
+        let base = tempfile::tempdir().unwrap();
+        save_run(base.path(), "run-a", &postable_meta(), Some(FINISHED));
+        for id in ["..", "../run-a", "run-a/..", r"..\run-a", "C:run-a", "run-a.", ""] {
+            assert!(load_entry(base.path(), id).is_err(), "{id}");
+        }
+    }
 
     #[test]
     fn runner_loads_only_the_benchmark_mods() {
@@ -914,6 +1115,7 @@ mod tests {
                     vodka: "test".into(),
                     virage: VERSION.into(),
                     adapter: None,
+                    ..Default::default()
                 };
                 let mut runner = Command::new("cmd.exe");
                 runner.args(["/C", "exit", "1"]);
@@ -986,6 +1188,7 @@ mod tests {
                     vodka: "test".into(),
                     virage: VERSION.into(),
                     adapter: None,
+                    ..Default::default()
                 };
                 execute_run(runner, &control.reset(), &dir, &mut meta)?;
             }
@@ -1119,6 +1322,7 @@ mod tests {
             vodka: "test".into(),
             virage: VERSION.into(),
             adapter: None,
+            ..Default::default()
         };
         let mut runner = Command::new("cmd.exe");
         runner.args(["/C", "exit", "1"]);
