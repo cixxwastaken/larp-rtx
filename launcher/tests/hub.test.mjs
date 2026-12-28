@@ -394,19 +394,84 @@ test('the share switches render from the status and nothing uses localStorage', 
   for (const file of ['pages/hub.ts', 'pages/hub-chat.ts', 'hub/api.ts', 'hub/account.ts']) assert.doesNotMatch(source(file), /localStorage|sessionStorage/, file)
 })
 
-test('a kept key that was never confirmed still offers Join', async () => {
+test('a kept key that was never confirmed still offers Join, with no sub-tabs, chat, Post or sign-in behind it', async () => {
   const hub = await import('../src/pages/hub.ts')
-  reset({ hub_open: new Error(JSON.stringify({ kind: 'refused', status: 401 })) })
+  const chat = await import('../src/pages/hub-chat.ts')
+  const { joinedConfirmed } = await import('../src/hub/gate.ts')
+  reset({ hub_open: { ...joined } })
   mine({ name: undefined, joinUnconfirmed: true })
   state.tab = 'Hub'
   state.subTab = 'Chat'
-  const root = new FakeNode('div')
+  document.hidden = false
+  state.starting = false
+  assert.equal(joinedConfirmed(state.hub), false)
+  await chat.syncChat()
   await hub.enterHub()
+  const root = new FakeNode('div')
   hub.drawHub(root)
   assert.ok(html(root).includes('Join the hub'), html(root))
+  assert.deepEqual(sent, [], 'no hub_chat_open, no hub_open')
+  assert.match(source('shell.ts'), /joinedConfirmed\(state\.hub\) \? \['Chat'/)
+  const post = benchmarkDetail(state.hub, { id: 'run-1', started: 1, passes: [], track: 'atlantic', variant: 0, settings: {}, postable: true, adapter: null, vodka: '1', virage: '0.7.3', duration: null, message: null })
+  assert.doesNotMatch(post, /data-bench-post/)
   answers.hub_join = { ...joined }
   await hub.joinHub()
   assert.ok(sent.includes('hub_join'))
+  assert.equal(joinedConfirmed(state.hub), true)
+})
+
+test('Sign in again and Try again appear when the socket state changes, without a redraw', async () => {
+  const chat = await import('../src/pages/hub-chat.ts')
+  reset({ hub_chat_open: undefined, hub_chat_close: undefined })
+  mine()
+  state.tab = 'Hub'
+  state.subTab = 'Chat'
+  document.hidden = false
+  state.starting = false
+  const root = new FakeNode('div')
+  chat.drawChat(root)
+  const labels = () => elements(root).filter(node => node.tagName === 'button').map(node => node.textContent)
+  assert.ok(!labels().includes('Sign in again') && !labels().includes('Try again'))
+  chat.onChatState({ state: 'closed', error: { kind: 'refused', status: 401 } })
+  assert.ok(labels().includes('Sign in again'), labels().join())
+  chat.onChatState({ state: 'connecting' })
+  assert.ok(!labels().includes('Sign in again'))
+  chat.onChatState({ state: 'busy' })
+  assert.ok(labels().includes('Try again'))
+  chat.onChatState({ state: 'open' })
+  assert.ok(!labels().includes('Try again'))
+})
+
+test('a launch closes the chat, and chat stays closed while a game or benchmark runs', async () => {
+  const chat = await import('../src/pages/hub-chat.ts')
+  reset({ hub_chat_open: undefined, hub_chat_close: undefined })
+  mine()
+  state.tab = 'Hub'
+  state.subTab = 'Chat'
+  document.hidden = false
+  state.starting = false
+  state.process = undefined
+  state.benchmarkActive = false
+  await chat.syncChat()
+  assert.equal(sent.at(-1), 'hub_chat_open')
+  // The window may not report hidden on minimize: the launch itself closes it.
+  state.starting = true
+  await chat.syncChat()
+  assert.equal(sent.at(-1), 'hub_chat_close')
+  // A redraw while the game runs does not reopen it.
+  state.starting = false
+  state.process = { active: true }
+  await chat.syncChat()
+  state.benchmarkActive = true
+  state.process = undefined
+  await chat.syncChat()
+  assert.deepEqual(sent, ['hub_chat_open', 'hub_chat_close'])
+  state.benchmarkActive = false
+  await chat.syncChat()
+  assert.equal(sent.at(-1), 'hub_chat_open')
+  assert.match(source('shell.ts'), /function updateChrome\(\): void \{[^}]*syncChat\(\)/)
+  state.tab = 'Settings'
+  await chat.syncChat()
 })
 
 test('a rename wait names the day it works again', async () => {
@@ -425,7 +490,7 @@ function benchmarkDetail(hubState, run) {
       .map(node => node.getText().replace(/^export /, '')).join('\n') + '\n;({ renderDetail })'),
   {
     esc: String, t: (text, ...args) => text.replace(/\{(\d)\}/g, (_, i) => args[i]), tx: (text, ...args) => text.replace(/\{(\d)\}/g, (_, i) => args[i]),
-    getLanguage: () => 'en', icons: {}, virageIcon: '', backendText: String, canPost, hub: hubState,
+    getLanguage: () => 'en', icons: {}, virageIcon: '', backendText: String, canPost, joinedConfirmed: hub => hub.joined === 'yes' && !hub.joinUnconfirmed, hub: hubState,
     isBusyProcess: () => false, shadersReady: () => true, resolutionOptions: () => [], formatChoiceLabel: String,
     config: { paths: {}, launch: {} }, values: {}, definitions: new Map(), updateChrome() {},
   })

@@ -26,7 +26,7 @@ function fixture(overrides = {}) {
     isBusyProcess: () => false, shadersReady: () => true, icons: {}, virageIcon: '',
     config: { paths: { gameDir: 'game', larpExe: 'core', dataDir: 'data', cacheDir: 'cache' }, launch: { console: 'series-x' } },
     values: {}, confirmAction: async () => true,
-    canPost: () => false, hub: { available: false, joined: 'no', moderator: false, banned: false },
+    canPost: () => false, joinedConfirmed: () => false, hub: { available: false, joined: 'no', moderator: false, banned: false },
     openBenchmarkRun: async id => calls.push(['open', id]),
     deleteBenchmarkRun: async id => calls.push(['delete', id]),
     benchmarkHistory: async () => idle, updateChrome() {}, definitions: new Map(),

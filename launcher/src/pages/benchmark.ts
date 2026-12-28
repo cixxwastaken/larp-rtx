@@ -7,7 +7,7 @@ import { backendText } from '../backend-text'
 import { confirmAction } from '../confirm'
 import { hubPostRun } from '../hub/api'
 import { hubErrorText, parseHubError } from '../hub/errors'
-import { canPost } from '../hub/gate'
+import { canPost, joinedConfirmed } from '../hub/gate'
 import { icons } from '../controls'
 import { flushPendingWrites } from '../flush'
 import { getLanguage, t } from '../i18n'
@@ -343,7 +343,7 @@ function renderLatest(): string {
 
 /** "Post to hub": only for a joined, unbanned player and a run that recorded what a post needs. */
 function renderPost(run: BenchmarkRun): string {
-  if (!canPost({ available: state.hub.available, joined: state.hub.joined === 'yes', banned: state.hub.banned, postable: run.postable === true })) return ''
+  if (!canPost({ available: state.hub.available, joined: joinedConfirmed(state.hub), banned: state.hub.banned, postable: run.postable === true })) return ''
   const done = page.posted.includes(run.id)
   const note = page.postNote[run.id]
   return `<div class="bench-post">

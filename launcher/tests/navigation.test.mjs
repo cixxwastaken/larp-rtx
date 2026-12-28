@@ -50,7 +50,7 @@ function fixture() {
     playPage: page('play'), settingsPage: page('settings'), benchmarkPage: page('benchmark'), savesPage: page('saves'),
     modsPage: page('mods'), systemPage: page('system'), logsPage: page('logs'), newsPage: page('news'), hubPage: page('hub'),
     hub: { available: true, joined: 'no', moderator: false, banned: false },
-    showHubTab: available => available, enterHub() {}, syncChat() {}, initHub() {},
+    showHubTab: available => available, joinedConfirmed: hub => hub.joined === 'yes' && !hub.joinUnconfirmed, enterHub() {}, syncChat() {}, initHub() {},
     pathStates: { dataDir: { state: 'ok' } },
     el(id) {
       if (id === 'canvas') return canvas

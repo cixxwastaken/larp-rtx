@@ -14,6 +14,11 @@ export function shouldConnectChat({ available, joined, tab, subTab, visible = tr
   return available && joined && visible && tab === 'Hub' && subTab === 'Chat'
 }
 
+/** Joined, and the hub has confirmed the join: a kept key whose answer was never seen still shows Join. */
+export function joinedConfirmed(hub: { joined: string; joinUnconfirmed: boolean }): boolean {
+  return hub.joined === 'yes' && !hub.joinUnconfirmed
+}
+
 /** A build without a hub address has no Hub tab. */
 export function showHubTab(available: boolean): boolean {
   return available

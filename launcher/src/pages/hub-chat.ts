@@ -9,7 +9,7 @@ import {
 import { applyConn, applyFrame, emptyChat, type Chat, type ChatMessage } from '../hub/chat-model'
 import { button, fill, h } from '../hub/dom'
 import { chatErrorText, hubErrorText, parseHubError, type HubError } from '../hub/errors'
-import { shouldConnectChat } from '../hub/gate'
+import { joinedConfirmed, shouldConnectChat } from '../hub/gate'
 import { t } from '../i18n'
 import { state } from '../state'
 
@@ -25,7 +25,7 @@ let initialised = false
 let reports: Report[] | undefined
 let reportsError: HubError | undefined
 
-type View = { status: HTMLElement; list: HTMLElement; error: HTMLElement; mod: HTMLElement; box: HTMLElement; send(): void }
+type View = { status: HTMLElement; actions: HTMLElement; list: HTMLElement; error: HTMLElement; mod: HTMLElement; box: HTMLElement; send(): void }
 let view: View | undefined
 
 export function chatState(): Chat {
@@ -36,10 +36,11 @@ export function chatState(): Chat {
 export function syncChat(): Promise<void> {
   const want = shouldConnectChat({
     available: state.hub.available,
-    joined: state.hub.joined === 'yes',
+    joined: joinedConfirmed(state.hub),
     tab: state.tab,
     subTab: state.subTab,
-    visible: !document.hidden,
+    // No socket while the window is hidden or minimized, or while a game or benchmark runs.
+    visible: !document.hidden && !state.starting && !state.process?.active && !state.benchmarkActive,
   })
   if (want && !chatOpen) {
     chatOpen = true
@@ -68,15 +69,24 @@ export function syncChat(): Promise<void> {
   return queue
 }
 
+/** A frame the room sent, as it came. */
+export function onChatFrame(frame: unknown): void {
+  chat = applyFrame(chat, frame)
+  refreshChat()
+}
+
+/** The socket's own state event. */
+export function onChatState(event: unknown): void {
+  chat = applyConn(chat, event)
+  refreshChat()
+}
+
 /** Starts the listeners once (the shell calls it at start-up). */
 export function initChat(): void {
   if (initialised) return
   initialised = true
   document.addEventListener('visibilitychange', () => { void syncChat() })
-  void listenChat(
-    frame => { chat = applyFrame(chat, frame); refreshChat() },
-    event => { chat = applyConn(chat, event); refreshChat() },
-  ).catch(() => {
+  void listenChat(onChatFrame, onChatState).catch(() => {
     // Outside the launcher there are no events; the room just stays empty.
   })
 }
@@ -140,11 +150,19 @@ function stillShown(): View | undefined {
   return view && (view.box as { isConnected?: boolean }).isConnected !== false ? view : undefined
 }
 
+/** Sign in again / Try again follow the connection, so they appear without a full redraw. */
+function drawActions(host: HTMLElement): void {
+  fill(host,
+    chat.signedOut ? button(t('Sign in again'), { hubChat: 'relogin' }, { class: 'btn sm primary' }) : null,
+    openError || chat.conn === 'busy' ? button(t('Try again'), { hubChat: 'retry' }) : null)
+}
+
 /** Updates the parts that change while the player types, without touching the input. */
 function refreshChat(): void {
   const v = stillShown()
   if (!v) return
   v.status.textContent = connectionText()
+  drawActions(v.actions)
   v.error.textContent = chat.error ? chatErrorText(chat.error) : ''
   v.error.hidden = !chat.error
   drawMessages(v.list, chat.messages, { mod: chat.mod, reported: chat.reported, you: chat.you || state.hub.name || '' })
@@ -200,13 +218,12 @@ export function drawChat(root: HTMLElement): void {
   }
   input.addEventListener('input', () => { counter.textContent = `${[...input.value].length} / ${MAX_CHARS}` })
   input.addEventListener('keydown', event => { if ((event as KeyboardEvent).key === 'Enter') send() })
-  const signedOut = chat.signedOut ? button(t('Sign in again'), { hubChat: 'relogin' }, { class: 'btn sm primary' }) : null
-  const retry = openError || chat.conn === 'busy' ? button(t('Try again'), { hubChat: 'retry' }) : null
+  const actions = h('div', { class: 'hub-actions' })
   const box = h('div', { class: 'hub-chat' },
-    status, signedOut, retry, mod, list, error,
+    status, actions, mod, list, error,
     h('div', { class: 'hub-composer' }, input, counter, button(t('Send'), { hubChat: 'send' }, { class: 'btn sm primary' })))
   fill(root, box)
-  view = { status, list, error, mod, box, send }
+  view = { status, actions, list, error, mod, box, send }
   refreshChat()
 }
 

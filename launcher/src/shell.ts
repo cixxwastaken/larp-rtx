@@ -21,7 +21,7 @@ import { modsPage, refreshMods, runModAction } from './pages/mods'
 import { newsPage } from './pages/news'
 import { enterHub, hubPage, initHub } from './pages/hub'
 import { syncChat } from './pages/hub-chat'
-import { showHubTab } from './hub/gate'
+import { joinedConfirmed, showHubTab } from './hub/gate'
 import { gameFileWarning, launchNotices, playHeading, playPage, updateFactsBar, updateQuickGraphics, updateShaderDrawer } from './pages/play'
 import { refreshSaveSources, runSaveAction, savesPage } from './pages/saves'
 import {
@@ -216,6 +216,8 @@ function updateSystemBadge(): void {
 }
 
 function updateChrome(): void {
+  // A launch (or a game already running) closes the hub chat socket.
+  void syncChat()
   const profileSelect = el<HTMLSelectElement>('play-profile')
   const profileControls = el<HTMLFieldSetElement>('profile-controls')
   if (profileSelect) profileSelect.disabled = profileEditBlocked()
@@ -431,7 +433,7 @@ function primaryTabs(): Tab[] {
 const subTabs: Partial<Record<Tab, string[] | undefined>> = {
   // Before joining the page is the join screen alone.
   get Hub() {
-    return state.hub.joined === 'yes' ? ['Chat', 'Results', 'Leaderboards', 'Me'] : undefined
+    return joinedConfirmed(state.hub) ? ['Chat', 'Results', 'Leaderboards', 'Me'] : undefined
   },
   get System() {
     return state.boot?.platform.actions.includes('benchmark')
@@ -537,7 +539,7 @@ function renderPane(): void {
   const sub = el('section-tabs')!
   // Keep the track mounted so the underline can slide and focus survives refreshes.
   const section = primaryTab()
-  const sectionKey = section === 'Hub' ? 'Hub:' + state.hub.joined : section
+  const sectionKey = section === 'Hub' ? 'Hub:' + joinedConfirmed(state.hub) : section
   if (sub.dataset.section !== sectionKey) {
     sub.innerHTML = sectionTabs()
     sub.dataset.section = sectionKey

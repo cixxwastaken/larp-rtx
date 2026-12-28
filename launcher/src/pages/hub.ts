@@ -11,6 +11,7 @@ import {
 import { backupKey, copyId, deleteAccount, restoreKey, startOver } from '../hub/account'
 import { button, fill, h } from '../hub/dom'
 import { hubErrorText, parseHubError, type HubError } from '../hub/errors'
+import { joinedConfirmed } from '../hub/gate'
 import { t } from '../i18n'
 import { state } from '../state'
 import type { HubStatus } from '../types'
@@ -66,7 +67,7 @@ export async function enterHub(): Promise<void> {
   hubUi.message = ''
   hubUi.loaded = ''
   hubUi.ready = false
-  if (state.hub.joined !== 'yes') return
+  if (!joinedConfirmed(state.hub)) return
   hubUi.busy = true
   try {
     state.hub = await hubOpen()
@@ -455,6 +456,6 @@ export const hubPage: Page = {
     drawHub(root)
     void syncChat()
     // A sub-tab not asked for yet is asked for now, once.
-    if (hubUi.ready && hubUi.loaded !== state.subTab && state.hub.joined === 'yes') void loadSub()
+    if (hubUi.ready && hubUi.loaded !== state.subTab && joinedConfirmed(state.hub)) void loadSub()
   },
 }
