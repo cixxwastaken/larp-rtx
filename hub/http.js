@@ -3,6 +3,22 @@
 export const reply = (status, body) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 
+// Every D1 call goes through d1(), so a database failure is tagged by type and never recognised by message text.
+export class DatabaseError extends Error {
+  constructor(cause) {
+    super('D1 call failed', { cause })
+    this.name = 'DatabaseError'
+  }
+}
+
+export async function d1(call) {
+  try {
+    return await call()
+  } catch (error) {
+    throw new DatabaseError(error)
+  }
+}
+
 // The hub is out of free plan or its database is down.
 export const busy = () => reply(503, { ok: false, busy: true })
 

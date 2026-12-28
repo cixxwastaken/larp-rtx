@@ -1,4 +1,4 @@
-import { reply, busy } from './http.js'
+import { reply, busy, DatabaseError } from './http.js'
 import { join, challenge, session } from './accounts.js'
 
 const routes = {
@@ -15,9 +15,10 @@ export default {
     if (!handler) return reply(404, { ok: false })
     try {
       return await handler(request, env)
-    } catch {
-      // Out of free plan or the database is down: say so, log nothing.
-      return busy()
+    } catch (error) {
+      // Out of free plan or the database is down: say so. Anything else is a bug or a bad deploy: a plain 500.
+      // Nothing is logged either way.
+      return error instanceof DatabaseError ? busy() : reply(500, { ok: false })
     }
   },
 }

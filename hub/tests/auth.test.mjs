@@ -60,7 +60,7 @@ test('tokens expire after 1 hour and fail when any part is changed', async () =>
     assert.equal(await checkToken(env, `Bearer ${bad}`, NOW), null, bad)
   assert.equal(await checkToken(env, token, NOW), null)
   assert.equal(await checkToken(env, null, NOW), null)
-  assert.equal(await checkToken({ ...env, TOKEN_SECRET: 'another secret entirely' }, header, NOW), null)
+  assert.equal(await checkToken({ ...env, TOKEN_SECRET: 'another secret, long enough to be accepted' }, header, NOW), null)
 })
 
 test('isPublicKey accepts 43-char base64url only', async () => {

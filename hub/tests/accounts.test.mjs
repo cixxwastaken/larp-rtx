@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import worker from '../worker.js'
+import { DatabaseError } from '../http.js'
 import { ADJECTIVES, NOUNS } from '../names.js'
 import { environment, database, chatNamespace, deviceKey, freshAddress, post } from './fakes.mjs'
 
@@ -180,4 +181,44 @@ test('unknown routes and methods get 404', async () => {
   assert.equal((await send(env, '/v1/nothing', {})).status, 404)
   const get = new Request('https://hub.test/v1/join', { method: 'GET' })
   assert.equal((await worker.fetch(get, env)).status, 404)
+})
+
+test('a missing or short TOKEN_SECRET gives 500, not busy, and never a challenge or token', async () => {
+  const device = await deviceKey()
+  for (const secret of [undefined, '', 'x', 'a'.repeat(31)]) {
+    const env = environment({ TOKEN_SECRET: secret })
+    const response = await send(env, '/v1/challenge', { publicKey: device.publicKey })
+    assert.equal(response.status, 500)
+    assert.deepEqual(await response.json(), { ok: false })
+    const session = await send(env, '/v1/session', { publicKey: device.publicKey, challenge: `${Date.now() + 60_000}.` + 'A'.repeat(43), signature: 'A'.repeat(86) })
+    assert.equal(session.status, 500)
+  }
+  const { makeToken, makeChallenge } = await import('../auth.js')
+  await assert.rejects(() => makeToken({}, device.publicKey, 1), { name: 'ConfigError' })
+  await assert.rejects(() => makeChallenge({ TOKEN_SECRET: 'short' }, device.publicKey, 1), { name: 'ConfigError' })
+})
+
+test('an unexpected error gives 500 without the busy flag', async () => {
+  const device = await deviceKey()
+  const request = { method: 'POST', url: 'https://hub.test/v1/join', headers: { has: () => false, get: () => { throw new TypeError('bug') } } }
+  const response = await worker.fetch(request, environment())
+  assert.equal(response.status, 500)
+  assert.deepEqual(await response.json(), { ok: false })
+  // No free name after every try is also a plain 500.
+  const stuck = environment({ DB: database({ clashNames: 100 }) })
+  const second = await send(stuck, '/v1/join', { publicKey: device.publicKey })
+  assert.equal(second.status, 500)
+  assert.deepEqual(await second.json(), { ok: false })
+})
+
+test('a D1 failure while signing in is still busy', async () => {
+  const device = await deviceKey()
+  const env = environment()
+  await send(env, '/v1/join', { publicKey: device.publicKey })
+  const { challenge } = await (await send(env, '/v1/challenge', { publicKey: device.publicKey })).json()
+  env.DB = database({ failAll: true })
+  const response = await send(env, '/v1/session', { publicKey: device.publicKey, challenge, signature: await device.signIn(challenge) })
+  assert.equal(response.status, 503)
+  assert.equal((await response.json()).busy, true)
+  assert.ok(new DatabaseError(new Error('x')) instanceof Error)
 })

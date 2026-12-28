@@ -1,7 +1,7 @@
 // Join and sign-in. An account is a device public key, a generated name and a join date, nothing else.
 import { isPublicKey, makeChallenge, makeToken, verifySignIn, isModerator } from './auth.js'
 import { randomName } from './names.js'
-import { reply, readCapped } from './http.js'
+import { reply, readCapped, d1 } from './http.js'
 
 const MAX_BODY = 1024
 const HOUR_MS = 3_600_000
@@ -26,7 +26,7 @@ function overAddressLimit(address, now) {
 
 const randomInt = n => crypto.getRandomValues(new Uint32Array(1))[0] % n
 const dayOf = ms => new Date(ms).toISOString().slice(0, 10)
-const isClash = (error, column) => String(error?.message ?? error).includes(`UNIQUE constraint failed: accounts.${column}`)
+const isClash = (error, column) => String(error?.cause?.message ?? error?.message ?? error).includes(`UNIQUE constraint failed: accounts.${column}`)
 
 async function readJson(request) {
   const body = await readCapped(request, MAX_BODY)
@@ -57,15 +57,15 @@ export async function join(request, env, now = Date.now(), pick = randomInt) {
   if (!isPublicKey(key)) return reply(400, { ok: false })
 
   const today = dayOf(now)
-  const joinedToday = await env.DB.prepare('SELECT COUNT(*) AS n FROM accounts WHERE joined = ?').bind(today).first()
+  const joinedToday = await d1(() => env.DB.prepare('SELECT COUNT(*) AS n FROM accounts WHERE joined = ?').bind(today).first())
   if ((joinedToday?.n ?? 0) >= JOINS_PER_DAY) return reply(429, { ok: false })
-  const existing = await env.DB.prepare('SELECT key FROM accounts WHERE key = ?').bind(key).first()
+  const existing = await d1(() => env.DB.prepare('SELECT key FROM accounts WHERE key = ?').bind(key).first())
   if (existing) return reply(409, { ok: false, reason: 'exists' })
 
   for (let attempt = 0; attempt < NAME_TRIES; attempt++) {
     const name = randomName(pick)
     try {
-      await env.DB.prepare('INSERT INTO accounts (key, name, joined) VALUES (?, ?, ?)').bind(key, name, today).run()
+      await d1(() => env.DB.prepare('INSERT INTO accounts (key, name, joined) VALUES (?, ?, ?)').bind(key, name, today).run())
     } catch (error) {
       if (isClash(error, 'name')) continue
       if (isClash(error, 'key')) return reply(409, { ok: false, reason: 'exists' })
@@ -90,7 +90,7 @@ export async function session(request, env, now = Date.now()) {
   if (!read.value) return reply(read.status, { ok: false })
   const { publicKey: key, challenge: given, signature } = read.value
   if (!(await verifySignIn(env, key, given, signature, now))) return reply(401, { ok: false })
-  const account = await env.DB.prepare('SELECT name, banned FROM accounts WHERE key = ?').bind(key).first()
+  const account = await d1(() => env.DB.prepare('SELECT name, banned FROM accounts WHERE key = ?').bind(key).first())
   if (!account) return reply(401, { ok: false })
   const { token, expires } = await makeToken(env, key, now)
   return reply(200, { token, expires, name: account.name, moderator: isModerator(env, key), banned: account.banned === 1 })

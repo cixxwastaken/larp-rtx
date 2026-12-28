@@ -3,6 +3,7 @@
 
 const CHALLENGE_MS = 120_000
 const TOKEN_MS = 3_600_000
+const MIN_SECRET_BYTES = 32
 const SIGN_IN_PREFIX = 'larprtx-hub-signin\n'
 const enc = new TextEncoder()
 
@@ -26,8 +27,22 @@ export function isPublicKey(s) {
   return typeof s === 'string' && KEY_PATTERN.test(s) && toBase64url(fromBase64url(s)) === s
 }
 
+export class ConfigError extends Error {
+  constructor(message) {
+    super(message)
+    this.name = 'ConfigError'
+  }
+}
+
+// A missing or short secret is a deployment mistake: say so instead of failing deep inside WebCrypto.
+function secretBytes(env) {
+  const bytes = typeof env.TOKEN_SECRET === 'string' ? enc.encode(env.TOKEN_SECRET) : new Uint8Array(0)
+  if (bytes.length < MIN_SECRET_BYTES) throw new ConfigError('TOKEN_SECRET must be set to at least 32 bytes')
+  return bytes
+}
+
 const hmacKey = (env, usage) =>
-  crypto.subtle.importKey('raw', enc.encode(env.TOKEN_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, [usage])
+  crypto.subtle.importKey('raw', secretBytes(env), { name: 'HMAC', hash: 'SHA-256' }, false, [usage])
 
 async function mac(env, text) {
   const key = await hmacKey(env, 'sign')
