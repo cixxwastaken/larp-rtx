@@ -84,3 +84,42 @@ export async function setName(request, env, now = Date.now()) {
   await logAction(env, day, who.key, 'set-name', key, name)
   return reply(200, { name: done.name })
 }
+
+// Open custom-name requests, oldest first, with the player's current name and shared playtime (null when not shared).
+export async function listNameRequests(request, env, now = Date.now()) {
+  const who = await moderator(request, env, now)
+  if (who.refused) return who.refused
+  const rows = await d1(() =>
+    env.DB.prepare(`SELECT q.id, q.name, q.day, a.name AS current_name, a.playtime_hours FROM name_requests q JOIN accounts a ON a.key = q.key WHERE q.status = 'open' ORDER BY q.id LIMIT ${LIST_LIMIT}`).bind().all())
+  return reply(200, { requests: rows.results.map(r => ({ id: r.id, name: r.name, currentName: r.current_name, playtimeHours: r.playtime_hours, day: r.day })) })
+}
+
+export async function approveName(request, env, now = Date.now()) {
+  const who = await moderator(request, env, now)
+  if (who.refused) return who.refused
+  const id = idAt(request, '/v1/mod/names/', 'approve')
+  if (id === null) return reply(404, { ok: false })
+  const asked = await d1(() => env.DB.prepare("SELECT key, name FROM name_requests WHERE id = ? AND status = 'open'").bind(id).first())
+  if (!asked) return reply(404, { ok: false })
+  // Someone may have taken the name since it was asked for; the request stays open for the moderator to decline.
+  if (await nameTaken(env, asked.name, asked.key)) return reply(409, { ok: false, reason: 'taken' })
+  const day = dayOf(now)
+  const done = await applyName(env, asked.key, asked.name, day)
+  if (done.missing) return reply(404, { ok: false })
+  if (done.taken) return reply(409, { ok: false, reason: 'taken' })
+  await logAction(env, day, who.key, 'approve-name', asked.key, asked.name)
+  return reply(200, { name: done.name })
+}
+
+export async function declineName(request, env, now = Date.now()) {
+  const who = await moderator(request, env, now)
+  if (who.refused) return who.refused
+  const id = idAt(request, '/v1/mod/names/', 'decline')
+  if (id === null) return reply(404, { ok: false })
+  const day = dayOf(now)
+  // The decline day is kept: the player may ask again from the next day.
+  const result = await d1(() => env.DB.prepare("UPDATE name_requests SET status = 'declined', day = ? WHERE id = ? AND status = 'open'").bind(day, id).run())
+  if (result.meta.changes === 0) return reply(404, { ok: false })
+  await logAction(env, day, who.key, 'decline-name', id)
+  return reply(200, { ok: true })
+}

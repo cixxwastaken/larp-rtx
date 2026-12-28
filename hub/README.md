@@ -59,6 +59,17 @@ The Worker must be deployed before a launcher that has a hub address ships. The 
 
 Request logs stay off (`[observability] enabled = false`); the Worker never logs.
 
+### Updating a live hub
+
+When an update adds tables (custom names did, on 2026-12-28), run the schema again before deploying. It only adds what is missing and leaves existing data alone:
+
+```
+wrangler d1 execute larprtx-hub --remote --file schema.sql
+wrangler deploy
+```
+
+Do both before shipping a launcher that uses the new routes.
+
 ## Launcher builds
 
 A launcher build learns the hub address when it is built, from the `LARPRTX_HUB_URL` environment variable. It must start with `https://`:
@@ -88,6 +99,20 @@ The reports queue and run hiding are HTTP routes, moderator token only (anyone e
 - `GET /v1/mod/reports` lists open reports, oldest first
 - `POST /v1/mod/reports/:id/close`
 - `POST /v1/mod/runs/:id/hide` with `{"hidden": true}` or `{"hidden": false}`
+- `GET /v1/mod/names` lists open custom-name requests, oldest first, with the player's current name and shared playtime
+- `POST /v1/mod/names/:id/approve` gives the player the name they asked for; `POST /v1/mod/names/:id/decline` turns it down
+- `POST /v1/mod/name` with `{"key": "<hub ID>", "name": "<name>"}` sets any account's name directly, your own included
+
+### Custom names
+
+A player who shares at least 25 hours of playtime on their profile can ask for a custom name from the Me tab (`POST /v1/me/name-request`). The launcher reports that playtime itself, so check it looks right before approving. A custom name:
+
+- is 3 to 20 characters: letters, digits, `_` and `-`, starting with a letter, no spaces;
+- can't look like a generated name (`Letters-123`) or be one of the reserved words (admin, mod, moderator, larprtx, system, hub, deleted);
+- is unique ignoring upper and lower case;
+- is never given out again once its owner deletes their account or you give them another name.
+
+A player with a custom name can't re-roll. After a decline they can ask again from the next day.
 
 Every moderator action adds one row to the `modlog` table with a date, the moderator's key, the action and its target. No time of day is kept. To read it:
 

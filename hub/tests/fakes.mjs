@@ -39,6 +39,8 @@ export function database({ failAll = false, clashNames = 0 } = {}) {
         const row = accounts.find(a => a.key === args[0])
         return row ? { rerolled_on: row.rerolled_on, name: row.name } : null
       }
+      // The fake keeps no name requests; tests/name-requests.test.mjs covers them on real SQLite.
+      if (sql === 'SELECT name, status, day FROM name_requests WHERE key = ? ORDER BY id DESC LIMIT 1') return null
       if (sql === 'SELECT COUNT(*) AS n FROM runs WHERE key = ? AND hidden = 0')
         return { n: runs.filter(r => r.key === args[0] && !r.hidden).length }
     }

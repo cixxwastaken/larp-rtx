@@ -83,3 +83,4 @@ CREATE TABLE IF NOT EXISTS name_requests (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS name_requests_open ON name_requests (key) WHERE status = 'open';
 CREATE INDEX IF NOT EXISTS name_requests_queue ON name_requests (status, id);
+CREATE INDEX IF NOT EXISTS name_requests_key ON name_requests (key, id);

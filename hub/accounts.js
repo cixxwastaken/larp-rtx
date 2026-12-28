@@ -161,6 +161,11 @@ export async function profile(request, env, now = Date.now()) {
     shown.hardware = Object.fromEntries(PROFILE_FIELDS.filter(field => Object.hasOwn(stored, field)).map(field => [field, stored[field]]))
   }
   if (row.playtime_hours !== null) shown.playtimeHours = row.playtime_hours
+  if (row.key === caller) {
+    // The owner's own request, while it is open or after a decline. Nobody else sees it.
+    const asked = await d1(() => env.DB.prepare('SELECT name, status, day FROM name_requests WHERE key = ? ORDER BY id DESC LIMIT 1').bind(row.key).first())
+    if (asked && asked.status !== 'approved') shown.nameRequest = { name: asked.name, status: asked.status, day: asked.day }
+  }
   if (row.show_runs === 1 || row.key === caller) {
     const listed = await d1(() =>
       env.DB.prepare('SELECT id, day, board_group, gpu, fps_mean, capped FROM runs WHERE key = ? AND hidden = 0 ORDER BY id DESC LIMIT 50').bind(row.key).all())
@@ -255,4 +260,32 @@ export async function applyName(env, key, name, day) {
   await d1(() => env.DB.prepare("UPDATE name_requests SET status = 'approved' WHERE key = ? AND status = 'open'").bind(key).run())
   await tellRoom(env, 'renamed', { key, name })
   return { name }
+}
+
+const NAME_HOURS = 25
+const MAX_NAME_BODY = 200
+
+// A player asks for a custom name. Needs 25 hours of playtime shared on their profile; a moderator decides.
+// Asking again replaces the open request. After a decline, the next request is allowed from the next day.
+export async function requestName(request, env, now = Date.now()) {
+  const key = await signedIn(request, env, now)
+  if (!key) return reply(401, { ok: false })
+  const read = await readJson(request, MAX_NAME_BODY)
+  if (!read.value) return reply(read.status, { ok: false })
+  const name = read.value.name
+  const problem = nameProblem(name)
+  if (problem) return reply(400, { ok: false, reason: problem })
+  const account = await d1(() => env.DB.prepare('SELECT banned, playtime_hours FROM accounts WHERE key = ?').bind(key).first())
+  if (!account) return reply(401, { ok: false })
+  if (account.banned === 1) return reply(403, { ok: false, reason: 'banned' })
+  if (account.playtime_hours === null || account.playtime_hours < NAME_HOURS) return reply(403, { ok: false, reason: 'hours' })
+  const today = dayOf(now)
+  const last = await d1(() => env.DB.prepare('SELECT status, day FROM name_requests WHERE key = ? ORDER BY id DESC LIMIT 1').bind(key).first())
+  if (last?.status === 'declined' && last.day >= today) return reply(429, { ok: false, reason: 'wait', nextDay: addDays(last.day, 1) })
+  if (await nameTaken(env, name, key)) return reply(409, { ok: false, reason: 'taken' })
+  // One open request per player, kept by a partial unique index: a second ask updates it in place.
+  await d1(() =>
+    env.DB.prepare("INSERT INTO name_requests (key, name, day) VALUES (?, ?, ?) ON CONFLICT (key) WHERE status = 'open' DO UPDATE SET name = excluded.name, day = excluded.day")
+      .bind(key, name, today).run())
+  return reply(200, { nameRequest: { name, status: 'open', day: today } })
 }
