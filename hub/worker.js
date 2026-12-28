@@ -2,6 +2,9 @@ import { reply, busy, DatabaseError } from './http.js'
 import { join, challenge, session, updateProfile, profile, rename, deleteAccount } from './accounts.js'
 import { postRun, browseRuns, deleteRun } from './runs.js'
 import { leaderboard } from './leaderboards.js'
+import { connect } from './chat.js'
+
+export { ChatRoom } from './chat.js'
 
 const routes = {
   'POST /v1/join': join,
@@ -12,6 +15,7 @@ const routes = {
   'DELETE /v1/me': deleteAccount,
   'POST /v1/runs': postRun,
   'GET /v1/runs': browseRuns,
+  'GET /v1/chat': connect,
   'GET /v1/leaderboards/fastest': leaderboard,
   'GET /v1/leaderboards/groups': leaderboard,
   'GET /v1/leaderboards/playtime': leaderboard,

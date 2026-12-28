@@ -240,3 +240,78 @@ export function post(path, body, headers = {}) {
     body: JSON.stringify(body),
   })
 }
+
+// ---- Chat room fakes ----
+
+// The server half of a socket pair: records what the room sends and closes, and keeps the attachment.
+export function fakeSocket() {
+  let attachment = null
+  return {
+    sent: [],
+    closed: null,
+    send(text) {
+      if (this.closed) throw new Error('socket closed')
+      this.sent.push(text)
+    },
+    close(code, reason) {
+      this.closed = { code, reason }
+    },
+    serializeAttachment(value) {
+      attachment = structuredClone(value)
+    },
+    deserializeAttachment: () => structuredClone(attachment),
+    frames() {
+      return this.sent.map(text => JSON.parse(text))
+    },
+  }
+}
+
+// A stand-in for a Durable Object's ctx: async KV storage with an alarm, and the hibernation socket list.
+export function roomContext() {
+  const data = new Map()
+  const sockets = []
+  let alarm = null
+  const storage = {
+    data,
+    get: async key => structuredClone(data.get(key)),
+    put: async (key, value) => void data.set(key, structuredClone(value)),
+    delete: async key => data.delete(key),
+    list: async ({ prefix = '', reverse = false, limit } = {}) => {
+      let keys = [...data.keys()].filter(k => k.startsWith(prefix)).sort()
+      if (reverse) keys.reverse()
+      if (limit) keys = keys.slice(0, limit)
+      return new Map(keys.map(k => [k, structuredClone(data.get(k))]))
+    },
+    setAlarm: async at => void (alarm = at),
+    getAlarm: async () => alarm,
+  }
+  return { storage, sockets, acceptWebSocket: ws => void sockets.push(ws), getWebSockets: () => sockets.filter(s => !s.closed) }
+}
+
+// What `new WebSocketPair()` gives: a client half to hand back and a server half the room keeps.
+export function pairFactory() {
+  const made = []
+  const Pair = function () {
+    const pair = { 0: { client: true }, 1: fakeSocket() }
+    made.push(pair)
+    return pair
+  }
+  Pair.made = made
+  return Pair
+}
+
+// Node's Response rejects status 101, so the room is told how to build the upgrade answer.
+export const upgradeResponse = client => ({ status: 101, webSocket: client })
+
+// A ChatRoom wired to the fakes, a clock the test moves, and a namespace the Worker can reach it through.
+export function roomNamespace(ChatRoom, env = {}) {
+  const ctx = roomContext()
+  const Pair = pairFactory()
+  const clock = { now: 1_800_000_000_000 }
+  const room = new ChatRoom(ctx, { WEBSOCKET_PAIR: Pair, UPGRADE_RESPONSE: upgradeResponse, CLOCK: () => clock.now, ...env })
+  const namespace = {
+    idFromName: name => ({ name }),
+    get: () => ({ fetch: (input, init) => room.fetch(input instanceof Request ? input : new Request(input, init)) }),
+  }
+  return { room, ctx, Pair, clock, namespace, server: () => Pair.made.at(-1)[1] }
+}
