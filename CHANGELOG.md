@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.5.3 - The Hub
+
+**Updating from 0.5.2:** use **Settings → Launcher → Version** in the launcher, or install `LarpRTX-Setup.exe` over your current install. Saves, settings and the shader cache are kept.
+
+### The Hub
+
+A new **Hub** tab for LarpRTX players: post benchmark results, compare them, and chat.
+
+- **Joining takes one click.** There is no email or password: you get a random name like `QuietFalcon-417`, and your account is a key kept on this PC. Back it up under **Settings → Hub account** to use the same account on another PC. Nothing is sent until you press Join.
+- **Results:** post a finished benchmark run with **Post to hub** on its page, then browse everyone's runs by track, VIrage version, graphics card, launcher version and resolution, fastest or newest first. Your name is always shown on the runs you post, and you can delete your own.
+- **Leaderboards:** the fastest runs for each group of comparable runs, plus most runs posted and, just for fun, total playtime.
+- **Profiles:** your hardware, your playtime and your list of runs are only shown on your profile if you turn them on in the **Me** tab. They are all off to start with.
+- **Chat:** one live room for everyone, with a 300-character limit. New accounts can chat 10 minutes after joining. You can report a message for a moderator to look at.
+- **Custom names:** after 25 hours of playtime shared on your profile, you can ask for a name of your own in the **Me** tab. A moderator checks it before it's applied.
+- **Re-rolling your name:** the first one is free, then once every 30 days. Delete your account at any time under **Settings → Hub account**; your runs go with it.
+- **Network use:** the launcher only talks to the hub while you have joined and the Hub tab is open, and chat only stays connected on the Chat sub-tab.
+
+### Other changes
+
+- Launcher messages can now name their own close button, for example "Maybe later".
+
 ## 0.5.2 - News tab and live notices
 
 **Updating from 0.5.1:** use **Settings → Launcher → Version** in the launcher, or install `LarpRTX-Setup.exe` over your current install. Saves, settings and the shader cache are kept.
