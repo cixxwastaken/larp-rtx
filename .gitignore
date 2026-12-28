@@ -52,3 +52,6 @@ node_modules/
 /warm-manifest-v2-*.bin
 /blobs/
 /blobs-*/
+
+# The hub Worker's own config holds the database id; only the example is kept.
+/hub/wrangler.toml

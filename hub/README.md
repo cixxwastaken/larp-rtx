@@ -21,15 +21,21 @@ Run these from this folder (`hub/`).
    wrangler d1 create larprtx-hub
    ```
 
-3. Create the tables. The file only uses `CREATE TABLE IF NOT EXISTS`, so running it again after an update is safe:
+3. Create the tables and indexes. The file only uses `CREATE TABLE IF NOT EXISTS` and `CREATE INDEX IF NOT EXISTS`, so running it again after an update is safe (it adds what is missing):
 
    ```
    wrangler d1 execute larprtx-hub --remote --file schema.sql
    ```
 
-4. Set the two secrets. Neither goes in `wrangler.toml` or in git.
+   It makes the tables `accounts`, `runs`, `queue` and `modlog`, and the indexes `accounts_joined`, `runs_fps` (the fps-sorted run list and the fastest board), `runs_median` (the "unusual" median per board group and GPU), `runs_key` and `queue_open`. Without `runs_fps` and `runs_median` every public run-list view reads the whole runs table, which uses up D1's free daily reads quickly.
 
-   - `TOKEN_SECRET`: 32 or more random bytes. It signs sign-in challenges and session tokens. Changing it signs everyone out, which the launcher handles by signing in again.
+4. Set the two secrets. Neither goes in `wrangler.toml` or in git. Before the first deploy there is no Worker yet: `wrangler secret put` then offers to create it (answer yes; the deploy below then puts the real code in it).
+
+   - `TOKEN_SECRET`: 32 or more random bytes. It signs sign-in challenges and session tokens. Changing it signs everyone out, which the launcher handles by signing in again. One way to make a value (paste it when `wrangler secret put` asks):
+
+     ```
+     node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
+     ```
 
      ```
      wrangler secret put TOKEN_SECRET
@@ -57,15 +63,23 @@ Request logs stay off (`[observability] enabled = false`); the Worker never logs
 
 A launcher build learns the hub address when it is built, from the `LARPRTX_HUB_URL` environment variable. It must start with `https://`:
 
+In cmd:
+
 ```
 set LARPRTX_HUB_URL=https://larprtx-hub.<your-subdomain>.workers.dev
+```
+
+In PowerShell:
+
+```
+$env:LARPRTX_HUB_URL = "https://larprtx-hub.<your-subdomain>.workers.dev"
 ```
 
 A build without it has no Hub tab, no Settings row and no Post button.
 
 ## Moderation
 
-Moderators see the controls in the chat sub-tab (delete, mute for 10 minutes, 1 hour or 1 day, ban, unban, slow mode up to 300 seconds, lock). These travel over the chat socket and only work for keys in `MOD_KEYS`.
+Moderators see the controls in the chat sub-tab: on each message delete, mute for 10 minutes, 1 hour or 1 day, and ban (asks first); on each open report mute and ban; and in the moderator bar slow mode up to 300 seconds, lock, the reports queue, and unban (paste the player's hub ID, the key "Copy my hub ID" gives, or the `target` of the `ban` row in the mod log). These travel over the chat socket and only work for keys in `MOD_KEYS`.
 
 Locking stops chat for every account that joined in the 24 hours before the lock and for anyone who joins while it is on. Unlocking frees them all.
 

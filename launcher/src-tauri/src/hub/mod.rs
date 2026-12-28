@@ -667,7 +667,7 @@ mod tests {
         assert!(status.available);
         assert_eq!(status.joined, Joined::No);
         assert_eq!(err(hub.open()), HubError::NotJoined);
-        assert_eq!(err(hub.post_run("20261228-101500-v0-r1")), HubError::NotJoined);
+        assert_eq!(err(hub.post_run("run-k3Xq9Z")), HubError::NotJoined);
         assert_eq!(err(hub.delete_run(1)), HubError::NotJoined);
         assert_eq!(err(hub.rename()), HubError::NotJoined);
         assert_eq!(err(hub.delete_account()), HubError::NotJoined);
