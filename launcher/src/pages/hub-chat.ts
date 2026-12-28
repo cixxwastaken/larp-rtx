@@ -3,13 +3,15 @@
 // closes it, shows what the room sends, and sends what the player types.
 
 import {
-  hubChatClose, hubChatMod, hubChatOpen, hubChatReport, hubChatSend, hubJoin, hubModCloseReport, hubModReports, hubOpen, listenChat,
-  type Report,
+  hubChatClose, hubChatMod, hubChatOpen, hubChatReport, hubChatSend, hubJoin, hubModCloseReport, hubModNameApprove, hubModNameDecline,
+  hubModNameRequests, hubModReports, hubModSetName, hubOpen, listenChat,
+  type NameRequest, type Report,
 } from '../hub/api'
+import { refreshHubStatus } from '../hub/account'
 import { confirmAction } from '../confirm'
 import { applyConn, applyFrame, emptyChat, type Chat, type ChatMessage } from '../hub/chat-model'
 import { button, fill, h } from '../hub/dom'
-import { chatErrorText, hubErrorText, parseHubError, type HubError } from '../hub/errors'
+import { chatErrorText, hubErrorText, nameErrorText, parseHubError, type HubError } from '../hub/errors'
 import { joinedConfirmed, shouldConnectChat } from '../hub/gate'
 import { t } from '../i18n'
 import { state } from '../state'
@@ -28,6 +30,10 @@ let reports: Report[] | undefined
 let reportsError: HubError | undefined
 /** What the last moderator Unban did, shown in the moderator bar. */
 let unbanNote = ''
+/** Open custom-name requests once the moderator asked for them, and what the last name action did. */
+let names: NameRequest[] | undefined
+let namesError: HubError | undefined
+let nameNote = ''
 
 type View = { status: HTMLElement; actions: HTMLElement; list: HTMLElement; error: HTMLElement; mod: HTMLElement; box: HTMLElement; send(): void }
 let view: View | undefined
@@ -76,6 +82,9 @@ export function syncChat(): Promise<void> {
 /** A frame the room sent, as it came. */
 export function onChatFrame(frame: unknown): void {
   chat = applyFrame(chat, frame)
+  // This player was renamed (an approved custom name, or a moderator naming themselves): the name shown follows.
+  const f = frame as Record<string, unknown> | null
+  if (f?.type === 'renamed' && f.you === true && typeof f.name === 'string' && f.name) state.hub = { ...state.hub, name: f.name }
   refreshChat()
 }
 
@@ -214,7 +223,37 @@ function drawMod(host: HTMLElement): void {
       button(t('Unban'), { hubChat: 'unban' }),
       unbanNote ? h('span', { attrs: { role: 'status' } }, unbanNote) : null),
     reportsError ? h('p', { class: 'hub-error', attrs: { role: 'alert' } }, hubErrorText(reportsError)) : null,
-    reports ? (queueRows.length ? h('div', { class: 'hub-reports' }, ...queueRows) : h('p', { class: 'setting-desc' }, t('No open reports.'))) : null)
+    reports ? (queueRows.length ? h('div', { class: 'hub-reports' }, ...queueRows) : h('p', { class: 'setting-desc' }, t('No open reports.'))) : null,
+    ...drawNameMod())
+}
+
+/** Name requests (with the player's profile one click away) and Set name by hub ID. */
+function drawNameMod(): (HTMLElement | null)[] {
+  const keep = (id: string, label: string): HTMLInputElement => {
+    // Rebuilt on every chat frame: keep what the moderator has typed or pasted so far.
+    const typed = (document.getElementById(id) as HTMLInputElement | null)?.value ?? ''
+    const field = h('input', { type: 'text', id, class: 'hub-input', attrs: { autocomplete: 'off', 'aria-label': label } }) as HTMLInputElement
+    field.value = typed
+    return field
+  }
+  const rows = (names ?? []).map(asked => h('div', { class: 'hub-report' },
+    h('span', { class: 'hub-msg-name' }, asked.name),
+    h('button', { type: 'button', class: 'hub-link', data: { hub: 'profile', name: asked.currentName } }, asked.currentName),
+    h('span', {}, asked.playtimeHours === null ? t('not shared') : t('{0} h', Math.floor(asked.playtimeHours))),
+    button(t('Approve'), { hubChat: 'approve-name', id: String(asked.id) }, { class: 'btn sm' }),
+    button(t('Decline'), { hubChat: 'decline-name', id: String(asked.id) }, { class: 'btn sm ghost' })))
+  return [
+    h('div', { class: 'hub-mod-bar' },
+      button(t('Name requests'), { hubChat: 'names' }),
+      h('label', { class: 'hub-label', attrs: { for: 'hub-set-key' } }, t('Hub ID')),
+      keep('hub-set-key', t('Hub ID')),
+      h('label', { class: 'hub-label', attrs: { for: 'hub-set-name' } }, t('Name to set')),
+      keep('hub-set-name', t('Name to set')),
+      button(t('Set name'), { hubChat: 'set-name' }),
+      nameNote ? h('span', { attrs: { role: 'status' } }, nameNote) : null),
+    namesError ? h('p', { class: 'hub-error', attrs: { role: 'alert' } }, hubErrorText(namesError)) : null,
+    names ? (rows.length ? h('div', { class: 'hub-reports' }, ...rows) : h('p', { class: 'setting-desc' }, t('No open name requests.'))) : null,
+  ]
 }
 
 // ---- the sub-tab ----
@@ -298,6 +337,48 @@ export async function chatClick(target: HTMLElement): Promise<void> {
         }
         refreshChat()
         break
+      case 'names':
+        namesError = undefined
+        try {
+          names = (await hubModNameRequests()).requests
+        } catch (error) {
+          namesError = parseHubError(error)
+        }
+        refreshChat()
+        break
+      case 'approve-name':
+      case 'decline-name':
+        if (!id) break
+        try {
+          if (hubChat === 'approve-name') nameNote = t('Name set: {0}.', (await hubModNameApprove(Number(id))).name)
+          else {
+            await hubModNameDecline(Number(id))
+            nameNote = t('Request declined.')
+          }
+          names = names?.filter(asked => String(asked.id) !== id)
+        } catch (error) {
+          nameNote = nameErrorText(parseHubError(error))
+        }
+        refreshChat()
+        break
+      case 'set-name': {
+        const keyField = document.getElementById('hub-set-key') as HTMLInputElement | null
+        const nameField = document.getElementById('hub-set-name') as HTMLInputElement | null
+        const typedKey = keyField?.value.trim() ?? ''
+        const typedName = nameField?.value.trim() ?? ''
+        if (!typedKey || !typedName) break
+        try {
+          nameNote = t('Name set: {0}.', (await hubModSetName(typedKey, typedName)).name)
+          if (keyField) keyField.value = ''
+          if (nameField) nameField.value = ''
+          // The moderator's own key renames this launcher too: Rust already knows, the page asks.
+          await refreshHubStatus()
+        } catch (error) {
+          nameNote = nameErrorText(parseHubError(error))
+        }
+        refreshChat()
+        break
+      }
       case 'close-report':
         if (id) {
           await hubModCloseReport(Number(id))

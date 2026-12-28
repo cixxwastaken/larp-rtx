@@ -48,7 +48,12 @@ export type Profile = {
   hardware?: Record<string, unknown>
   playtimeHours?: number
   runs?: { id: number; day: string; boardGroup: string; gpu: string | null; fpsMean: number; capped: boolean }[]
+  /** The owner's own custom-name request, on their own profile only. */
+  nameRequest?: NameAsk
 }
+export type NameAsk = { name: string; status: 'open' | 'declined'; day: string }
+/** An open custom-name request as moderators see it. `playtimeHours` is null when the player doesn't share it. */
+export type NameRequest = { id: number; name: string; currentName: string; playtimeHours: number | null; day: string }
 export type Report = { id: number; day: string; minute: string; reporter: string; messageId: string; messageFrom: string; messageName: string; text: string }
 
 export const hubStatus = () => call<HubStatus>('hub_status')
@@ -73,6 +78,11 @@ export const hubChatReport = (id: string) => call<void>('hub_chat_report', { id 
 export const hubChatMod = (frame: Record<string, unknown>) => call<void>('hub_chat_mod', { frame: { type: 'mod', ...frame } })
 export const hubModReports = () => call<{ reports: Report[] }>('hub_mod_reports')
 export const hubModCloseReport = (id: number) => call<void>('hub_mod_close_report', { id })
+export const hubRequestName = (name: string) => call<{ nameRequest: NameAsk }>('hub_request_name', { name })
+export const hubModNameRequests = () => call<{ requests: NameRequest[] }>('hub_mod_name_requests')
+export const hubModNameApprove = (id: number) => call<{ name: string }>('hub_mod_name_approve', { id })
+export const hubModNameDecline = (id: number) => call<{ ok: boolean }>('hub_mod_name_decline', { id })
+export const hubModSetName = (key: string, name: string) => call<{ name: string }>('hub_mod_set_name', { key, name })
 export const hubModHideRun = (id: number, hidden: boolean) => call<void>('hub_mod_hide_run', { id, hidden })
 
 /** `hub-chat` carries each room frame as it came; `hub-chat-state` the socket's own state. */

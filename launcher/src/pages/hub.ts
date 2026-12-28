@@ -5,14 +5,14 @@
 // text node, never as markup.
 
 import {
-  hubDeleteRun, hubJoin, hubLeaderboard, hubModHideRun, hubOpen, hubProfile, hubRename, hubRuns, hubSetSharing,
+  hubDeleteRun, hubJoin, hubLeaderboard, hubModHideRun, hubOpen, hubProfile, hubRename, hubRequestName, hubRuns, hubSetSharing,
   type BoardRow, type HubRun, type Profile, type RunsQuery,
 } from '../hub/api'
 import { backupKey, copyId, deleteAccount, refreshHubStatus, restoreKey, startOver } from '../hub/account'
 import { boardGroupText, trackName } from '../hub/board-group'
 import { button, fill, h } from '../hub/dom'
-import { hubErrorText, parseHubError, type HubError } from '../hub/errors'
-import { joinedConfirmed } from '../hub/gate'
+import { hubErrorText, nameErrorText, parseHubError, type HubError } from '../hub/errors'
+import { customNameGate, isRandomName, joinedConfirmed } from '../hub/gate'
 import { t } from '../i18n'
 import { state } from '../state'
 import type { HubStatus } from '../types'
@@ -40,6 +40,8 @@ export const hubUi = {
   playtime: [] as BoardRow[],
   mostRuns: [] as BoardRow[],
   mine: undefined as Profile | undefined,
+  /** What the last custom-name request said when it failed. */
+  nameNote: '',
   busy: false,
   /** The page has signed in this visit, so a sub-tab may ask for its data. */
   ready: false,
@@ -106,6 +108,20 @@ export async function renameHub(): Promise<void> {
     hubUi.message = t('Your new name is {0}.', state.hub.name ?? '')
   } catch (error) {
     hubUi.message = hubErrorText(parseHubError(error))
+  }
+  redrawHub()
+}
+
+/** Sends the typed name as a custom-name request; the answer shows in the Me tab. */
+export async function requestCustomName(): Promise<void> {
+  const name = fieldValue('hub-name-request')
+  if (!name) return
+  try {
+    const { nameRequest } = await hubRequestName(name)
+    hubUi.mine = { ...(hubUi.mine ?? { name: state.hub.name ?? '' }), nameRequest }
+    hubUi.nameNote = ''
+  } catch (error) {
+    hubUi.nameNote = nameErrorText(parseHubError(error))
   }
   redrawHub()
 }
@@ -294,13 +310,35 @@ function shareSwitch(key: keyof Sharing, label: string): HTMLElement {
     h('span', {}, label))
 }
 
+function customNameCard(): HTMLElement {
+  const hours = hubUi.mine?.playtimeHours
+  const gate = customNameGate(hours)
+  const asked = hubUi.mine?.nameRequest
+  const off = gate !== 'ok'
+  const field = h('input', { type: 'text', id: 'hub-name-request', class: 'hub-input', disabled: off, attrs: { maxlength: '20', autocomplete: 'off', 'aria-label': t('Name you want') } })
+  return h('section', { class: 'card' },
+    h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, t('Custom name'))),
+    h('p', { class: 'setting-desc' }, t('Players with 25 hours or more of shared playtime can ask for a name of their own. A moderator checks it first.')),
+    gate === 'unshared' ? h('p', { class: 'setting-desc' }, t('Share your playtime on your profile; you need 25 hours.')) : null,
+    gate === 'short' ? h('p', { class: 'setting-desc' }, t('You have {0} hours; you need 25.', String(Math.floor(hours ?? 0)))) : null,
+    asked?.status === 'open' ? h('p', { attrs: { role: 'status' } }, t('Requested: {0}, waiting for a moderator.', asked.name)) : null,
+    asked?.status === 'declined' ? h('p', { attrs: { role: 'status' } }, t('Your request for {0} was declined.', asked.name)) : null,
+    hubUi.nameNote ? h('p', { class: 'hub-error', attrs: { role: 'alert' } }, hubUi.nameNote) : null,
+    h('div', { class: 'hub-actions' }, field, button(t('Ask for this name'), { hub: 'request-name' }, { disabled: off })))
+}
+
 function drawMe(host: HTMLElement): void {
   const runs = hubUi.mine?.runs
+  const name = state.hub.name ?? ''
   host.replaceChildren(
     h('section', { class: 'card' },
-      h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, state.hub.name ?? '')),
+      h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, name)),
       hubUi.message ? h('p', { attrs: { role: 'status' } }, hubUi.message) : null,
-      h('div', { class: 'hub-actions' }, button(t('New name'), { hub: 'rename' }))),
+      // A re-roll would throw a moderator-given name away, and the hub refuses it.
+      isRandomName(name)
+        ? h('div', { class: 'hub-actions' }, button(t('New name'), { hub: 'rename' }))
+        : h('p', { class: 'setting-desc' }, t("Your name was given by a moderator, so it can't be re-rolled."))),
+    customNameCard(),
     h('section', { class: 'card' },
       h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, t('What you share'))),
       h('p', { class: 'setting-desc' }, t('Your name is always shown on the runs you post. These are off until you turn them on.')),
@@ -341,6 +379,8 @@ export function drawHub(root: HTMLElement): void {
   else drawChat(body)
   fill(root,
     hubUi.error ? hubNotice(hubUi.error) : null,
+    // Results shows the profile next to its list; elsewhere (a moderator's name request) it shows on top.
+    state.subTab !== 'Results' && hubUi.profile ? profileCard(hubUi.profile) : null,
     state.hub.banned ? h('p', { class: 'hub-error', attrs: { role: 'alert' } }, t('Your account is banned.')) : null,
     body)
 }
@@ -416,6 +456,7 @@ async function runHubAction(action: string, data: DOMStringMap): Promise<void> {
       case 'profile': if (data.name) await showProfile(data.name); break
       case 'close-profile': hubUi.profile = undefined; redrawHub(); break
       case 'rename': await renameHub(); break
+      case 'request-name': await requestCustomName(); break
       case 'delete-run':
         if (data.id) {
           await hubDeleteRun(Number(data.id))

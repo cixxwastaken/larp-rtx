@@ -33,7 +33,10 @@ function refusedText({ status, reason, nextDay }: HubError): string {
   switch (status) {
     case 401: return t('You were signed out of the hub. Try again.')
     case 403: return t('The hub refused this: your account is banned or locked.')
-    case 409: return reason === 'posted' ? t('This run is already posted.') : t('The hub already knows this.')
+    case 409:
+      if (reason === 'posted') return t('This run is already posted.')
+      if (reason === 'custom') return t("Your name was given by a moderator, so it can't be re-rolled.")
+      return t('The hub already knows this.')
     case 429:
       if (nextDay) return t('You can rename again on {0}', nextDay)
       return t('Too many requests. Try again later.')
@@ -53,6 +56,21 @@ export function hubErrorText(error: HubError): string {
     case 'refused': return refusedText(error)
     case 'local': return localText(error.reason)
   }
+}
+
+/** A custom-name request or a moderator's Set name: the hub's reasons first, then the usual text. */
+export function nameErrorText(error: HubError): string {
+  if (error.kind === 'refused') {
+    switch (error.reason) {
+      case 'bad': return t("A name has 3 to 20 letters, digits, _ or -, starts with a letter, and must not look like a generated name.")
+      case 'reserved': return t('That name is reserved.')
+      case 'taken': return t('That name is taken.')
+      case 'hours': return t('You need 25 hours of shared playtime to ask for a name.')
+      case 'wait': if (error.nextDay) return t('You can ask again on {0}.', error.nextDay); break
+    }
+    if (error.status === 404) return t('No account has that hub ID.')
+  }
+  return hubErrorText(error)
 }
 
 /** Rust's known local failures come as codes; any other reason (English, maybe a path) is never shown. */

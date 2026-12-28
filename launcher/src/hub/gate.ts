@@ -30,3 +30,16 @@ export type PostGate = { available: boolean; joined: boolean; banned: boolean; p
 export function canPost({ available, joined, banned, postable }: PostGate): boolean {
   return available && joined && !banned && postable
 }
+
+/** The shape every generated name has; any other name was given by a moderator. Same rule as the hub. */
+export function isRandomName(name: string): boolean {
+  return /^[A-Z][a-z]+[A-Z][a-z]+-\d{3}$/.test(name)
+}
+
+/** Hours needed before a player may ask for a custom name, counted from the playtime their profile shares. */
+export const CUSTOM_NAME_HOURS = 25
+
+export function customNameGate(hours: number | undefined): 'ok' | 'unshared' | 'short' {
+  if (hours === undefined) return 'unshared'
+  return hours >= CUSTOM_NAME_HOURS ? 'ok' : 'short'
+}

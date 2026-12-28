@@ -764,3 +764,136 @@ test('the Me tab says when a sharing change has not reached the hub yet', async 
   hub.drawHub(root)
   assert.ok(!html(root).includes('have not reached the hub yet'))
 })
+
+// ---- custom names ----
+
+test('a generated name and the custom-name gate follow the server rules', async () => {
+  const { isRandomName, customNameGate } = await import('../src/hub/gate.ts')
+  assert.equal(isRandomName('QuietFalcon-417'), true)
+  assert.equal(isRandomName('Cixx'), false)
+  assert.equal(isRandomName('cixx_99'), false)
+  assert.equal(customNameGate(undefined), 'unshared')
+  assert.equal(customNameGate(24.9), 'short')
+  assert.equal(customNameGate(25), 'ok')
+})
+
+const meTab = async (profile, hubExtra = {}) => {
+  const hub = await import('../src/pages/hub.ts')
+  mine(hubExtra)
+  state.subTab = 'Me'
+  hub.hubUi.mine = profile
+  hub.hubUi.nameNote = ''
+  const root = new FakeNode('div')
+  hub.drawHub(root)
+  const field = elements(root).find(node => node.id === 'hub-name-request')
+  const ask = buttons(root).find(node => node.dataset.hub === 'request-name')
+  return { hub, root, field, ask }
+}
+
+test('the Me tab offers a custom name at 25 shared hours and sends what was typed', async () => {
+  const { hub, root, field, ask } = await meTab({ name: 'QuietFalcon-417', playtimeHours: 30 })
+  assert.equal(field.disabled, false)
+  assert.equal(ask.disabled, false)
+  assert.ok(html(root).includes('Custom name'))
+  reset({ hub_request_name: { nameRequest: { name: 'Lamp', status: 'open', day: '2026-12-28' } } })
+  const typed = new FakeNode('input')
+  typed.value = '  Lamp '
+  byId.set('hub-name-request', typed)
+  await hub.requestCustomName()
+  assert.deepEqual(sentArgs, [{ command: 'hub_request_name', args: { name: 'Lamp' } }])
+  const after = new FakeNode('div')
+  hub.drawHub(after)
+  assert.ok(html(after).includes('Requested: Lamp, waiting for a moderator.'), html(after))
+})
+
+test('the custom-name box is off without shared or enough playtime, and says why', async () => {
+  let { root, field, ask } = await meTab({ name: 'QuietFalcon-417' })
+  assert.equal(field.disabled, true)
+  assert.equal(ask.disabled, true)
+  assert.ok(html(root).includes('Share your playtime on your profile; you need 25 hours.'))
+  ;({ root, field } = await meTab({ name: 'QuietFalcon-417', playtimeHours: 12 }))
+  assert.equal(field.disabled, true)
+  assert.ok(html(root).includes('You have 12 hours; you need 25.'))
+  ;({ root } = await meTab({ name: 'QuietFalcon-417', playtimeHours: 40, nameRequest: { name: 'Lamp', status: 'declined', day: '2026-12-28' } }))
+  assert.ok(html(root).includes('Your request for Lamp was declined.'))
+})
+
+test('a custom name has no New name button, a generated one does', async () => {
+  let { root } = await meTab({ name: 'Cixx' }, { name: 'Cixx' })
+  assert.ok(!labelsOf(root).includes('New name'))
+  assert.ok(html(root).includes("Your name was given by a moderator, so it can&#39;t be re-rolled.") || html(root).includes("Your name was given by a moderator, so it can't be re-rolled."))
+  ;({ root } = await meTab({ name: 'QuietFalcon-417' }))
+  assert.ok(labelsOf(root).includes('New name'))
+})
+
+test('custom-name refusals each read as themselves', async () => {
+  const { nameErrorText } = await import('../src/hub/errors.ts')
+  const refusedWith = (status, reason, nextDay) => nameErrorText({ kind: 'refused', status, reason, nextDay })
+  assert.equal(refusedWith(409, 'taken'), 'That name is taken.')
+  assert.equal(refusedWith(400, 'reserved'), 'That name is reserved.')
+  assert.match(refusedWith(400, 'bad'), /3 to 20/)
+  assert.equal(refusedWith(403, 'hours'), 'You need 25 hours of shared playtime to ask for a name.')
+  assert.equal(refusedWith(429, 'wait', '2026-12-29'), 'You can ask again on 2026-12-29.')
+  assert.equal(refusedWith(404), 'No account has that hub ID.')
+  assert.equal(nameErrorText({ kind: 'offline' }), "Can't reach the hub. Check your connection and try again.")
+  assert.equal(hubErrorText({ kind: 'refused', status: 409, reason: 'custom' }), "Your name was given by a moderator, so it can't be re-rolled.")
+})
+
+test('moderators see name requests, approve or decline them, and set names by hub ID', async () => {
+  const chat = await import('../src/pages/hub-chat.ts')
+  reset({
+    hub_mod_name_requests: { requests: [{ id: 3, name: '<img src=x onerror=alert(1)>', currentName: 'CalmHeron-303', playtimeHours: null, day: '2026-12-28' }, { id: 4, name: 'Torch', currentName: 'BraveOtter-102', playtimeHours: 31, day: '2026-12-28' }] },
+    hub_mod_name_approve: { name: 'Torch' },
+    hub_mod_name_decline: { ok: true },
+    hub_mod_set_name: { name: 'Cixx' },
+    hub_status: joined,
+  })
+  chat.onChatFrame({ type: 'history', messages: [], slow: 0, locked: false, you: { name: 'ModFox-001', mod: true, key: 'KMOD' } })
+  let root = new FakeNode('div')
+  chat.drawChat(root)
+  await chat.chatClick(buttons(root).find(node => node.textContent === 'Name requests'))
+  root = new FakeNode('div')
+  chat.drawChat(root)
+  const page = html(root)
+  assert.ok(page.includes('&lt;img src=x onerror=alert(1)&gt;'), page)
+  assert.ok(!elements(root).some(node => node.tagName === 'img'))
+  assert.ok(page.includes('not shared'))
+  assert.ok(page.includes('31 h'))
+  const link = buttons(root).find(node => node.textContent === 'CalmHeron-303')
+  assert.deepEqual({ ...link.dataset }, { hub: 'profile', name: 'CalmHeron-303' })
+
+  await chat.chatClick(buttons(root).find(node => node.dataset.hubChat === 'approve-name' && node.dataset.id === '4'))
+  await chat.chatClick(buttons(root).find(node => node.dataset.hubChat === 'decline-name' && node.dataset.id === '3'))
+  const key = new FakeNode('input')
+  key.value = ' KEY '
+  const name = new FakeNode('input')
+  name.value = ' Cixx '
+  byId.set('hub-set-key', key)
+  byId.set('hub-set-name', name)
+  await chat.chatClick(buttons(root).find(node => node.dataset.hubChat === 'set-name'))
+  assert.deepEqual(sentArgs.filter(c => c.command !== 'hub_status'), [
+    { command: 'hub_mod_name_requests', args: {} },
+    { command: 'hub_mod_name_approve', args: { id: 4 } },
+    { command: 'hub_mod_name_decline', args: { id: 3 } },
+    { command: 'hub_mod_set_name', args: { key: 'KEY', name: 'Cixx' } },
+  ])
+  root = new FakeNode('div')
+  chat.drawChat(root)
+  assert.ok(html(root).includes('No open name requests.'))
+  assert.ok(html(root).includes('Name set: Cixx.'))
+})
+
+test('players see no name moderation, and their own rename in chat updates the name shown', async () => {
+  const chat = await import('../src/pages/hub-chat.ts')
+  reset({})
+  mine()
+  chat.onChatFrame({ type: 'history', messages: [], slow: 0, locked: false, you: { name: 'QuietFalcon-417', mod: false } })
+  const root = new FakeNode('div')
+  chat.drawChat(root)
+  assert.ok(!labelsOf(root).includes('Name requests'))
+  assert.ok(!buttons(root).some(node => node.dataset.hubChat === 'set-name'))
+  chat.onChatFrame({ type: 'renamed', ids: [], name: 'Lamp', you: true })
+  assert.equal(state.hub.name, 'Lamp')
+  chat.onChatFrame({ type: 'renamed', ids: [], name: 'Other' })
+  assert.equal(state.hub.name, 'Lamp')
+})
