@@ -122,6 +122,15 @@ impl Hub {
         }
     }
 
+    fn set_join_unconfirmed(&self, yes: bool) {
+        let _guard = Self::lock(&self.local);
+        let mut local = local::load(&self.base);
+        if local.join_unconfirmed != yes {
+            local.join_unconfirmed = yes;
+            let _ = local::save(&self.base, &local);
+        }
+    }
+
     /// No network call: what the key file and the last sign-in say.
     pub(crate) fn status(&self) -> HubStatus {
         let mut status = HubStatus { available: self.url.is_some(), joined: Joined::No, name: None, moderator: false, banned: false };
@@ -153,10 +162,23 @@ impl Hub {
             identity::Loaded::Unreadable => return Err(HubError::Unreadable),
             identity::Loaded::Missing => (identity::create(&self.base).map_err(local_error)?, true),
         };
-        if created && let Err(error) = self.client.join(&identity.public_key_b64()) {
-            // Never reached the hub as an account: no key is left to be mistaken for one.
-            let _ = identity::forget(&self.base);
-            return Err(error);
+        let unconfirmed = created || local::load(&self.base).join_unconfirmed;
+        if unconfirmed {
+            self.set_join_unconfirmed(true);
+            match self.client.join(&identity.public_key_b64()) {
+                // 409 "exists": an earlier, unanswered request did create it.
+                Ok(_) | Err(HubError::Refused { status: 409, .. }) => self.set_join_unconfirmed(false),
+                // The request may have arrived: keep the key, ask again next time.
+                Err(HubError::Offline) => return Err(HubError::Offline),
+                Err(error) => {
+                    // A definite refusal: nothing was created for a key made just now.
+                    if created {
+                        let _ = identity::forget(&self.base);
+                        self.set_join_unconfirmed(false);
+                    }
+                    return Err(error);
+                }
+            }
         }
         let account = self.client.sign_in()?;
         self.remember(Some(account));
@@ -212,22 +234,16 @@ impl Hub {
         Ok(self.status())
     }
 
-    /// Public: works without a key. With a readable key the session token is
-    /// sent too, since the current Worker asks for one on profiles.
+    /// Viewing a profile needs sign-in (the Worker asks for a token).
     pub(crate) fn profile(&self, name: &str) -> Outcome<Value> {
-        self.require()?;
+        self.ensure_joined()?;
         let plain = !name.is_empty() && name.len() <= 40 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
         if !plain {
             return Err(HubError::Local { reason: "That is not a hub name.".into() });
         }
-        let path = format!("/v1/profile/{name}");
-        match identity::load(&self.base) {
-            identity::Loaded::Ready(_) => self.client.call(Method::GET, &path, None),
-            _ => self.client.call_public(Method::GET, &path, None),
-        }
+        self.client.call(Method::GET, &format!("/v1/profile/{name}"), None)
     }
 
-    /// Public: no key needed, no Authorization header.
     pub(crate) fn runs(&self, query: &RunsQuery) -> Outcome<Value> {
         self.require()?;
         let mut params: Vec<(&str, String)> = [
@@ -357,7 +373,8 @@ fn detect_hardware() -> Option<HardwareFields> {
 }
 
 
-// ---- Tauri commands: thin, on a worker thread, none runs without a hub address ----
+// ---- Tauri commands: thin, on a worker thread, none runs without a hub address.
+// A failure reaches the web view as the JSON of `HubError` ({kind, status?, reason?, nextDay?}). ----
 
 async fn run<T: Send + 'static>(
     hub: std::sync::Arc<Hub>,
@@ -366,7 +383,7 @@ async fn run<T: Send + 'static>(
     async_runtime::spawn_blocking(move || work(&hub))
         .await
         .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())
+        .map_err(|error| serde_json::to_string(&error).unwrap_or_else(|_| error.to_string()))
 }
 
 #[tauri::command]
@@ -541,8 +558,9 @@ mod tests {
             hub.runs(&RunsQuery { track: Some("atlantic".into()), ..RunsQuery::default() }).unwrap();
             hub.leaderboard("groups", None).unwrap();
             hub.leaderboard("fastest", Some("g")).unwrap();
-            hub.profile("QuietFalcon-417").unwrap();
-            assert_eq!(stub.requests().len(), 4);
+            // A profile needs sign-in: refused here, nothing sent.
+            assert_eq!(err(hub.profile("QuietFalcon-417")), if base == missing.path() { HubError::NotJoined } else { HubError::Unreadable });
+            assert_eq!(stub.requests().len(), 3);
             for request in stub.requests() {
                 assert_eq!(request.method, "GET");
                 assert_eq!(request.authorization, None, "{}", request.path);
@@ -618,6 +636,37 @@ mod tests {
         assert_eq!(hub.join(), Err(HubError::Busy));
         assert_eq!(hub.status().joined, Joined::No);
         assert!(!temp.path().join(identity::FILE).exists());
+        assert!(!local::load(temp.path()).join_unconfirmed);
+    }
+
+    #[test]
+    fn an_offline_join_keeps_the_key_and_the_next_join_asks_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead = format!("http://{}", closed.local_addr().unwrap());
+        drop(closed);
+        let offline = Hub::with(temp.path().to_path_buf(), Some(dead), none);
+        assert_eq!(offline.join(), Err(HubError::Offline));
+        assert_eq!(offline.status().joined, Joined::Yes);
+        assert!(local::load(temp.path()).join_unconfirmed);
+        let key = offline.copy_id().unwrap();
+
+        // The hub did get the first request: it now answers 409 exists.
+        let stub = Stub::start(|request, count| {
+            if request.path == "/v1/join" {
+                return (409, json!({"ok": false, "reason": "exists"}).to_string());
+            }
+            answer(request, count)
+        });
+        let hub = hub_at(temp.path(), &stub);
+        let status = hub.join().unwrap();
+        assert_eq!(status.joined, Joined::Yes);
+        assert_eq!(stub.lines(), ["POST /v1/join", "POST /v1/challenge", "POST /v1/session"]);
+        assert_eq!(hub.copy_id().unwrap(), key);
+        assert!(!local::load(temp.path()).join_unconfirmed);
+        // Confirmed: a further join only signs in.
+        hub.join().unwrap();
+        assert_eq!(stub.requests().iter().filter(|r| r.path == "/v1/join").count(), 1);
     }
 
     #[test]

@@ -22,6 +22,9 @@ pub(crate) struct Local {
     /// A sharing change the hub has not been told yet.
     pub(crate) pending: bool,
     pub(crate) account: Option<Account>,
+    /// A join request went out and its answer was never seen: the hub may
+    /// already know this key, so the next Join sends it again.
+    pub(crate) join_unconfirmed: bool,
 }
 
 /// A missing or damaged file is the default: nothing shared.

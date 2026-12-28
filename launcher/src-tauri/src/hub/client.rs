@@ -277,6 +277,21 @@ mod tests {
     }
 
     #[test]
+    fn every_error_kind_serializes_for_the_web_view() {
+        let value = |e: HubError| serde_json::to_string(&e).unwrap();
+        assert_eq!(value(HubError::NotJoined), r#"{"kind":"notJoined"}"#);
+        assert_eq!(value(HubError::Unreadable), r#"{"kind":"unreadable"}"#);
+        assert_eq!(value(HubError::Busy), r#"{"kind":"busy"}"#);
+        assert_eq!(value(HubError::Offline), r#"{"kind":"offline"}"#);
+        assert_eq!(value(HubError::Unavailable), r#"{"kind":"unavailable"}"#);
+        assert_eq!(value(HubError::Local { reason: "x".into() }), r#"{"kind":"local","reason":"x"}"#);
+        assert_eq!(
+            value(HubError::Refused { status: 429, reason: Some("wait".into()), next_day: Some("2027-01-01".into()) }),
+            r#"{"kind":"refused","status":429,"reason":"wait","nextDay":"2027-01-01"}"#
+        );
+    }
+
+    #[test]
     fn the_busy_message_is_the_exact_copy() {
         assert_eq!(HubError::Busy.to_string(), "The hub is busy right now. Try again after midnight UTC.");
     }

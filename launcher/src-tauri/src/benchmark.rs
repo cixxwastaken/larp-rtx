@@ -134,7 +134,8 @@ pub(crate) struct Metadata {
     status: String,
     message: Option<String>,
     pub(crate) settings: Values,
-    vodka: String,
+    /// The launcher version that made the run.
+    pub(crate) vodka: String,
     pub(crate) virage: String,
     adapter: Option<String>,
     // What a hub post needs. Runs saved before these existed lack them and are

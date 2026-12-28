@@ -26,10 +26,6 @@ const SETTING_KEYS: [&str; 11] = [
 
 /// The run post for the hub, exactly the body the Worker's run check takes.
 pub(crate) fn build(entry: &Entry) -> Result<Value> {
-    build_for(entry, crate::updater::CURRENT_VERSION)
-}
-
-fn build_for(entry: &Entry, launcher: &str) -> Result<Value> {
     ensure!(entry.postable, "This run can't be posted: it was not a finished, warmed run with its hardware saved");
     let meta = &entry.meta;
     let missing = |what: &str| anyhow!("This run didn't save its {what}, so it can't be posted");
@@ -61,7 +57,7 @@ fn build_for(entry: &Entry, launcher: &str) -> Result<Value> {
         "textureDetail": setting("texture_detail"),
         "rayReconstruction": setting("ray_reconstruction"),
         "capped": !uncapped || vsync,
-        "launcher": launcher,
+        "launcher": meta.vodka,
         "settings": settings,
         "summary": {
             "fpsMean": summary.fps_mean,
@@ -177,10 +173,9 @@ pub(super) mod tests {
         let temp = tempfile::tempdir().unwrap();
         let entry = saved(temp.path(), |_| {});
         assert!(entry.postable);
-        let mut body = build(&entry).unwrap();
-        // The launcher version is whatever this build is.
-        assert!(body["launcher"].is_string());
-        body["launcher"] = fixture()["launcher"].clone();
+        let body = build(&entry).unwrap();
+        // The launcher version is the one that ran the run, not this build's.
+        assert_ne!(crate::updater::CURRENT_VERSION, "0.6.0");
         assert_eq!(body, fixture());
         // The launcher's own extra settings never go to the server.
         let settings = body["settings"].as_object().unwrap();
