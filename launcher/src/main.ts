@@ -9,6 +9,7 @@ import { setLanguage, t } from './i18n'
 import { type ModChange } from './mods'
 import { firstRunProcessChanged, runFirstRunAction } from './pages/first-run'
 import { editShortcut, setReportsPreference, setWindowPreference } from './pages/settings-launcher-rows'
+import { refreshHubStatus } from './pages/hub'
 import { maybeAskForReports } from './performance-reports'
 import {
   commitCapturedKey,
@@ -608,6 +609,8 @@ async function main(): Promise<void> {
   state.config.rememberWindowState ??= true
   state.firstRunPending = state.boot.firstRun
   state.performanceReports = state.boot.performanceReports
+  // Local only: whether this build has a hub and whether this PC holds a key. No network call.
+  await refreshHubStatus()
   if (state.firstRunPending) state.tab = 'Play'
   await setLanguage(state.config.language, state.boot.systemLanguage).catch(() => setLanguage('en', null))
   if (state.boot.platform?.importPath) {

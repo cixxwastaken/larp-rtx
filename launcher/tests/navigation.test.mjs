@@ -28,13 +28,13 @@ test('launcher modules have no import cycles and pages never import the shell', 
   for (const name of graph.keys()) visit(name, [])
 })
 
-const names = ['gameFileWarning', 'getTopbarSubtitle', 'primaryTab', 'sectionTabs', 'selectSub', 'selectTab', 'normalizeTab', 'runAction', 'renderPane', 'applySetupFix', 'selectSettingsSection', 'resetActiveSettingsTab', 'updateSystemBadge']
+const names = ['gameFileWarning', 'getTopbarSubtitle', 'primaryTab', 'primaryTabs', 'sectionTabs', 'selectSub', 'selectTab', 'normalizeTab', 'runAction', 'renderPane', 'applySetupFix', 'selectSettingsSection', 'resetActiveSettingsTab', 'updateSystemBadge']
 const handlers = statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name.text))
 assert.equal(handlers.length, names.length)
 const registry = statements.find(node => ts.isVariableStatement(node) &&
   node.declarationList.declarations[0].name.getText() === 'pages')
 const tabs = statements.filter(node => ts.isVariableStatement(node) &&
-  ['primary', 'subTabs'].includes(node.declarationList.declarations[0].name.getText()))
+  ['baseTabs', 'subTabs'].includes(node.declarationList.declarations[0].name.getText()))
 const script = launcherScript([registry, ...tabs, ...handlers].map(node => node.getText().replace(/^export /, '')).join('\n') + '\nObject.keys(pages)')
 
 function fixture() {
@@ -48,7 +48,9 @@ function fixture() {
     boot: { platform: { actions: ['benchmark'] } },
     tab: 'Play', icons: {}, canvas, pane, calls,
     playPage: page('play'), settingsPage: page('settings'), benchmarkPage: page('benchmark'), savesPage: page('saves'),
-    modsPage: page('mods'), systemPage: page('system'), logsPage: page('logs'), newsPage: page('news'),
+    modsPage: page('mods'), systemPage: page('system'), logsPage: page('logs'), newsPage: page('news'), hubPage: page('hub'),
+    hub: { available: true, joined: 'no', moderator: false, banned: false },
+    showHubTab: available => available, enterHub() {}, syncChat() {}, initHub() {},
     pathStates: { dataDir: { state: 'ok' } },
     el(id) {
       if (id === 'canvas') return canvas
@@ -64,12 +66,12 @@ function fixture() {
     refreshSaveSources: () => calls.push('saves'),
   }
   const ids = runInNewContext(script, state)
-  assert.deepEqual([...runInNewContext('primary', state)], ['Settings', 'Saves', 'Mods', 'System', 'News'])
+  assert.deepEqual([...runInNewContext('baseTabs', state)], ['Settings', 'Saves', 'Mods', 'System', 'News'])
   const original = state.el
   state.badge = {}
   state.tabSystem = { ...original('tab-System'), setAttribute(k, v) { this[k] = v }, removeAttribute(k) { delete this[k] } }
   state.el = id => id === 'nav-badge-system' ? state.badge : id === 'tab-System' ? state.tabSystem : original(id)
-  assert.deepEqual([...ids], ['Play', 'Settings', 'Benchmark', 'Saves', 'Mods', 'System', 'Logs', 'News'])
+  assert.deepEqual([...ids], ['Play', 'Settings', 'Benchmark', 'Saves', 'Mods', 'System', 'Logs', 'News', 'Hub'])
   for (const id of ids) assert.equal(state.normalizeTab(id), id)
   return state
 }
@@ -204,7 +206,7 @@ test('the idle game file warning opens System Health even from a different Syste
 const read = path => readFileSync(new URL('../src/' + path, import.meta.url), 'utf8')
 
 test('News is the fifth tab and the first four are unchanged', () => {
-  assert.match(read('shell.ts'), /const primary: Tab\[\] = \['Settings', 'Saves', 'Mods', 'System', 'News'\]/)
+  assert.match(read('shell.ts'), /const baseTabs: Tab\[\] = \['Settings', 'Saves', 'Mods', 'System', 'News'\]/)
   assert.match(read('types.ts'), /export type Tab = 'Play' \| 'Settings' \| 'Benchmark' \| 'Saves' \| 'Mods' \| 'System' \| 'Logs' \| 'News'/)
 })
 

@@ -1,0 +1,266 @@
+// The Hub → Chat sub-tab: one live room. The socket lives in Rust and exists
+// only while this sub-tab is showing in a visible window; this file opens and
+// closes it, shows what the room sends, and sends what the player types.
+
+import {
+  hubChatClose, hubChatMod, hubChatOpen, hubChatReport, hubChatSend, hubModCloseReport, hubModReports, hubOpen, listenChat,
+  type Report,
+} from '../hub/api'
+import { applyConn, applyFrame, emptyChat, type Chat, type ChatMessage } from '../hub/chat-model'
+import { button, fill, h } from '../hub/dom'
+import { chatErrorText, hubErrorText, parseHubError, type HubError } from '../hub/errors'
+import { shouldConnectChat } from '../hub/gate'
+import { t } from '../i18n'
+import { state } from '../state'
+
+const MAX_CHARS = 300
+const MUTES: [number, string][] = [[10, '10 min'], [60, '1 h'], [1440, '1 day']]
+
+let chat: Chat = emptyChat()
+/** Wanted or tried: one open per visit, however often the page redraws. */
+let chatOpen = false
+let openError: HubError | undefined
+let queue: Promise<void> = Promise.resolve()
+let initialised = false
+let reports: Report[] | undefined
+let reportsError: HubError | undefined
+
+type View = { status: HTMLElement; list: HTMLElement; error: HTMLElement; mod: HTMLElement; box: HTMLElement; send(): void }
+let view: View | undefined
+
+export function chatState(): Chat {
+  return chat
+}
+
+/** Opens the socket on Hub → Chat and closes it everywhere else, and while the window is hidden. */
+export function syncChat(): Promise<void> {
+  const want = shouldConnectChat({
+    available: state.hub.available,
+    joined: state.hub.joined === 'yes',
+    tab: state.tab,
+    subTab: state.subTab,
+    visible: !document.hidden,
+  })
+  if (want && !chatOpen) {
+    chatOpen = true
+    openError = undefined
+    chat = { ...emptyChat(), conn: 'connecting' }
+    queue = queue.then(async () => {
+      try {
+        await hubChatOpen()
+      } catch (error) {
+        // No retry here: a failed open waits for the player to leave and come back, or press Try again.
+        openError = parseHubError(error)
+        chat = { ...chat, conn: 'closed' }
+        refreshChat()
+      }
+    })
+  } else if (!want && chatOpen) {
+    chatOpen = false
+    queue = queue.then(async () => {
+      try {
+        await hubChatClose()
+      } catch {
+        // The socket is already gone, or there never was one.
+      }
+    })
+  }
+  return queue
+}
+
+/** Starts the listeners once (the shell calls it at start-up). */
+export function initChat(): void {
+  if (initialised) return
+  initialised = true
+  document.addEventListener('visibilitychange', () => { void syncChat() })
+  void listenChat(
+    frame => { chat = applyFrame(chat, frame); refreshChat() },
+    event => { chat = applyConn(chat, event); refreshChat() },
+  ).catch(() => {
+    // Outside the launcher there are no events; the room just stays empty.
+  })
+}
+
+async function restart(): Promise<void> {
+  if (chatOpen) {
+    chatOpen = false
+    await syncChat()
+  }
+  await syncChat()
+}
+
+// ---- the messages ----
+
+function minuteText(minute: string): string {
+  return minute.slice(0, 16).replace('T', ' ')
+}
+
+type Shown = { mod: boolean; reported: string[]; you: string }
+
+/** Names and text arrive from other players: text nodes only, and links stay plain text. */
+export function drawMessages(list: HTMLElement, messages: ChatMessage[], shown: Shown): void {
+  const rows = messages.map(message => {
+    const own = shown.you !== '' && message.name === shown.you
+    const done = shown.reported.includes(message.id)
+    const actions: HTMLElement[] = []
+    if (!own) {
+      actions.push(button(done ? t('Reported') : t('Report'), { hubChat: 'report', id: message.id }, { class: 'btn sm ghost', disabled: done }))
+    }
+    if (shown.mod && message.from && !own) {
+      actions.push(button(t('Delete'), { hubChat: 'delete', id: message.id }, { class: 'btn sm ghost' }))
+      for (const [minutes, label] of MUTES) {
+        actions.push(button(t('Mute {0}', t(label)), { hubChat: 'mute', key: message.from, minutes: String(minutes) }, { class: 'btn sm ghost' }))
+      }
+      actions.push(button(t('Ban'), { hubChat: 'ban', key: message.from }, { class: 'btn sm ghost' }))
+    }
+    return h('div', { class: 'hub-msg', data: { id: message.id } },
+      h('span', { class: 'hub-msg-time' }, minuteText(message.minute)),
+      h('span', { class: 'hub-msg-name' }, message.name),
+      h('span', { class: 'hub-msg-text' }, message.text),
+      actions.length ? h('span', { class: 'hub-msg-actions' }, ...actions) : null)
+  })
+  list.replaceChildren(...rows)
+}
+
+function connectionText(): string {
+  if (openError) return hubErrorText(openError)
+  if (chat.signedOut) return t('You were signed out of the hub.')
+  switch (chat.conn) {
+    case 'connecting': return t('Connecting…')
+    case 'open': return chat.locked ? t('Connected. New accounts cannot chat right now.') : t('Connected')
+    case 'retrying': return chat.retryIn ? t('Connection lost. Trying again in {0} s…', chat.retryIn) : t('Connection lost. Trying again…')
+    case 'busy': return t('The hub is busy right now. Try again after midnight UTC.')
+    case 'closed': return chat.closedReason === 'banned' ? t('You are banned from chat.') : t('Chat is closed.')
+    default: return ''
+  }
+}
+
+function stillShown(): View | undefined {
+  // A redraw of the pane replaces the nodes; a stale view is dropped.
+  return view && (view.box as { isConnected?: boolean }).isConnected !== false ? view : undefined
+}
+
+/** Updates the parts that change while the player types, without touching the input. */
+function refreshChat(): void {
+  const v = stillShown()
+  if (!v) return
+  v.status.textContent = connectionText()
+  v.error.textContent = chat.error ? chatErrorText(chat.error) : ''
+  v.error.hidden = !chat.error
+  drawMessages(v.list, chat.messages, { mod: chat.mod, reported: chat.reported, you: chat.you || state.hub.name || '' })
+  v.list.scrollTop = v.list.scrollHeight
+  drawMod(v.mod)
+}
+
+// ---- moderators ----
+
+function drawMod(host: HTMLElement): void {
+  host.hidden = !chat.mod
+  if (!chat.mod) {
+    host.replaceChildren()
+    return
+  }
+  const slow = h('input', { type: 'number', id: 'hub-slow', class: 'hub-input', attrs: { min: '0', 'aria-label': t('Slow mode (seconds)') } })
+  ;(slow as HTMLInputElement).value = String(chat.slow)
+  const queueRows = (reports ?? []).map(report => h('div', { class: 'hub-report' },
+    h('span', { class: 'hub-msg-time' }, minuteText(report.minute)),
+    h('span', { class: 'hub-msg-name' }, report.messageName),
+    h('span', { class: 'hub-msg-text' }, report.text),
+    button(t('Mute {0}', t(MUTES[0][1])), { hubChat: 'mute', key: report.messageFrom, minutes: '10' }, { class: 'btn sm ghost' }),
+    button(t('Ban'), { hubChat: 'ban', key: report.messageFrom }, { class: 'btn sm ghost' }),
+    button(t('Close report'), { hubChat: 'close-report', id: String(report.id) }, { class: 'btn sm' })))
+  fill(host,
+    h('div', { class: 'hub-mod-bar' },
+      h('label', { class: 'hub-label', attrs: { for: 'hub-slow' } }, t('Slow mode (seconds)')),
+      slow,
+      button(t('Set'), { hubChat: 'slow' }),
+      button(chat.locked ? t('Open to new accounts') : t('Lock new accounts'), { hubChat: 'lock', on: chat.locked ? 'false' : 'true' }),
+      button(t('Reports'), { hubChat: 'reports' })),
+    reportsError ? h('p', { class: 'hub-error', attrs: { role: 'alert' } }, hubErrorText(reportsError)) : null,
+    reports ? (queueRows.length ? h('div', { class: 'hub-reports' }, ...queueRows) : h('p', { class: 'setting-desc' }, t('No open reports.'))) : null)
+}
+
+// ---- the sub-tab ----
+
+export function drawChat(root: HTMLElement): void {
+  const status = h('p', { class: 'hub-status', attrs: { role: 'status' } })
+  const list = h('div', { class: 'hub-chat-list', attrs: { role: 'log', 'aria-live': 'polite' } })
+  const error = h('p', { class: 'hub-error', attrs: { role: 'alert' }, hidden: true })
+  const mod = h('div', { class: 'hub-mod' })
+  const input = h('input', { type: 'text', id: 'hub-chat-input', class: 'hub-input', attrs: { maxlength: String(MAX_CHARS), autocomplete: 'off', 'aria-label': t('Message') } }) as HTMLInputElement
+  const counter = h('span', { class: 'hub-counter', id: 'hub-chat-counter' }, `0 / ${MAX_CHARS}`)
+  const send = (): void => {
+    const text = input.value.trim()
+    if (!text) return
+    hubChatSend(text).then(() => { input.value = ''; counter.textContent = `0 / ${MAX_CHARS}` }, failure => {
+      chat = { ...chat, error: undefined }
+      error.textContent = hubErrorText(parseHubError(failure))
+      error.hidden = false
+    })
+  }
+  input.addEventListener('input', () => { counter.textContent = `${[...input.value].length} / ${MAX_CHARS}` })
+  input.addEventListener('keydown', event => { if ((event as KeyboardEvent).key === 'Enter') send() })
+  const signedOut = chat.signedOut ? button(t('Sign in again'), { hubChat: 'relogin' }, { class: 'btn sm primary' }) : null
+  const retry = openError || chat.conn === 'busy' ? button(t('Try again'), { hubChat: 'retry' }) : null
+  const box = h('div', { class: 'hub-chat' },
+    status, signedOut, retry, mod, list, error,
+    h('div', { class: 'hub-composer' }, input, counter, button(t('Send'), { hubChat: 'send' }, { class: 'btn sm primary' })))
+  fill(root, box)
+  view = { status, list, error, mod, box, send }
+  refreshChat()
+}
+
+/** A click on a `data-hub-chat` button. */
+export async function chatClick(target: HTMLElement): Promise<void> {
+  const { hubChat, id, key, minutes, on } = target.dataset
+  const fail = (error: unknown): void => {
+    const v = stillShown()
+    if (v) {
+      v.error.textContent = hubErrorText(parseHubError(error))
+      v.error.hidden = false
+    }
+  }
+  try {
+    switch (hubChat) {
+      case 'send':
+        stillShown()?.send()
+        break
+      case 'report': if (id) await hubChatReport(id); break
+      case 'delete': if (id) await hubChatMod({ action: 'delete', id }); break
+      case 'mute': if (key) await hubChatMod({ action: 'mute', key, minutes: Number(minutes) }); break
+      case 'ban': if (key) await hubChatMod({ action: 'ban', key }); break
+      case 'slow': {
+        const seconds = Number((document.getElementById('hub-slow') as HTMLInputElement | null)?.value)
+        if (Number.isInteger(seconds)) await hubChatMod({ action: 'slow', seconds })
+        break
+      }
+      case 'lock': await hubChatMod({ action: 'lock', on: on === 'true' }); break
+      case 'reports':
+        reportsError = undefined
+        try {
+          reports = (await hubModReports()).reports
+        } catch (error) {
+          reportsError = parseHubError(error)
+        }
+        refreshChat()
+        break
+      case 'close-report':
+        if (id) {
+          await hubModCloseReport(Number(id))
+          reports = reports?.filter(report => String(report.id) !== id)
+          refreshChat()
+        }
+        break
+      case 'relogin':
+        state.hub = await hubOpen()
+        await restart()
+        refreshChat()
+        break
+      case 'retry':
+        await restart()
+        break
+    }
+  } catch (error) {
+    fail(error)
+  }
+}

@@ -1147,6 +1147,7 @@ fn main() {
             hub::hub_export_key,
             hub::hub_import_key,
             hub::hub_copy_id,
+            hub::hub_start_over,
             hub::hub_mod_reports,
             hub::hub_mod_close_report,
             hub::hub_mod_hide_run,

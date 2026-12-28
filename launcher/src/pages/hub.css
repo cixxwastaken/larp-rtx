@@ -1,0 +1,32 @@
+.hub-page { display: grid; gap: 14px; align-content: start; }
+.hub-body { display: grid; gap: 14px; }
+.hub-join, .hub-profile, .hub-filters { padding: 14px 18px; }
+.hub-join p, .hub-profile p { margin: 8px 0; }
+.hub-rules { margin: 8px 0; padding-inline-start: 20px; }
+.hub-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.hub-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 14px; }
+.hub-field { display: grid; gap: 4px; }
+.hub-label { font-size: 12px; opacity: 0.8; }
+.hub-input { min-width: 0; padding: 6px 8px; border: 1px solid var(--line, currentColor); border-radius: var(--radius-md); background: transparent; color: inherit; font: inherit; }
+.hub-link { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
+.hub-tag { display: inline-block; margin-inline-start: 6px; padding: 0 6px; border: 1px solid currentColor; border-radius: 999px; font-size: 11px; opacity: 0.85; }
+.hub-tag.warn { color: var(--warn, #d9a441); }
+.hub-table { width: 100%; }
+.hub-board { display: grid; gap: 4px; margin: 0; padding-inline-start: 22px; }
+.hub-board li span + span { margin-inline-start: 12px; }
+.hub-share { display: flex; align-items: center; gap: 10px; margin: 8px 0; }
+.hub-error { color: var(--danger, #e5646a); margin: 6px 0; }
+.hub-status { margin: 0 0 8px; opacity: 0.85; }
+.hub-chat { display: grid; gap: 8px; }
+.hub-chat-list { display: grid; align-content: start; gap: 2px; min-height: 260px; max-height: 52vh; overflow-y: auto; padding: 8px; border: 1px solid var(--line, currentColor); border-radius: var(--radius-md); }
+.hub-msg { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; overflow-wrap: anywhere; }
+.hub-msg-time { font-size: 11px; opacity: 0.6; }
+.hub-msg-name { font-weight: 600; }
+.hub-msg-text { white-space: pre-wrap; }
+.hub-msg-actions { display: inline-flex; flex-wrap: wrap; gap: 4px; opacity: 0.85; }
+.hub-composer { display: flex; align-items: center; gap: 8px; }
+.hub-composer .hub-input { flex: 1; }
+.hub-counter { font-size: 12px; opacity: 0.7; white-space: nowrap; }
+.hub-mod { display: grid; gap: 8px; padding: 8px; border: 1px dashed var(--line, currentColor); border-radius: var(--radius-md); }
+.hub-mod-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.hub-report { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; padding: 4px 0; }

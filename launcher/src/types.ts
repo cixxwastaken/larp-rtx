@@ -16,8 +16,19 @@ export type Language =
   | 'ja'
   | 'ko'
   | 'vi'
-export type Tab = 'Play' | 'Settings' | 'Benchmark' | 'Saves' | 'Mods' | 'System' | 'Logs' | 'News'
+export type Tab = 'Play' | 'Settings' | 'Benchmark' | 'Saves' | 'Mods' | 'System' | 'Logs' | 'News' | 'Hub'
 export type ProcessKind = 'play' | 'shaders' | 'profile'
+export type HubJoined = 'no' | 'yes' | 'unreadable'
+
+/** What `hub_status` says; it makes no network call. */
+export interface HubStatus {
+  available: boolean
+  joined: HubJoined
+  name?: string
+  moderator: boolean
+  banned: boolean
+}
+
 export type SettingsTab = 'graphics' | 'display' | 'controls' | 'game' | 'launcher' | 'advanced' | 'experimental' | 'keybinds' | 'buttons' | 'version'
 export type SprintMode = 'click' | 'hold' | 'tap' | 'holda'
 export type PromptStyle = 'auto' | 'keys' | 'xbox' | 'playstation'

@@ -15,6 +15,25 @@ let savingReports: boolean | undefined
 let editingShortcut = false
 let shortcutError: typeof state.notice
 
+// The hub account: only in a build with a hub address.
+function hubAccountRow(): string {
+  const joined = state.hub.joined === 'yes'
+  const action = (name: string, label: string, ghost = true) =>
+    `<button type="button" class="btn sm${ghost ? ' ghost' : ''}" data-hub-account="${name}">${tx(label)}</button>`
+  return `<div class="setting-row" data-row-key="hubAccount">
+      <div class="setting-info">
+        <span class="setting-label">${tx('Hub account')}</span>
+        <p class="setting-desc">${tx('Anyone who has this file can use your hub name.')}</p>
+      </div>
+      <div class="setting-control-cell shortcut-actions" role="group" aria-label="${tx('Hub account')}">
+        ${joined ? action('backup', 'Back up my hub key', false) : ''}
+        ${action('restore', 'Restore a hub key')}
+        ${joined ? action('copy', 'Copy my hub ID') : ''}
+        ${joined ? action('delete', 'Delete my hub account') : ''}
+      </div>
+    </div>`
+}
+
 export function renderLauncherRows(): string {
   const checked = savingWindowState ?? state.config.rememberWindowState ?? true
   const disabled = editingShortcut ? ' disabled' : ''
@@ -53,6 +72,7 @@ export function renderLauncherRows(): string {
         <button type="button" class="btn sm" id="reset-playtime" data-action="reset-playtime">${tx('Reset')}</button>
       </div>
     </div>
+    ${state.hub?.available ? hubAccountRow() : ''}
     ${state.boot?.platform?.shortcut === false ? '' : `<div class="setting-row" data-row-key="desktopShortcut">
       <div class="setting-info">
         <span class="setting-label" id="shortcut-label">${tx('Desktop shortcut')}</span>

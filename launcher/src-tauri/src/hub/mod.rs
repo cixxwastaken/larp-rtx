@@ -377,6 +377,21 @@ impl Hub {
         Ok(self.status())
     }
 
+    /// Drops a key this PC can't read, so the player can join again. A readable key is never dropped here.
+    pub(crate) fn start_over(&self) -> Outcome<HubStatus> {
+        self.require()?;
+        let _one_at_a_time = Self::lock(&self.join);
+        if !matches!(identity::load(&self.base), identity::Loaded::Unreadable) {
+            return Err(HubError::Local { reason: "There is no unreadable hub key to replace.".into() });
+        }
+        self.chat.close();
+        identity::forget(&self.base).map_err(local_error)?;
+        self.client.drop_session();
+        let _guard = Self::lock(&self.local);
+        local::reset(&self.base).map_err(local_error)?;
+        Ok(self.status())
+    }
+
     pub(crate) fn copy_id(&self) -> Outcome<String> {
         Ok(self.ensure_joined()?.public_key_b64())
     }
@@ -539,6 +554,11 @@ pub(crate) async fn hub_export_key(state: State<'_, Launcher>, path: String) -> 
 #[tauri::command]
 pub(crate) async fn hub_import_key(state: State<'_, Launcher>, path: String) -> Reply<HubStatus> {
     run(state.hub.clone(), move |hub| hub.import_key(Path::new(&path))).await
+}
+
+#[tauri::command]
+pub(crate) async fn hub_start_over(state: State<'_, Launcher>) -> Reply<HubStatus> {
+    run(state.hub.clone(), Hub::start_over).await
 }
 
 #[tauri::command]
@@ -998,6 +1018,19 @@ mod tests {
         assert!(!temp.path().join(identity::FILE).exists());
         assert!(!temp.path().join(local::FILE).exists());
         assert_eq!(hub.status().joined, Joined::No);
+    }
+
+    #[test]
+    fn start_over_only_replaces_an_unreadable_key() {
+        let temp = tempfile::tempdir().unwrap();
+        let stub = Stub::start(answer);
+        let hub = joined(temp.path(), &stub);
+        assert!(matches!(hub.start_over(), Err(HubError::Local { .. })));
+        assert!(temp.path().join(identity::FILE).exists());
+        std::fs::write(temp.path().join(identity::FILE), "{not json").unwrap();
+        assert_eq!(hub.status().joined, Joined::Unreadable);
+        assert_eq!(hub.start_over().map(|s| s.joined), Ok(Joined::No));
+        assert!(!temp.path().join(identity::FILE).exists());
     }
 
     #[test]

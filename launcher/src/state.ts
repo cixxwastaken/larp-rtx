@@ -81,6 +81,8 @@ class LauncherState {
   ready = false
   firstRunPending = false
   performanceReports: import('./types').PerformanceReports = { available: false, answer: 'no' }
+  /** The hub: whether this build has one, and who this PC is on it. */
+  hub: import('./types').HubStatus = { available: false, joined: 'no', moderator: false, banned: false }
   pathStates: Record<keyof Paths, PathCheckState> = {
     gameDir: { state: 'missing', detail: 'Checking…' },
     larpExe: { state: 'missing', detail: 'Checking…' },

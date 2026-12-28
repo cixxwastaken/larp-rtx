@@ -5,6 +5,9 @@ import {
 } from '../api/benchmark'
 import { backendText } from '../backend-text'
 import { confirmAction } from '../confirm'
+import { hubPostRun } from '../hub/api'
+import { hubErrorText, parseHubError } from '../hub/errors'
+import { canPost } from '../hub/gate'
 import { icons } from '../controls'
 import { flushPendingWrites } from '../flush'
 import { getLanguage, t } from '../i18n'
@@ -74,6 +77,10 @@ const page = {
   report: undefined as { blob: Blob; canvas: HTMLCanvasElement } | undefined,
   exporting: false,
   reportError: '',
+  /** Runs posted to the hub this session, the one being posted, and each run's last result. */
+  posted: [] as string[],
+  posting: '',
+  postNote: {} as Record<string, string>,
 }
 let timer: number | undefined
 
@@ -334,6 +341,18 @@ function renderLatest(): string {
   </section>`
 }
 
+/** "Post to hub": only for a joined, unbanned player and a run that recorded what a post needs. */
+function renderPost(run: BenchmarkRun): string {
+  if (!canPost({ available: state.hub.available, joined: state.hub.joined === 'yes', banned: state.hub.banned, postable: run.postable === true })) return ''
+  const done = page.posted.includes(run.id)
+  const note = page.postNote[run.id]
+  return `<div class="bench-post">
+      <button type="button" class="btn sm primary" data-bench-post="${esc(run.id)}"${done || page.posting === run.id ? ' disabled' : ''}>${tx(done ? 'Posted' : 'Post to hub')}</button>
+      <span class="setting-desc">${tx("Posts this run with your PC's hardware under your hub name.")}</span>
+      ${note ? `<span class="setting-desc" role="status">${esc(note)}</span>` : ''}
+    </div>`
+}
+
 function renderDetail(run: BenchmarkRun): string {
   const passes = run.passes.length
     ? `<table class="bench-table">
@@ -354,6 +373,7 @@ function renderDetail(run: BenchmarkRun): string {
       <button type="button" class="btn sm" data-bench-folder="${esc(run.id)}">${tx('Open folder')}</button>
       <button type="button" class="btn sm ghost" data-bench-delete="${esc(run.id)}"${active() ? ' disabled' : ''}>${tx('Delete')}</button>
     </div>
+    ${renderPost(run)}
   </div></td></tr>`
 }
 
@@ -564,6 +584,25 @@ async function manageRun(id: string, remove: boolean): Promise<void> {
   }
 }
 
+async function postRun(id: string): Promise<void> {
+  if (page.posting) return
+  page.posting = id
+  delete page.postNote[id]
+  redraw()
+  try {
+    await hubPostRun(id)
+    page.posted.push(id)
+    page.postNote[id] = t('Posted to the hub.')
+  } catch (reason) {
+    const error = parseHubError(reason)
+    // The hub already has this run: nothing more to post.
+    if (error.kind === 'refused' && error.status === 409) page.posted.push(id)
+    page.postNote[id] = hubErrorText(error)
+  }
+  page.posting = ''
+  redraw()
+}
+
 function onClick(event: Event): void {
   const target = (event.target as HTMLElement).closest<HTMLButtonElement>('button')
   if (!target || target.disabled) return
@@ -604,7 +643,8 @@ function onClick(event: Event): void {
   } else if (data.benchDetail) {
     page.detail = page.detail === data.benchDetail ? '' : data.benchDetail
     redraw()
-  } else if (data.benchFolder) void manageRun(data.benchFolder, false)
+  } else if (data.benchPost) void postRun(data.benchPost)
+  else if (data.benchFolder) void manageRun(data.benchFolder, false)
   else if (data.benchDelete) void manageRun(data.benchDelete, true)
   else if ('benchReport' in data) void generate()
 }

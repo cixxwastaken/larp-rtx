@@ -19,6 +19,9 @@ import { logsPage, renderLogActions, runLogAction } from './pages/logs'
 import { benchmarkPage } from './pages/benchmark'
 import { modsPage, refreshMods, runModAction } from './pages/mods'
 import { newsPage } from './pages/news'
+import { enterHub, hubPage, initHub } from './pages/hub'
+import { syncChat } from './pages/hub-chat'
+import { showHubTab } from './hub/gate'
 import { gameFileWarning, launchNotices, playHeading, playPage, updateFactsBar, updateQuickGraphics, updateShaderDrawer } from './pages/play'
 import { refreshSaveSources, runSaveAction, savesPage } from './pages/saves'
 import {
@@ -85,6 +88,7 @@ const pages: Record<Tab, { label: string; icon: string; page: Page }> = {
   System: { label: 'System', icon: icons.setup, page: systemPage },
   Logs: { label: 'Logs', icon: icons.console, page: logsPage },
   News: { label: 'News', icon: icons.news, page: newsPage },
+  Hub: { label: 'Hub', icon: icons.news, page: hubPage },
 }
 
 const app = document.querySelector<HTMLDivElement>('#app')!
@@ -168,6 +172,7 @@ function getTopbarSubtitle(): string {
       return t('LarpRTX backs up your saves before every import or update.')
     case 'Logs':
     case 'News':
+    case 'Hub':
       return ''
   }
 }
@@ -418,8 +423,16 @@ function applyTokenColorChange(tokenKey: string, hexValue: string, fromCoreAccen
   scheduleColorSave()
 }
 
-const primary: Tab[] = ['Settings', 'Saves', 'Mods', 'System', 'News']
-const subTabs: Partial<Record<Tab, string[]>> = {
+const baseTabs: Tab[] = ['Settings', 'Saves', 'Mods', 'System', 'News']
+// A build without a hub address has no Hub tab.
+function primaryTabs(): Tab[] {
+  return showHubTab(state.hub.available) ? [...baseTabs, 'Hub'] : baseTabs
+}
+const subTabs: Partial<Record<Tab, string[] | undefined>> = {
+  // Before joining the page is the join screen alone.
+  get Hub() {
+    return state.hub.joined === 'yes' ? ['Chat', 'Results', 'Leaderboards', 'Me'] : undefined
+  },
   get System() {
     return state.boot?.platform.actions.includes('benchmark')
       ? ['Health', 'Runtimes', 'Benchmark', 'Logs']
@@ -502,7 +515,7 @@ function updateHints(): void {
 export function navigate(event: KeyboardEvent): boolean {
   if (event.isComposing || event.altKey || state.editingProfile) return false
   if (event.ctrlKey && /^[1-4]$/.test(event.key)) {
-    selectTab(primary[Number(event.key) - 1], true)
+    selectTab(primaryTabs()[Number(event.key) - 1], true)
   } else if (!event.ctrlKey && !event.metaKey && !event.shiftKey && /^[qe]$/i.test(event.key) &&
       !(event.target as Element).closest('input:not([type=range],[type=checkbox]), textarea, select, :is([contenteditable], :popover-open)')) {
     const items = [...document.querySelectorAll<HTMLButtonElement>('.tab-track [role=tab]')]
@@ -524,9 +537,10 @@ function renderPane(): void {
   const sub = el('section-tabs')!
   // Keep the track mounted so the underline can slide and focus survives refreshes.
   const section = primaryTab()
-  if (sub.dataset.section !== section) {
+  const sectionKey = section === 'Hub' ? 'Hub:' + state.hub.joined : section
+  if (sub.dataset.section !== sectionKey) {
     sub.innerHTML = sectionTabs()
-    sub.dataset.section = section
+    sub.dataset.section = sectionKey
   } else {
     for (const tab of sub.querySelectorAll<HTMLButtonElement>('[data-sub]')) {
       const active = tab.dataset.sub === state.subTab
@@ -548,6 +562,8 @@ function renderPane(): void {
     syncDropdowns(pane)
   }
   page.mounted?.()
+  // The hub's chat socket exists only on Hub → Chat, and closes on any other pane.
+  void syncChat()
 
   updateChrome()
 }
@@ -635,6 +651,7 @@ function normalizeTab(value: string): Tab {
     case 'System':
     case 'News':
     case 'Logs': return value
+    case 'Hub': return showHubTab(state.hub.available) ? value : 'Settings'
     default: return 'Settings'
   }
 }
@@ -661,6 +678,7 @@ function selectTab(destination: string, focus = false): void {
     }
     if (state.tab === 'Saves') void refreshSaveSources()
     if (state.tab === 'Mods') void refreshMods()
+    if (state.tab === 'Hub') void enterHub()
   }
   if (focus) el('tab-' + primaryTab())?.focus()
   if (destination === 'Runtimes' && focus) el('runtime-section')?.scrollIntoView({ block: 'start' })
@@ -1030,6 +1048,7 @@ function openUpdateMenu(): void {
 function mountShell(): void {
   state.tab = normalizeTab(state.tab)
   listenForClose()
+  initHub()
   window.addEventListener('resize', fitShell)
   void document.fonts.ready.then(fitShell)
   const websiteTitle = tx('Open LarpRTX on GitHub (github.com/cixxwastaken/larp-rtx)')
@@ -1049,7 +1068,7 @@ function mountShell(): void {
         <div class="brand" data-tauri-drag-region>${brandMark}<b data-tauri-drag-region>LarpRTX</b></div>
         <nav class="nav" role="tablist" aria-label="${tx('Primary views')}">
           <span class="slab"></span>
-          ${primary.map(id => `<button class="nv" id="tab-${id}" role="tab" data-tab="${id}" aria-controls="pane"
+          ${primaryTabs().map(id => `<button class="nv" id="tab-${id}" role="tab" data-tab="${id}" aria-controls="pane"
             aria-selected="${id === primaryTab()}">${tx(id)}
             ${id === 'System' ? '<span class="badge" id="nav-badge-system" aria-hidden="true" hidden></span>' : ''}
             ${id === 'News' ? '<span class="nav-dot-news" id="nav-dot-news" aria-hidden="true" hidden></span>' : ''}

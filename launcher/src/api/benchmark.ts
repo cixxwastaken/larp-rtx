@@ -33,6 +33,8 @@ export interface BenchmarkRun {
   virage: string
   adapter: string | null
   trackHash: string | null
+  /** A finished, warmed run that recorded everything a hub post needs. */
+  postable: boolean
   summary: BenchmarkSummary | null
   passes: { name: string; summary: BenchmarkSummary | null }[]
 }
