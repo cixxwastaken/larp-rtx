@@ -3,23 +3,29 @@
 
 const VENDORS = new Set(['nvidia', 'amd', 'intel', 'other'])
 
-const text = value => {
-  if (typeof value !== 'string') return undefined
-  const clean = value.replace(/[^\x20-\x7e]/g, '').slice(0, 96).trim()
-  return clean || undefined
+// Shown publicly, so no free text: a fixed character set, refused (never altered) when it does not fit.
+const matching = pattern => value => (typeof value === 'string' && pattern.test(value) ? value : undefined)
+const deviceName = matching(/^[A-Za-z0-9 .,+()/@_-]{1,64}$/)
+const driverText = matching(/^[A-Za-z0-9 .()_-]{1,32}$/)
+
+// A GPU name must name its vendor. 'other' has no word list.
+const VENDOR_WORDS = {
+  nvidia: /NVIDIA|GeForce|RTX|GTX|Quadro|TITAN/i,
+  amd: /AMD|Radeon/i,
+  intel: /Intel|Arc|UHD|Iris/i,
 }
+
 const number = (low, high) => value =>
   typeof value === 'number' && Number.isFinite(value) && value >= low && value <= high ? value : undefined
 const whole = (low, high) => value => (Number.isInteger(value) ? number(low, high)(value) : undefined)
-const matching = pattern => value => (typeof value === 'string' && pattern.test(value) ? value : undefined)
 
 // [checker, required]
 const SHAPE = {
-  gpu: [text, false],
+  gpu: [deviceName, false],
   gpuVendor: [value => (VENDORS.has(value) ? value : undefined), true],
   vramMb: [whole(0, 262144), false],
-  driver: [text, false],
-  cpu: [text, false],
+  driver: [driverText, false],
+  cpu: [deviceName, false],
   logicalCores: [whole(1, 1024), true],
   ramGb: [whole(1, 4096), false],
   os: [matching(/^(Windows 1[01] \d{4,6}|Linux)$/), false],
@@ -39,5 +45,7 @@ export function checkHardware(value, path = 'hardware.') {
     if (checked === undefined) return { reason: 'bad ' + path + key }
     clean[key] = checked
   }
+  const words = VENDOR_WORDS[clean.gpuVendor]
+  if (clean.gpu !== undefined && words && !words.test(clean.gpu)) return { reason: 'bad ' + path + 'gpu' }
   return { clean }
 }

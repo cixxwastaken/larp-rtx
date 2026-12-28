@@ -42,7 +42,7 @@ test('a profile shows only shared fields', async () => {
   response = await call(env, 'GET', '/v1/profile/QuietFalcon-417', undefined, viewer.auth)
   assert.deepEqual(await response.json(), {
     name: 'QuietFalcon-417', joinedMonth: '2026-11', moderator: false, runsPosted: 1,
-    runs: [{ id: 1, day: '2026-12-01', board_group: 'g', gpu: 'RTX', fps_mean: 90, capped: false }],
+    runs: [{ id: 1, day: '2026-12-01', boardGroup: 'g', gpu: 'RTX', fpsMean: 90, capped: false }],
   })
 })
 
@@ -164,8 +164,29 @@ test('bad hardware fields are refused with 400 and a reason', async () => {
   assert.equal((await put({ hardware: null, playtimeHours: 0, showRuns: false })).status, 200)
 })
 
-test('stored hardware keeps only the known fields, cleaned', () => {
-  assert.deepEqual(checkHardware({ gpuVendor: 'amd', logicalCores: 8, gpu: '  Radeon\u0000 RX  ' }), { clean: { gpu: 'Radeon RX', gpuVendor: 'amd', logicalCores: 8 } })
+test('GPU, CPU and driver text is limited to plain device names', () => {
+  const ok = (gpuVendor, gpu) => checkHardware({ gpuVendor, gpu, logicalCores: 8 }).clean?.gpu === gpu
+  assert.ok(ok('nvidia', 'NVIDIA GeForce RTX 5070'))
+  assert.ok(ok('amd', 'AMD Radeon RX 9070 XT'))
+  assert.ok(ok('intel', 'Intel(R) Arc(TM) B580'.replace(/\((R|TM)\)/g, '')))
+  assert.ok(ok('intel', 'Intel(R) Arc B580'))
+  assert.ok(ok('other', 'Some Future Card'))
+  for (const gpu of ['visit http://evil.example', 'NVIDIA <b>RTX</b>', 'NVIDIA RTX \u2122', 'NVIDIA ' + 'x'.repeat(60), '']) {
+    assert.deepEqual(checkHardware({ gpuVendor: 'nvidia', gpu, logicalCores: 8 }), { reason: 'bad hardware.gpu' }, gpu)
+  }
+  assert.deepEqual(checkHardware({ gpuVendor: 'nvidia', gpu: 'Buy cheap pills', logicalCores: 8 }), { reason: 'bad hardware.gpu' })
+  assert.deepEqual(checkHardware({ gpuVendor: 'amd', gpu: 'NVIDIA RTX 5070', logicalCores: 8 }), { reason: 'bad hardware.gpu' })
+  assert.deepEqual(checkHardware({ gpuVendor: 'amd', cpu: 'AMD: <3', logicalCores: 8 }), { reason: 'bad hardware.cpu' })
+  assert.deepEqual(checkHardware({ gpuVendor: 'amd', driver: '32.0.15.6094 / x', logicalCores: 8 }), { reason: 'bad hardware.driver' })
+  assert.deepEqual(checkHardware({ gpuVendor: 'amd', driver: '32.0.15.6094', cpu: 'AMD Ryzen 9 7950X', logicalCores: 8 }).clean, { gpuVendor: 'amd', driver: '32.0.15.6094', cpu: 'AMD Ryzen 9 7950X', logicalCores: 8 })
+})
+
+test('a profile is refused (400) for a gpu without its vendor word', async () => {
+  const env = environment()
+  const owner = await member(env)
+  const response = await call(env, 'PUT', '/v1/me/profile', { hardware: { ...HARDWARE, gpu: 'Buy cheap pills' }, playtimeHours: null, showRuns: false }, owner.auth)
+  assert.equal(response.status, 400)
+  assert.deepEqual(await response.json(), { ok: false, reason: 'bad hardware.gpu' })
 })
 
 test('requests without a valid token get 401', async () => {
@@ -189,4 +210,20 @@ test('a valid token for a deleted account gets 401', async () => {
   env.DB.accounts.length = 0
   assert.equal((await call(env, 'POST', '/v1/me/rename', undefined, owner.auth)).status, 401)
   assert.equal((await call(env, 'PUT', '/v1/me/profile', { hardware: null, playtimeHours: null, showRuns: false }, owner.auth)).status, 401)
+  assert.equal((await call(env, 'DELETE', '/v1/me', undefined, owner.auth)).status, 401)
+  assert.equal(env.CHAT.calls.length, 0)
+})
+
+test('a deleted account\'s token cannot read profiles, and a banned one still can', async () => {
+  const env = environment()
+  const reader = await member(env, 'BraveOtter-102')
+  await member(env, 'QuietFalcon-417')
+  assert.equal((await call(env, 'GET', '/v1/profile/QuietFalcon-417', undefined, reader.auth)).status, 200)
+  const banned = env.DB.accounts[1]
+  banned.banned = 1
+  assert.equal((await call(env, 'GET', '/v1/profile/QuietFalcon-417', undefined, reader.auth)).status, 404)
+  const bannedAuth = { authorization: 'Bearer ' + (await makeToken(env, banned.key, Date.now())).token }
+  assert.equal((await call(env, 'GET', '/v1/profile/BraveOtter-102', undefined, bannedAuth)).status, 200)
+  env.DB.accounts.splice(0, 1)
+  assert.equal((await call(env, 'GET', '/v1/profile/QuietFalcon-417', undefined, reader.auth)).status, 401)
 })

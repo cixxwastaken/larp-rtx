@@ -107,6 +107,10 @@ const NAME_PATTERN = /^[A-Z][a-z]+[A-Z][a-z]+-\d{3}$/
 
 const addDays = (day, days) => dayOf(Date.parse(day + 'T00:00:00Z') + days * DAY_MS)
 const signedIn = (request, env, now) => checkToken(env, request.headers.get('authorization'), now)
+// A token is only good while its account exists.
+async function liveAccount(env, key) {
+  return d1(() => env.DB.prepare('SELECT key FROM accounts WHERE key = ?').bind(key).first())
+}
 const refuse = reason => reply(400, { ok: false, reason })
 
 export async function updateProfile(request, env, now = Date.now()) {
@@ -133,7 +137,8 @@ export async function updateProfile(request, env, now = Date.now()) {
 }
 
 export async function profile(request, env, now = Date.now()) {
-  if (!(await signedIn(request, env, now))) return reply(401, { ok: false })
+  const caller = await signedIn(request, env, now)
+  if (!caller || !(await liveAccount(env, caller))) return reply(401, { ok: false })
   let name
   try {
     name = decodeURIComponent(new URL(request.url).pathname.slice('/v1/profile/'.length))
@@ -151,7 +156,7 @@ export async function profile(request, env, now = Date.now()) {
   if (row.show_runs === 1) {
     const listed = await d1(() =>
       env.DB.prepare('SELECT id, day, board_group, gpu, fps_mean, capped FROM runs WHERE key = ? AND hidden = 0 ORDER BY id DESC LIMIT 50').bind(row.key).all())
-    shown.runs = listed.results.map(r => ({ id: r.id, day: r.day, board_group: r.board_group, gpu: r.gpu, fps_mean: r.fps_mean, capped: Boolean(r.capped) }))
+    shown.runs = listed.results.map(r => ({ id: r.id, day: r.day, boardGroup: r.board_group, gpu: r.gpu, fpsMean: r.fps_mean, capped: Boolean(r.capped) }))
   }
   return reply(200, shown)
 }
@@ -191,7 +196,7 @@ export async function rename(request, env, now = Date.now(), pick = randomInt) {
 
 export async function deleteAccount(request, env, now = Date.now()) {
   const key = await signedIn(request, env, now)
-  if (!key) return reply(401, { ok: false })
+  if (!key || !(await liveAccount(env, key))) return reply(401, { ok: false })
   await d1(() => env.DB.prepare('DELETE FROM runs WHERE key = ?').bind(key).run())
   await d1(() => env.DB.prepare('DELETE FROM accounts WHERE key = ?').bind(key).run())
   await tellRoom(env, 'deleted', { key })
