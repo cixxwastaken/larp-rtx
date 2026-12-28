@@ -148,7 +148,7 @@ impl Client {
 
     /// The cached token while it is fresh, else a new sign-in. One sign-in at
     /// a time: the cache stays locked while it runs.
-    fn token(&self) -> Result<String, HubError> {
+    pub(crate) fn token(&self) -> Result<String, HubError> {
         let mut cached = lock(&self.token);
         if let Some((token, since)) = cached.as_ref()
             && since.elapsed() < TOKEN_LIFETIME
@@ -168,17 +168,23 @@ impl Client {
         let token = self.token()?;
         match self.send(method.clone(), path, Some(&token), body.as_ref()) {
             Err(HubError::Refused { status: 401, .. }) => {
-                {
-                    let mut cached = lock(&self.token);
-                    if cached.as_ref().is_some_and(|(held, _)| *held == token) {
-                        *cached = None;
-                    }
-                }
-                let token = self.token()?;
+                let token = self.renew(&token)?;
                 self.send(method, path, Some(&token), body.as_ref())
             }
             other => other,
         }
+    }
+
+    /// A new token after the server refused `stale`. The cache is dropped only
+    /// if it still holds `stale`, so a token someone else just renewed stays.
+    pub(crate) fn renew(&self, stale: &str) -> Result<String, HubError> {
+        {
+            let mut cached = lock(&self.token);
+            if cached.as_ref().is_some_and(|(held, _)| held == stale) {
+                *cached = None;
+            }
+        }
+        self.token()
     }
 
     /// A call that needs no sign-in.

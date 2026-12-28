@@ -15,6 +15,7 @@ ed25519-dalek = { version = "2", default-features = false, features = ["std", "z
 quick-xml = "0.42"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+tungstenite = { version = "0.27", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 getrandom = "0.3"
 same-file = "1"
 serde = { version = "1", features = ["derive"] }

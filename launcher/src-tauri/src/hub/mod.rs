@@ -2,6 +2,7 @@
 //! Worker. Nothing here shares an ID, a table or a request with the
 //! performance reports.
 
+pub(crate) mod chat;
 pub(crate) mod client;
 pub(crate) mod identity;
 mod local;
@@ -20,7 +21,7 @@ use client::{Client, HubError};
 
 use crate::reports::report::HardwareFields;
 use crate::{Launcher, Reply, playtime};
-use tauri::{State, async_runtime};
+use tauri::{Emitter, State, async_runtime};
 
 /// The hub address, built in at build time. Without it there is no Hub
 /// tab, no setting and no posting.
@@ -75,7 +76,8 @@ type Outcome<T> = Result<T, HubError>;
 pub(crate) struct Hub {
     base: PathBuf,
     url: Option<String>,
-    client: Client,
+    client: std::sync::Arc<Client>,
+    chat: chat::Chat,
     /// One join at a time: a double-click must not send two requests.
     join: Mutex<()>,
     /// One writer of `hub-local.json` at a time.
@@ -90,8 +92,8 @@ impl Hub {
     }
 
     fn with(base: PathBuf, url: Option<String>, detect: fn() -> Option<HardwareFields>) -> Self {
-        let client = Client::new(url.clone().unwrap_or_default(), base.clone());
-        Self { base, url, client, join: Mutex::default(), local: Mutex::default(), detect }
+        let client = std::sync::Arc::new(Client::new(url.clone().unwrap_or_default(), base.clone()));
+        Self { base, url, client, chat: chat::Chat::default(), join: Mutex::default(), local: Mutex::default(), detect }
     }
 
     fn require(&self) -> Outcome<()> {
@@ -309,12 +311,40 @@ impl Hub {
     /// Server first; only when that worked is the key forgotten.
     pub(crate) fn delete_account(&self) -> Outcome<()> {
         self.ensure_joined()?;
+        self.chat.close();
         let _one_at_a_time = Self::lock(&self.join);
         self.client.call(Method::DELETE, "/v1/me", None)?;
         identity::forget(&self.base).map_err(local_error)?;
         self.client.drop_session();
         let _guard = Self::lock(&self.local);
         local::reset(&self.base).map_err(local_error)
+    }
+
+    /// Starts the chat thread (replacing a running one). It needs a key on this PC; the outcome comes as events.
+    pub(crate) fn chat_open(&self, sink: std::sync::Arc<dyn chat::Sink>) -> Outcome<()> {
+        self.ensure_joined()?;
+        let url = self.url.as_deref().ok_or(HubError::Unavailable)?;
+        self.chat.open(url, self.client.clone(), sink)
+    }
+
+    pub(crate) fn chat_close(&self) -> Outcome<()> {
+        self.chat.close();
+        Ok(())
+    }
+
+    pub(crate) fn chat_send(&self, text: &str) -> Outcome<()> {
+        self.require()?;
+        self.chat.send_text(text)
+    }
+
+    pub(crate) fn chat_report(&self, id: &str) -> Outcome<()> {
+        self.require()?;
+        self.chat.send_report(id)
+    }
+
+    pub(crate) fn chat_mod(&self, frame: Value) -> Outcome<()> {
+        self.require()?;
+        self.chat.send_mod(frame)
     }
 
     pub(crate) fn export_key(&self, to: &Path) -> Outcome<()> {
@@ -449,6 +479,43 @@ pub(crate) async fn hub_rename(state: State<'_, Launcher>) -> Reply<HubStatus> {
 #[tauri::command]
 pub(crate) async fn hub_delete_account(state: State<'_, Launcher>) -> Reply<()> {
     run(state.hub.clone(), Hub::delete_account).await
+}
+
+/// Sends the chat thread's output to the web view: `hub-chat` carries each room frame unchanged, `hub-chat-state` the connection state.
+struct WebView(tauri::AppHandle);
+
+impl chat::Sink for WebView {
+    fn frame(&self, frame: Value) {
+        let _ = self.0.emit("hub-chat", frame);
+    }
+    fn state(&self, state: Value) {
+        let _ = self.0.emit("hub-chat-state", state);
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn hub_chat_open(app: tauri::AppHandle, state: State<'_, Launcher>) -> Reply<()> {
+    run(state.hub.clone(), move |hub| hub.chat_open(std::sync::Arc::new(WebView(app)))).await
+}
+
+#[tauri::command]
+pub(crate) async fn hub_chat_close(state: State<'_, Launcher>) -> Reply<()> {
+    run(state.hub.clone(), Hub::chat_close).await
+}
+
+#[tauri::command]
+pub(crate) async fn hub_chat_send(state: State<'_, Launcher>, text: String) -> Reply<()> {
+    run(state.hub.clone(), move |hub| hub.chat_send(&text)).await
+}
+
+#[tauri::command]
+pub(crate) async fn hub_chat_report(state: State<'_, Launcher>, id: String) -> Reply<()> {
+    run(state.hub.clone(), move |hub| hub.chat_report(&id)).await
+}
+
+#[tauri::command]
+pub(crate) async fn hub_chat_mod(state: State<'_, Launcher>, frame: Value) -> Reply<()> {
+    run(state.hub.clone(), move |hub| hub.chat_mod(frame)).await
 }
 
 #[tauri::command]
@@ -980,5 +1047,71 @@ mod tests {
         }
         assert!(stub.requests().is_empty());
         assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0);
+    }
+    #[test]
+    fn deleting_the_account_closes_the_chat_socket() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        struct Quiet;
+        impl chat::Sink for Quiet {
+            fn frame(&self, _: Value) {}
+            fn state(&self, _: Value) {}
+        }
+        struct Fixed;
+        impl chat::Tokens for Fixed {
+            fn token(&self) -> Result<String, HubError> {
+                Ok("t".into())
+            }
+            fn renew(&self, _: &str) -> Result<String, HubError> {
+                Ok("t".into())
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let stub = Stub::start(answer);
+        let hub = joined(temp.path(), &stub);
+        // A WebSocket server that notes when its client goes away.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let gone = Arc::new(AtomicBool::new(false));
+        let flag = gone.clone();
+        std::thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept()
+                && let Ok(mut socket) = tungstenite::accept(stream)
+            {
+                while socket.read().is_ok() {}
+                flag.store(true, Ordering::SeqCst);
+            }
+        });
+        hub.chat.open(&address, Arc::new(Fixed), Arc::new(Quiet)).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while hub.chat.send_text("ping").is_err() {
+            assert!(std::time::Instant::now() < until, "the chat never opened");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        hub.delete_account().unwrap();
+        assert!(!hub.chat.is_running());
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !gone.load(Ordering::SeqCst) {
+            assert!(std::time::Instant::now() < until, "the socket stayed open");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn chat_open_needs_a_key_and_makes_no_request_without_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let stub = Stub::start(answer);
+        let hub = hub_at(temp.path(), &stub);
+        struct Quiet;
+        impl chat::Sink for Quiet {
+            fn frame(&self, _: Value) {}
+            fn state(&self, _: Value) {}
+        }
+        assert_eq!(err(hub.chat_open(std::sync::Arc::new(Quiet))), HubError::NotJoined);
+        assert!(!hub.chat.is_running());
+        assert!(stub.requests().is_empty());
+        assert_eq!(hub.chat_send("hi"), Err(HubError::Offline));
     }
 }
