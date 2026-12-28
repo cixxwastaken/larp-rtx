@@ -25,6 +25,9 @@ pub(crate) enum HubError {
         status: u16,
         #[serde(skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+        /// A rename wait: the first day (UTC, `YYYY-MM-DD`) it works again.
+        #[serde(rename = "nextDay", skip_serializing_if = "Option::is_none")]
+        next_day: Option<String>,
     },
     /// Something on this PC, not the hub.
     Local {
@@ -43,9 +46,10 @@ impl std::fmt::Display for HubError {
             Self::Refused { status: 401, .. } => f.write_str("Signed out of the hub. Try again."),
             Self::Refused { status: 403, .. } => f.write_str("The hub refused this: the account is banned or locked."),
             Self::Refused { status: 409, .. } => f.write_str("This was already posted."),
+            Self::Refused { status: 429, next_day: Some(day), .. } => write!(f, "You can rename again on {day}."),
             Self::Refused { status: 429, .. } => f.write_str("Too many requests. Try again later."),
-            Self::Refused { status, reason: Some(reason) } => write!(f, "The hub refused this ({status}: {reason})."),
-            Self::Refused { status, reason: None } => write!(f, "The hub refused this ({status})."),
+            Self::Refused { status, reason: Some(reason), .. } => write!(f, "The hub refused this ({status}: {reason})."),
+            Self::Refused { status, reason: None, .. } => write!(f, "The hub refused this ({status})."),
             Self::Local { reason } => f.write_str(reason),
         }
     }
@@ -83,8 +87,8 @@ pub(crate) fn map_reply(status: u16, text: &str) -> Result<Value, HubError> {
     if (status == 503 && busy) || (status == 429 && ours.is_none()) {
         return Err(HubError::Busy);
     }
-    let reason = ours.and_then(|value| value["reason"].as_str().map(str::to_owned));
-    Err(HubError::Refused { status, reason })
+    let text_of = |name: &str| ours.as_ref().and_then(|value| value[name].as_str().map(str::to_owned));
+    Err(HubError::Refused { status, reason: text_of("reason"), next_day: text_of("nextDay") })
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -129,11 +133,11 @@ impl Client {
         let identity = self.identity()?;
         let key = identity.public_key_b64();
         let asked = self.send(Method::POST, "/v1/challenge", None, Some(&json!({ "publicKey": key })))?;
-        let challenge = asked["challenge"].as_str().ok_or(HubError::Refused { status: 200, reason: Some("no challenge".into()) })?;
+        let challenge = asked["challenge"].as_str().ok_or(HubError::Refused { status: 200, reason: Some("no challenge".into()), next_day: None })?;
         let signature = identity.sign_b64(format!("{SIGN_IN_PREFIX}{challenge}").as_bytes());
         let body = json!({ "publicKey": key, "challenge": challenge, "signature": signature });
         let reply = self.send(Method::POST, "/v1/session", None, Some(&body))?;
-        let token = reply["token"].as_str().ok_or(HubError::Refused { status: 200, reason: Some("no token".into()) })?;
+        let token = reply["token"].as_str().ok_or(HubError::Refused { status: 200, reason: Some("no token".into()), next_day: None })?;
         let account = Account {
             name: reply["name"].as_str().unwrap_or_default().to_owned(),
             moderator: reply["moderator"].as_bool().unwrap_or(false),
@@ -243,11 +247,11 @@ mod tests {
         // Our own 429 (a rename wait, a join limit) is a refusal, not "busy".
         assert_eq!(
             map_reply(429, r#"{"ok":false,"reason":"wait","nextDay":"2027-01-01"}"#),
-            Err(HubError::Refused { status: 429, reason: Some("wait".into()) })
+            Err(HubError::Refused { status: 429, reason: Some("wait".into()), next_day: Some("2027-01-01".into()) })
         );
-        assert_eq!(map_reply(409, r#"{"ok":false,"reason":"posted"}"#), Err(HubError::Refused { status: 409, reason: Some("posted".into()) }));
-        assert_eq!(map_reply(500, ""), Err(HubError::Refused { status: 500, reason: None }));
-        assert_eq!(map_reply(503, r#"{"ok":false}"#), Err(HubError::Refused { status: 503, reason: None }));
+        assert_eq!(map_reply(409, r#"{"ok":false,"reason":"posted"}"#), Err(HubError::Refused { status: 409, reason: Some("posted".into()), next_day: None }));
+        assert_eq!(map_reply(500, ""), Err(HubError::Refused { status: 500, reason: None, next_day: None }));
+        assert_eq!(map_reply(503, r#"{"ok":false}"#), Err(HubError::Refused { status: 503, reason: None, next_day: None }));
     }
 
     #[test]
@@ -256,13 +260,20 @@ mod tests {
         assert_eq!(value(HubError::Busy), json!({"kind": "busy"}));
         assert_eq!(value(HubError::NotJoined), json!({"kind": "notJoined"}));
         assert_eq!(
-            value(HubError::Refused { status: 403, reason: None }),
+            value(HubError::Refused { status: 403, reason: None, next_day: None }),
             json!({"kind": "refused", "status": 403})
         );
         assert_eq!(
-            value(HubError::Refused { status: 409, reason: Some("posted".into()) }),
+            value(HubError::Refused { status: 409, reason: Some("posted".into()), next_day: None }),
             json!({"kind": "refused", "status": 409, "reason": "posted"})
         );
+    }
+
+    #[test]
+    fn a_rename_wait_keeps_its_next_day_in_the_error_payload() {
+        let error = map_reply(429, r#"{"ok":false,"reason":"wait","nextDay":"2027-01-01"}"#).unwrap_err();
+        assert_eq!(serde_json::to_value(&error).unwrap(), json!({"kind": "refused", "status": 429, "reason": "wait", "nextDay": "2027-01-01"}));
+        assert_eq!(error.to_string(), "You can rename again on 2027-01-01.");
     }
 
     #[test]
@@ -302,7 +313,7 @@ mod tests {
         let stub = hub(|_, _| (401, r#"{"ok":false}"#.into()));
         let client = Client::new(stub.url.clone(), temp.path().to_path_buf());
         let error = client.call(Method::GET, "/v1/runs", None).unwrap_err();
-        assert_eq!(error, HubError::Refused { status: 401, reason: None });
+        assert_eq!(error, HubError::Refused { status: 401, reason: None, next_day: None });
         // sign in, call, sign in, call: and nothing more.
         assert_eq!(stub.requests().len(), 6);
     }

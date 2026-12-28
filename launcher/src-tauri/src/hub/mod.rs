@@ -212,17 +212,24 @@ impl Hub {
         Ok(self.status())
     }
 
+    /// Public: works without a key. With a readable key the session token is
+    /// sent too, since the current Worker asks for one on profiles.
     pub(crate) fn profile(&self, name: &str) -> Outcome<Value> {
-        self.ensure_joined()?;
+        self.require()?;
         let plain = !name.is_empty() && name.len() <= 40 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
         if !plain {
             return Err(HubError::Local { reason: "That is not a hub name.".into() });
         }
-        self.client.call(Method::GET, &format!("/v1/profile/{name}"), None)
+        let path = format!("/v1/profile/{name}");
+        match identity::load(&self.base) {
+            identity::Loaded::Ready(_) => self.client.call(Method::GET, &path, None),
+            _ => self.client.call_public(Method::GET, &path, None),
+        }
     }
 
+    /// Public: no key needed, no Authorization header.
     pub(crate) fn runs(&self, query: &RunsQuery) -> Outcome<Value> {
-        self.ensure_joined()?;
+        self.require()?;
         let mut params: Vec<(&str, String)> = [
             ("track", &query.track),
             ("virage", &query.virage),
@@ -254,8 +261,9 @@ impl Hub {
         self.client.call(Method::DELETE, &format!("/v1/runs/{}", row_id(id)?), None).map(|_| ())
     }
 
+    /// Public (boards and board groups): no key needed, no Authorization header.
     pub(crate) fn leaderboard(&self, kind: &str, group: Option<&str>) -> Outcome<Value> {
-        self.ensure_joined()?;
+        self.require()?;
         if !["fastest", "groups", "playtime", "runs"].contains(&kind) {
             return Err(HubError::Local { reason: "Unknown leaderboard.".into() });
         }
@@ -509,11 +517,8 @@ mod tests {
         assert!(status.available);
         assert_eq!(status.joined, Joined::No);
         assert_eq!(err(hub.open()), HubError::NotJoined);
-        assert_eq!(err(hub.profile("QuietFalcon-417")), HubError::NotJoined);
-        assert_eq!(err(hub.runs(&RunsQuery::default())), HubError::NotJoined);
         assert_eq!(err(hub.post_run("20261228-101500-v0-r1")), HubError::NotJoined);
         assert_eq!(err(hub.delete_run(1)), HubError::NotJoined);
-        assert_eq!(err(hub.leaderboard("groups", None)), HubError::NotJoined);
         assert_eq!(err(hub.rename()), HubError::NotJoined);
         assert_eq!(err(hub.delete_account()), HubError::NotJoined);
         assert_eq!(err(hub.mod_reports()), HubError::NotJoined);
@@ -523,6 +528,34 @@ mod tests {
         assert_eq!(hub.set_sharing(true, true, true).map(|s| s.joined), Ok(Joined::No));
         assert!(stub.requests().is_empty());
         assert!(!temp.path().join(identity::FILE).exists());
+    }
+
+    #[test]
+    fn public_reads_work_with_no_key_and_send_no_authorization() {
+        let missing = tempfile::tempdir().unwrap();
+        let unreadable = tempfile::tempdir().unwrap();
+        std::fs::write(unreadable.path().join(identity::FILE), "{not json").unwrap();
+        for base in [missing.path(), unreadable.path()] {
+            let stub = Stub::start(answer);
+            let hub = hub_at(base, &stub);
+            hub.runs(&RunsQuery { track: Some("atlantic".into()), ..RunsQuery::default() }).unwrap();
+            hub.leaderboard("groups", None).unwrap();
+            hub.leaderboard("fastest", Some("g")).unwrap();
+            hub.profile("QuietFalcon-417").unwrap();
+            assert_eq!(stub.requests().len(), 4);
+            for request in stub.requests() {
+                assert_eq!(request.method, "GET");
+                assert_eq!(request.authorization, None, "{}", request.path);
+            }
+        }
+        assert!(!missing.path().join(identity::FILE).exists());
+        // A build without a hub address still makes no call.
+        let stub = Stub::start(answer);
+        let none_hub = Hub::with(missing.path().to_path_buf(), None, none);
+        assert_eq!(err(none_hub.runs(&RunsQuery::default())), HubError::Unavailable);
+        assert_eq!(err(none_hub.leaderboard("groups", None)), HubError::Unavailable);
+        assert_eq!(err(none_hub.profile("QuietFalcon-417")), HubError::Unavailable);
+        assert!(stub.requests().is_empty());
     }
 
     #[test]
@@ -717,7 +750,7 @@ mod tests {
         assert!(body["settings"].get("vsync").is_none());
         body["x"] = Value::Null;
         let error = hub.post_run(&entry.id).unwrap_err();
-        assert_eq!(error, HubError::Refused { status: 409, reason: Some("posted".into()) });
+        assert_eq!(error, HubError::Refused { status: 409, reason: Some("posted".into()), next_day: None });
         assert_eq!(error.to_string(), "This was already posted.");
     }
 
