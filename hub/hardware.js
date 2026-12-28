@@ -31,12 +31,19 @@ const SHAPE = {
   os: [matching(/^(Windows 1[01] \d{4,6}|Linux)$/), false],
 }
 
+// "Show my hardware" on a profile is GPU, VRAM, CPU, RAM and Windows build (the vendor is how the GPU name is checked).
+// Driver and cores are only ever part of a posted run.
+const PROFILE_SHAPE = Object.fromEntries(Object.entries(SHAPE).filter(([key]) => key !== 'driver' && key !== 'logicalCores'))
+export const PROFILE_FIELDS = Object.keys(PROFILE_SHAPE)
+
 // Returns {clean} with only the known, checked fields, or {reason}. path prefixes the reason, e.g. 'hardware.'.
-export function checkHardware(value, path = 'hardware.') {
+// With { profile: true } only the profile's fields are accepted.
+export function checkHardware(value, path = 'hardware.', { profile = false } = {}) {
+  const shape = profile ? PROFILE_SHAPE : SHAPE
   if (!value || typeof value !== 'object' || Array.isArray(value)) return { reason: path.replace(/\.$/, '') + ' is not an object' }
-  for (const key of Object.keys(value)) if (!Object.hasOwn(SHAPE, key)) return { reason: 'unknown key ' + path + key }
+  for (const key of Object.keys(value)) if (!Object.hasOwn(shape, key)) return { reason: 'unknown key ' + path + key }
   const clean = {}
-  for (const [key, [checker, required]] of Object.entries(SHAPE)) {
+  for (const [key, [checker, required]] of Object.entries(shape)) {
     if (!Object.hasOwn(value, key)) {
       if (required) return { reason: 'missing ' + path + key }
       continue

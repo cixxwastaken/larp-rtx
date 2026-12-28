@@ -8,7 +8,8 @@ import { environment, chatNamespace, deviceKey } from './fakes.mjs'
 
 const NOW = Date.UTC(2026, 11, 28, 12, 0, 0)
 const DAY_MS = 86_400_000
-const HARDWARE = { gpu: 'NVIDIA GeForce RTX 5070', gpuVendor: 'nvidia', vramMb: 12288, cpu: 'AMD Ryzen 9 7950X', logicalCores: 32, ramGb: 64, os: 'Windows 11 26100' }
+// "Show my hardware" is GPU, VRAM, CPU, RAM and Windows build (the vendor is how the GPU name is checked); driver and cores stay on posted runs.
+const HARDWARE = { gpu: 'NVIDIA GeForce RTX 5070', gpuVendor: 'nvidia', vramMb: 12288, cpu: 'AMD Ryzen 9 7950X', ramGb: 64, os: 'Windows 11 26100' }
 
 // An account row as join would make it, and a token for it minted at the test's fixed clock.
 async function member(env, name = 'QuietFalcon-417', extra = {}) {
@@ -147,15 +148,31 @@ test('delete removes the account and runs and tells the room', async () => {
   assert.deepEqual(env.CHAT.calls, [{ room: 'global', url: 'https://room/deleted', method: 'POST', body: { key: owner.key } }])
 })
 
+test('delete leaves no link from the reports queue to the deleted key or its old name', async () => {
+  const env = environment()
+  const owner = await member(env)
+  const other = await member(env, 'BraveOtter-102')
+  const row = (id, from, name, reporter) => ({ id, day: '2026-12-28', minute: '2026-12-28T10:00', reporter, message_id: 'm' + id, message_from: from, message_name: name, text: 't', closed: 0 })
+  env.DB.queue.push(row(1, owner.key, 'QuietFalcon-417', other.key), row(2, other.key, 'BraveOtter-102', owner.key))
+  assert.equal((await call(env, 'DELETE', '/v1/me', undefined, owner.auth)).status, 200)
+  assert.deepEqual(env.DB.queue.map(q => [q.message_from, q.message_name, q.reporter]), [
+    ['', 'deleted player', other.key],
+    [other.key, 'BraveOtter-102', ''],
+  ])
+  assert.ok(!JSON.stringify(env.DB.queue).includes(owner.key))
+  assert.ok(!JSON.stringify(env.DB.queue).includes('QuietFalcon-417'))
+})
+
 test('bad hardware fields are refused with 400 and a reason', async () => {
   const env = environment()
   const owner = await member(env)
   const put = body => call(env, 'PUT', '/v1/me/profile', body, owner.auth)
   const cases = [
     [{ hardware: { ...HARDWARE, extra: 1 }, playtimeHours: null, showRuns: false }, 'unknown key hardware.extra'],
-    [{ hardware: { gpuVendor: 'nvidia' }, playtimeHours: null, showRuns: false }, 'missing hardware.logicalCores'],
+    [{ hardware: { gpu: 'NVIDIA GeForce RTX 5070' }, playtimeHours: null, showRuns: false }, 'missing hardware.gpuVendor'],
     [{ hardware: { ...HARDWARE, gpuVendor: 'matrox' }, playtimeHours: null, showRuns: false }, 'bad hardware.gpuVendor'],
-    [{ hardware: { ...HARDWARE, logicalCores: 0 }, playtimeHours: null, showRuns: false }, 'bad hardware.logicalCores'],
+    [{ hardware: { ...HARDWARE, logicalCores: 32 }, playtimeHours: null, showRuns: false }, 'unknown key hardware.logicalCores'],
+    [{ hardware: { ...HARDWARE, driver: '576.80' }, playtimeHours: null, showRuns: false }, 'unknown key hardware.driver'],
     [{ hardware: { ...HARDWARE, os: 'Windows 11 <script>' }, playtimeHours: null, showRuns: false }, 'bad hardware.os'],
     [{ hardware: [], playtimeHours: null, showRuns: false }, 'hardware is not an object'],
     [{ hardware: null, playtimeHours: -1, showRuns: false }, 'bad playtimeHours'],

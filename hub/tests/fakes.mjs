@@ -165,6 +165,16 @@ export function database({ failAll = false, clashNames = 0 } = {}) {
         for (let i = runs.length - 1; i >= 0; i--) if (runs[i].key === args[0]) runs.splice(i, 1)
         return { success: true, meta: { changes: before - runs.length } }
       }
+      if (sql === 'UPDATE queue SET message_from = ?, message_name = ? WHERE message_from = ?') {
+        const rows = queue.filter(q => q.message_from === args[2])
+        for (const q of rows) Object.assign(q, { message_from: args[0], message_name: args[1] })
+        return { success: true, meta: { changes: rows.length } }
+      }
+      if (sql === 'UPDATE queue SET reporter = ? WHERE reporter = ?') {
+        const rows = queue.filter(q => q.reporter === args[1])
+        for (const q of rows) q.reporter = args[0]
+        return { success: true, meta: { changes: rows.length } }
+      }
       if (sql === 'DELETE FROM accounts WHERE key = ?') {
         const at = accounts.findIndex(a => a.key === args[0])
         if (at >= 0) accounts.splice(at, 1)

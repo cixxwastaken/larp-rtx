@@ -156,11 +156,24 @@ test('session is 401 for a bad signature, a stale challenge or an unknown accoun
   const { challenge } = await (await send(env, '/v1/challenge', { publicKey: device.publicKey })).json()
   const bad = await send(env, '/v1/session', { publicKey: device.publicKey, challenge, signature: await stranger.signIn(challenge) })
   assert.equal(bad.status, 401)
+  assert.deepEqual(await bad.json(), { ok: false })
   const missing = await send(env, '/v1/session', { publicKey: device.publicKey })
   assert.equal(missing.status, 401)
+  assert.deepEqual(await missing.json(), { ok: false })
   // Signed correctly but never joined.
   assert.equal((await signIn(env, stranger)).status, 401)
   assert.equal((await signIn(env, device, { origin: 'https://evil.example' })).status, 403)
+})
+
+test('a good signature for a key with no account says unknown, so the launcher can offer to join again', async () => {
+  const env = environment()
+  const device = await deviceKey()
+  // Never joined, or deleted on another PC, or the database was reset: the same answer.
+  const response = await signIn(env, device)
+  assert.equal(response.status, 401)
+  assert.deepEqual(await response.json(), { ok: false, reason: 'unknown' })
+  await send(env, '/v1/join', { publicKey: device.publicKey })
+  assert.equal((await signIn(env, device)).status, 200)
 })
 
 test('challenge needs a valid key', async () => {

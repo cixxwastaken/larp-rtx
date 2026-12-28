@@ -1,6 +1,6 @@
 // Join and sign-in. An account is a device public key, a generated name and a join date, nothing else.
 import { isPublicKey, makeChallenge, makeToken, verifySignIn, isModerator, checkToken } from './auth.js'
-import { checkHardware } from './hardware.js'
+import { checkHardware, PROFILE_FIELDS } from './hardware.js'
 import { randomName } from './names.js'
 import { reply, readCapped, d1 } from './http.js'
 
@@ -9,6 +9,7 @@ const HOUR_MS = 3_600_000
 const PER_ADDRESS_HOUR = 3
 const JOINS_PER_DAY = 500
 const NAME_TRIES = 8
+const DELETED_NAME = 'deleted player'
 
 // Joins per address in the current hour, in this isolate's memory only. Never written anywhere else.
 const recent = new Map()
@@ -92,7 +93,9 @@ export async function session(request, env, now = Date.now()) {
   const { publicKey: key, challenge: given, signature } = read.value
   if (!(await verifySignIn(env, key, given, signature, now))) return reply(401, { ok: false })
   const account = await d1(() => env.DB.prepare('SELECT name, banned FROM accounts WHERE key = ?').bind(key).first())
-  if (!account) return reply(401, { ok: false })
+  // The key proved itself but the hub has no account for it (deleted on another PC, or the database was reset):
+  // a distinct answer, so the launcher can offer to join again with the same key.
+  if (!account) return reply(401, { ok: false, reason: 'unknown' })
   const { token, expires } = await makeToken(env, key, now)
   return reply(200, { token, expires, name: account.name, moderator: isModerator(env, key), banned: account.banned === 1 })
 }
@@ -123,7 +126,7 @@ export async function updateProfile(request, env, now = Date.now()) {
 
   let hardware = null
   if (body.hardware !== null) {
-    const checked = checkHardware(body.hardware)
+    const checked = checkHardware(body.hardware, 'hardware.', { profile: true })
     if (!checked.clean) return refuse(checked.reason)
     hardware = JSON.stringify(checked.clean)
   }
@@ -151,7 +154,10 @@ export async function profile(request, env, now = Date.now()) {
   if (!row || row.banned === 1) return reply(404, { ok: false })
   const count = await d1(() => env.DB.prepare('SELECT COUNT(*) AS n FROM runs WHERE key = ? AND hidden = 0').bind(row.key).first())
   const shown = { name: row.name, joinedMonth: row.joined.slice(0, 7), moderator: isModerator(env, row.key), runsPosted: count?.n ?? 0 }
-  if (row.hardware !== null) shown.hardware = JSON.parse(row.hardware)
+  if (row.hardware !== null) {
+    const stored = JSON.parse(row.hardware)
+    shown.hardware = Object.fromEntries(PROFILE_FIELDS.filter(field => Object.hasOwn(stored, field)).map(field => [field, stored[field]]))
+  }
   if (row.playtime_hours !== null) shown.playtimeHours = row.playtime_hours
   if (row.show_runs === 1 || row.key === caller) {
     const listed = await d1(() =>
@@ -198,6 +204,9 @@ export async function deleteAccount(request, env, now = Date.now()) {
   const key = await signedIn(request, env, now)
   if (!key || !(await liveAccount(env, key))) return reply(401, { ok: false })
   await d1(() => env.DB.prepare('DELETE FROM runs WHERE key = ?').bind(key).run())
+  // Reports about this player's messages stay for moderators, with no link to the key or the old name.
+  await d1(() => env.DB.prepare('UPDATE queue SET message_from = ?, message_name = ? WHERE message_from = ?').bind('', DELETED_NAME, key).run())
+  await d1(() => env.DB.prepare('UPDATE queue SET reporter = ? WHERE reporter = ?').bind('', key).run())
   await d1(() => env.DB.prepare('DELETE FROM accounts WHERE key = ?').bind(key).run())
   await tellRoom(env, 'deleted', { key })
   return reply(200, { ok: true })
