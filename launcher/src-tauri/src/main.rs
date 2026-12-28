@@ -9,6 +9,7 @@ mod diagnostics;
 mod displays;
 mod first_run;
 mod hardware;
+mod hub;
 mod instance;
 mod live;
 mod memory;

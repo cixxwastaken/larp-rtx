@@ -4,7 +4,7 @@
 use std::sync::LazyLock;
 
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub(crate) use super::session::Summary;
 use crate::config::Config;
@@ -25,17 +25,18 @@ pub(crate) struct Report {
     launcher: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     build: Option<String>,
-    hardware: HardwareReport,
+    hardware: HardwareFields,
     settings: Settings,
     session: Session,
 }
 
-#[derive(Serialize)]
+/// This PC's hardware as the reports (and the hub) describe it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct HardwareReport {
+pub(crate) struct HardwareFields {
     #[serde(skip_serializing_if = "Option::is_none")]
     gpu: Option<String>,
-    gpu_vendor: &'static str,
+    gpu_vendor: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     vram_mb: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -152,6 +153,22 @@ fn vendor(id: Option<u32>) -> &'static str {
     }
 }
 
+/// The hardware block: texts cut by `model`, sizes rounded, and the CPU
+/// and Windows build read from this PC.
+pub(crate) fn hardware_fields(hw: &Hardware) -> HardwareFields {
+    let ram: u64 = hw.memory_modules.iter().map(|m| m.capacity_bytes).sum();
+    HardwareFields {
+        gpu: hw.gpu.as_deref().and_then(model),
+        gpu_vendor: vendor(hw.vendor_id).to_owned(),
+        vram_mb: hw.vram_bytes.map(|b| (b as f64 / MIB).round() as u64),
+        driver: hw.driver.as_deref().and_then(model),
+        cpu: crate::hardware::cpu_name().as_deref().and_then(model),
+        logical_cores: hw.logical_cores,
+        ram_gb: (ram > 0).then(|| (ram as f64 / GIB).round() as u64),
+        os: os_name(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build(
     install_id: &str,
@@ -163,22 +180,12 @@ pub(crate) fn build(
     clean_exit: bool,
     mods: bool,
 ) -> Report {
-    let ram: u64 = hw.memory_modules.iter().map(|m| m.capacity_bytes).sum();
     Report {
         schema: SCHEMA,
         install_id: install_id.to_owned(),
         launcher: env!("CARGO_PKG_VERSION"),
         build: build.and_then(|b| model(&b)),
-        hardware: HardwareReport {
-            gpu: hw.gpu.as_deref().and_then(model),
-            gpu_vendor: vendor(hw.vendor_id),
-            vram_mb: hw.vram_bytes.map(|b| (b as f64 / MIB).round() as u64),
-            driver: hw.driver.as_deref().and_then(model),
-            cpu: crate::hardware::cpu_name().as_deref().and_then(model),
-            logical_cores: hw.logical_cores,
-            ram_gb: (ram > 0).then(|| (ram as f64 / GIB).round() as u64),
-            os: os_name(),
-        },
+        hardware: hardware_fields(hw),
         settings,
         session: Session {
             figures: summary,
@@ -440,6 +447,34 @@ mod tests {
             os_name().is_some_and(|name| name.starts_with("Windows 1")),
             "{:?}",
             os_name()
+        );
+    }
+
+    /// The hardware block as the report serializes it, without the two
+    /// fields that come from the machine running the test.
+    fn hardware_json(report: &Report) -> String {
+        let text = serde_json::to_string(&report.hardware).unwrap();
+        let cpu = Regex::new(r#""cpu":"[^"]*","#).unwrap();
+        let os = Regex::new(r#","os":"[^"]*""#).unwrap();
+        os.replace(&cpu.replace(&text, ""), "").into_owned()
+    }
+
+    #[test]
+    fn hardware_fields_keep_the_report_json_unchanged() {
+        let hw = hardware();
+        let report = build(
+            &"a".repeat(32),
+            None,
+            &hw,
+            Settings::default(),
+            summary(),
+            None,
+            true,
+            false,
+        );
+        assert_eq!(
+            hardware_json(&report),
+            r#"{"gpu":"NVIDIA GeForce RTX 5070","gpuVendor":"nvidia","vramMb":12227,"driver":"617.70","logicalCores":32}"#
         );
     }
 
