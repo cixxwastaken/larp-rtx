@@ -288,7 +288,7 @@ impl Hub {
     /// Viewing a profile needs sign-in (the Worker asks for a token).
     pub(crate) fn profile(&self, name: &str) -> Outcome<Value> {
         self.ensure_joined()?;
-        let plain = !name.is_empty() && name.len() <= 40 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        let plain = !name.is_empty() && name.len() <= 40 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
         if !plain {
             return Err(HubError::Local { reason: "That is not a hub name.".into() });
         }
@@ -459,6 +459,41 @@ impl Hub {
     pub(crate) fn mod_close_report(&self, id: i64) -> Outcome<()> {
         self.ensure_joined()?;
         self.client.call(Method::POST, &format!("/v1/mod/reports/{}/close", row_id(id)?), None).map(|_| ())
+    }
+
+    /// Asks a moderator for a custom name. The hub checks the name and the shared playtime.
+    pub(crate) fn request_name(&self, name: &str) -> Outcome<Value> {
+        self.ensure_joined()?;
+        self.client.call(Method::POST, "/v1/me/name-request", Some(json!({ "name": name })))
+    }
+
+    pub(crate) fn mod_name_requests(&self) -> Outcome<Value> {
+        self.ensure_joined()?;
+        self.client.call(Method::GET, "/v1/mod/names", None)
+    }
+
+    pub(crate) fn mod_name_approve(&self, id: i64) -> Outcome<Value> {
+        self.ensure_joined()?;
+        self.client.call(Method::POST, &format!("/v1/mod/names/{}/approve", row_id(id)?), None)
+    }
+
+    pub(crate) fn mod_name_decline(&self, id: i64) -> Outcome<Value> {
+        self.ensure_joined()?;
+        self.client.call(Method::POST, &format!("/v1/mod/names/{}/decline", row_id(id)?), None)
+    }
+
+    /// Gives any account a name; for the moderator's own key, the name shown here changes too.
+    pub(crate) fn mod_set_name(&self, key: &str, name: &str) -> Outcome<Value> {
+        let own = self.ensure_joined()?.public_key_b64();
+        let reply = self.client.call(Method::POST, "/v1/mod/name", Some(json!({ "key": key, "name": name })))?;
+        if key == own
+            && let (Some(name), Some(mut account)) = (reply["name"].as_str(), self.client.account())
+        {
+            account.name = name.to_owned();
+            self.client.set_account(account.clone());
+            self.remember(Some(account));
+        }
+        Ok(reply)
     }
 
     pub(crate) fn mod_hide_run(&self, id: i64, hidden: bool) -> Outcome<()> {
@@ -638,6 +673,31 @@ pub(crate) async fn hub_mod_close_report(state: State<'_, Launcher>, id: i64) ->
 #[tauri::command]
 pub(crate) async fn hub_mod_hide_run(state: State<'_, Launcher>, id: i64, hidden: bool) -> Reply<()> {
     run(state.hub.clone(), move |hub| hub.mod_hide_run(id, hidden)).await
+}
+
+#[tauri::command]
+pub(crate) async fn hub_request_name(state: State<'_, Launcher>, name: String) -> Reply<Value> {
+    run(state.hub.clone(), move |hub| hub.request_name(&name)).await
+}
+
+#[tauri::command]
+pub(crate) async fn hub_mod_name_requests(state: State<'_, Launcher>) -> Reply<Value> {
+    run(state.hub.clone(), Hub::mod_name_requests).await
+}
+
+#[tauri::command]
+pub(crate) async fn hub_mod_name_approve(state: State<'_, Launcher>, id: i64) -> Reply<Value> {
+    run(state.hub.clone(), move |hub| hub.mod_name_approve(id)).await
+}
+
+#[tauri::command]
+pub(crate) async fn hub_mod_name_decline(state: State<'_, Launcher>, id: i64) -> Reply<Value> {
+    run(state.hub.clone(), move |hub| hub.mod_name_decline(id)).await
+}
+
+#[tauri::command]
+pub(crate) async fn hub_mod_set_name(state: State<'_, Launcher>, key: String, name: String) -> Reply<Value> {
+    run(state.hub.clone(), move |hub| hub.mod_set_name(&key, &name)).await
 }
 
 #[cfg(test)]
@@ -1066,6 +1126,65 @@ mod tests {
         assert_eq!(serde_json::from_str::<Value>(&hide.body).unwrap(), json!({"hidden": true}));
     }
 
+    #[test]
+    fn custom_name_commands_use_the_workers_routes() {
+        let temp = tempfile::tempdir().unwrap();
+        let stub = Stub::start(|request, count| match request.path.as_str() {
+            "/v1/me/name-request" => (200, json!({"nameRequest": {"name": "Lamp", "status": "open", "day": "2026-12-28"}}).to_string()),
+            "/v1/mod/names" => (200, json!({"requests": []}).to_string()),
+            "/v1/mod/names/5/approve" => (200, json!({"name": "Lamp"}).to_string()),
+            "/v1/mod/name" => (200, json!({"name": "Cixx"}).to_string()),
+            _ => answer(request, count),
+        });
+        let hub = joined(temp.path(), &stub);
+        assert_eq!(hub.request_name("Lamp").unwrap()["nameRequest"]["status"], "open");
+        assert_eq!(hub.mod_name_requests().unwrap(), json!({"requests": []}));
+        assert_eq!(hub.mod_name_approve(5).unwrap(), json!({"name": "Lamp"}));
+        hub.mod_name_decline(6).unwrap();
+        assert!(hub.mod_name_approve(-1).is_err());
+        // Someone else's name: this launcher's own name stays.
+        hub.mod_set_name("someone-else", "Cixx").unwrap();
+        assert_eq!(hub.status().name.as_deref(), Some("QuietFalcon-417"));
+        // The moderator's own key: the name shown here follows at once.
+        let own = hub.copy_id().unwrap();
+        assert_eq!(hub.mod_set_name(&own, "Cixx").unwrap(), json!({"name": "Cixx"}));
+        assert_eq!(hub.status().name.as_deref(), Some("Cixx"));
+        // A custom name with an underscore opens a profile like any other.
+        hub.profile("cixx_99").unwrap();
+
+        let lines = stub.lines();
+        for expected in [
+            "POST /v1/me/name-request",
+            "GET /v1/mod/names",
+            "POST /v1/mod/names/5/approve",
+            "POST /v1/mod/names/6/decline",
+            "POST /v1/mod/name",
+            "GET /v1/profile/cixx_99",
+        ] {
+            assert!(lines.iter().any(|line| line == expected), "{expected} in {lines:?}");
+        }
+        let bodies: Vec<Value> = stub.requests().iter().filter(|r| r.path == "/v1/mod/name" || r.path == "/v1/me/name-request")
+            .map(|r| serde_json::from_str(&r.body).unwrap()).collect();
+        assert_eq!(bodies, vec![json!({"name": "Lamp"}), json!({"key": "someone-else", "name": "Cixx"}), json!({"key": own, "name": "Cixx"})]);
+        assert!(stub.requests().iter().filter(|r| r.path.starts_with("/v1/mod/") || r.path == "/v1/me/name-request").all(|r| r.authorization.is_some()));
+    }
+
+    #[test]
+    fn custom_name_refusals_keep_the_hubs_reason() {
+        let temp = tempfile::tempdir().unwrap();
+        let stub = Stub::start(|request, count| match request.path.as_str() {
+            "/v1/me/name-request" if request.body.contains("Taken") => (409, r#"{"ok":false,"reason":"taken"}"#.into()),
+            "/v1/me/name-request" => (429, r#"{"ok":false,"reason":"wait","nextDay":"2026-12-29"}"#.into()),
+            _ => answer(request, count),
+        });
+        let hub = joined(temp.path(), &stub);
+        let taken = err(hub.request_name("Taken"));
+        assert_eq!(taken, HubError::Refused { status: 409, reason: Some("taken".into()), next_day: None });
+        assert_eq!(serde_json::to_value(&taken).unwrap(), json!({"kind": "refused", "status": 409, "reason": "taken"}));
+        let wait = err(hub.request_name("Later"));
+        assert_eq!(serde_json::to_value(&wait).unwrap(), json!({"kind": "refused", "status": 429, "reason": "wait", "nextDay": "2026-12-29"}));
+    }
+
     /// A hub whose account for this key is gone (deleted on another PC, or the database reset) until a join arrives.
     fn forgetful_hub(join_reply: (u16, &'static str)) -> (Stub, std::sync::Arc<std::sync::atomic::AtomicBool>) {
         let rejoined = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1278,6 +1397,11 @@ mod tests {
             assert_eq!(err(hub.copy_id()), HubError::Unavailable);
             assert_eq!(err(hub.mod_reports()), HubError::Unavailable);
             assert_eq!(err(hub.mod_close_report(1)), HubError::Unavailable);
+            assert_eq!(err(hub.request_name("Lamp")), HubError::Unavailable);
+            assert_eq!(err(hub.mod_name_requests()), HubError::Unavailable);
+            assert_eq!(err(hub.mod_name_approve(1)), HubError::Unavailable);
+            assert_eq!(err(hub.mod_name_decline(1)), HubError::Unavailable);
+            assert_eq!(err(hub.mod_set_name("k", "Lamp")), HubError::Unavailable);
             assert_eq!(err(hub.mod_hide_run(1, false)), HubError::Unavailable);
         }
         assert!(stub.requests().is_empty());
