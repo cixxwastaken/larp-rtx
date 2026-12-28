@@ -1,5 +1,6 @@
 import { reply, busy, DatabaseError } from './http.js'
 import { join, challenge, session, updateProfile, profile, rename, deleteAccount } from './accounts.js'
+import { postRun, browseRuns, deleteRun } from './runs.js'
 
 const routes = {
   'POST /v1/join': join,
@@ -8,6 +9,8 @@ const routes = {
   'PUT /v1/me/profile': updateProfile,
   'POST /v1/me/rename': rename,
   'DELETE /v1/me': deleteAccount,
+  'POST /v1/runs': postRun,
+  'GET /v1/runs': browseRuns,
 }
 
 export default {
@@ -15,7 +18,9 @@ export default {
     // Browsers always send Origin on a cross-site POST: no web page may act for its visitors.
     if (request.headers.has('origin')) return reply(403, { ok: false })
     const path = new URL(request.url).pathname
-    const handler = request.method === 'GET' && path.startsWith('/v1/profile/') ? profile : routes[`${request.method} ${path}`]
+    let handler = routes[`${request.method} ${path}`]
+    if (request.method === 'GET' && path.startsWith('/v1/profile/')) handler = profile
+    if (request.method === 'DELETE' && path.startsWith('/v1/runs/')) handler = deleteRun
     if (!handler) return reply(404, { ok: false })
     try {
       return await handler(request, env)

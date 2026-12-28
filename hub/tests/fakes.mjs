@@ -33,6 +33,38 @@ export function database({ failAll = false, clashNames = 0 } = {}) {
       if (sql === 'SELECT COUNT(*) AS n FROM runs WHERE key = ? AND hidden = 0')
         return { n: runs.filter(r => r.key === args[0] && !r.hidden).length }
     }
+    if (sql.startsWith('INSERT INTO runs ')) {
+      const [key, day, runId, track, virage, trackHash, group, gpu, vendor, launcher, resolution, capped, fps, body, limitKey, limitDay, limit] = args
+      if (runs.some(r => r.key === key && r.run_id === runId && r.track_hash === trackHash)) throw new Error('D1_ERROR: UNIQUE constraint failed: runs.key, runs.run_id, runs.track_hash')
+      if (runs.filter(r => r.key === limitKey && r.day === limitDay).length >= limit) return { success: true, meta: { changes: 0 } }
+      const id = runs.reduce((top, r) => Math.max(top, r.id), 0) + 1
+      runs.push({
+        id, key, day, run_id: runId, track, virage, track_hash: trackHash, board_group: group, gpu, gpu_vendor: vendor, launcher, resolution, capped, fps_mean: fps, hidden: 0, body,
+      })
+      return { success: true, meta: { changes: 1, last_row_id: id } }
+    }
+    if (sql === 'DELETE FROM runs WHERE id = ? AND key = ?') {
+      const at = runs.findIndex(r => r.id === args[0] && r.key === args[1])
+      if (at >= 0) runs.splice(at, 1)
+      return { success: true, meta: { changes: at >= 0 ? 1 : 0 } }
+    }
+    if (kind === 'all' && sql.startsWith('SELECT r.id, a.name, r.day')) {
+      const [track, , virage, , vendor, , gpu, , launcher, , resolution, , limit, offset] = args
+      const matches = (value, wanted) => wanted === null || value === wanted
+      const listed = runs
+        .map(r => ({ r, a: accounts.find(a => a.key === r.key) }))
+        .filter(({ r, a }) => a && !r.hidden && !a.banned && matches(r.track, track) && matches(r.virage, virage) && matches(r.gpu_vendor, vendor) &&
+          matches(r.gpu, gpu) && matches(r.launcher, launcher) && matches(r.resolution, resolution))
+      const byFps = sql.includes('ORDER BY r.board_group')
+      listed.sort((x, y) => byFps
+        ? x.r.board_group.localeCompare(y.r.board_group) || x.r.capped - y.r.capped || y.r.fps_mean - x.r.fps_mean || y.r.id - x.r.id
+        : y.r.id - x.r.id)
+      return { results: listed.slice(offset, offset + limit).map(({ r, a }) => ({ ...r, name: a.name, show_runs: a.show_runs })) }
+    }
+    if (kind === 'all' && sql.startsWith('SELECT board_group, gpu, fps_mean FROM runs')) {
+      const groups = JSON.parse(args[0])
+      return { results: runs.filter(r => !r.capped && !r.hidden && groups.includes(r.board_group)) }
+    }
     if (kind === 'all' && sql === 'SELECT id, day, board_group, gpu, fps_mean, capped FROM runs WHERE key = ? AND hidden = 0 ORDER BY id DESC LIMIT 50')
       return { results: runs.filter(r => r.key === args[0] && !r.hidden).sort((a, b) => b.id - a.id).slice(0, 50) }
     if (kind === 'run') {

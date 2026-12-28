@@ -29,7 +29,7 @@ const randomInt = n => crypto.getRandomValues(new Uint32Array(1))[0] % n
 const dayOf = ms => new Date(ms).toISOString().slice(0, 10)
 const isClash = (error, column) => String(error?.cause?.message ?? error?.message ?? error).includes(`UNIQUE constraint failed: accounts.${column}`)
 
-async function readJson(request, max = MAX_BODY) {
+export async function readJson(request, max = MAX_BODY) {
   const body = await readCapped(request, max)
   if (body === null) return { status: 413 }
   try {
@@ -106,9 +106,9 @@ const DAY_MS = 86_400_000
 const NAME_PATTERN = /^[A-Z][a-z]+[A-Z][a-z]+-\d{3}$/
 
 const addDays = (day, days) => dayOf(Date.parse(day + 'T00:00:00Z') + days * DAY_MS)
-const signedIn = (request, env, now) => checkToken(env, request.headers.get('authorization'), now)
+export const signedIn = (request, env, now) => checkToken(env, request.headers.get('authorization'), now)
 // A token is only good while its account exists.
-async function liveAccount(env, key) {
+export async function liveAccount(env, key) {
   return d1(() => env.DB.prepare('SELECT key FROM accounts WHERE key = ?').bind(key).first())
 }
 const refuse = reason => reply(400, { ok: false, reason })

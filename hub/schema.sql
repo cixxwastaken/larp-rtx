@@ -19,6 +19,8 @@ CREATE TABLE IF NOT EXISTS runs (
   key TEXT NOT NULL,
   day TEXT NOT NULL,
   run_id TEXT NOT NULL,
+  track TEXT NOT NULL,
+  virage TEXT NOT NULL,
   track_hash TEXT NOT NULL,
   board_group TEXT NOT NULL,
   gpu TEXT,

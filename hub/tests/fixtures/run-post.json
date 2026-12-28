@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "runId": "20261228-101500-v0-r1",
+  "track": "atlantic",
+  "virage": "0.7.3",
+  "trackHash": "9f2b7c1e4d5a6b8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708",
+  "profile": "current",
+  "resolution": "2560x1440",
+  "upscaler": "dlss",
+  "upscalerMode": "quality",
+  "textureDetail": "high",
+  "rayReconstruction": "on",
+  "capped": false,
+  "launcher": "0.6.0",
+  "build": "c5d6ac55",
+  "settings": {
+    "resolution": "2560x1440",
+    "upscaler": "dlss",
+    "upscaler_mode": "quality",
+    "texture_detail": "high",
+    "frame_generation": "off",
+    "frame_rate": "0",
+    "frame_pacing": "off",
+    "reflex": "on",
+    "frame_generator": "off",
+    "ray_reconstruction": "on",
+    "hdr": "off"
+  },
+  "summary": { "fpsMean": 92.4, "frametimeP95Ms": 12.8, "frametimeP99Ms": 15.6 },
+  "hardware": {
+    "gpu": "NVIDIA GeForce RTX 5070",
+    "gpuVendor": "nvidia",
+    "vramMb": 12288,
+    "driver": "576.80",
+    "cpu": "AMD Ryzen 9 7950X",
+    "logicalCores": 32,
+    "ramGb": 64,
+    "os": "Windows 11 26100"
+  }
+}
