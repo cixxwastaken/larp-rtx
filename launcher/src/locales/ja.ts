@@ -2593,5 +2593,6 @@ export default {
   "No open name requests.": "未対応の名前の申請はありません。",
   "Name set: {0}.": "名前を設定しました: {0}",
   "Request declined.": "申請を却下しました。",
+  "The player changed this request since you looked. Open Name requests again.": "確認した後にプレイヤーがこの申請を変更しました。名前の申請をもう一度開いてください。",
   // ---- end Hub ----
 } satisfies Record<string, string>

@@ -2679,5 +2679,6 @@ export default {
   "No open name requests.": "Открытых запросов имён нет.",
   "Name set: {0}.": "Имя дано: {0}.",
   "Request declined.": "Запрос отклонён.",
+  "The player changed this request since you looked. Open Name requests again.": "Игрок изменил этот запрос после того, как вы его посмотрели. Откройте запросы имён заново.",
   // ---- end Hub ----
 } satisfies Record<string, string>

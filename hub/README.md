@@ -100,7 +100,7 @@ The reports queue and run hiding are HTTP routes, moderator token only (anyone e
 - `POST /v1/mod/reports/:id/close`
 - `POST /v1/mod/runs/:id/hide` with `{"hidden": true}` or `{"hidden": false}`
 - `GET /v1/mod/names` lists open custom-name requests, oldest first, with the player's current name and shared playtime
-- `POST /v1/mod/names/:id/approve` gives the player the name they asked for; `POST /v1/mod/names/:id/decline` turns it down
+- `POST /v1/mod/names/:id/approve` gives the player the name they asked for; `POST /v1/mod/names/:id/decline` turns it down. Both take `{"name": "<the name you saw>"}` and answer 409 `changed` if the player has since replaced the request, so a name is never approved unseen
 - `POST /v1/mod/name` with `{"key": "<hub ID>", "name": "<name>"}` sets any account's name directly, your own included
 
 ### Custom names

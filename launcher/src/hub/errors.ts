@@ -65,6 +65,7 @@ export function nameErrorText(error: HubError): string {
       case 'bad': return t("A name has 3 to 20 letters, digits, _ or -, starts with a letter, and must not look like a generated name.")
       case 'reserved': return t('That name is reserved.')
       case 'taken': return t('That name is taken.')
+      case 'changed': return t('The player changed this request since you looked. Open Name requests again.')
       case 'hours': return t('You need 25 hours of shared playtime to ask for a name.')
       case 'wait': if (error.nextDay) return t('You can ask again on {0}.', error.nextDay); break
     }

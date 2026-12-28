@@ -144,7 +144,16 @@ export async function loadSub(): Promise<void> {
       hubUi.mostRuns = ((await hubLeaderboard('runs')).rows as BoardRow[] | undefined) ?? []
       hubUi.fastest = hubUi.group ? ((await hubLeaderboard('fastest', hubUi.group)).rows as BoardRow[] | undefined) ?? [] : []
     } else if (sub === 'Me' && state.hub.joined === 'yes' && state.hub.name) {
-      hubUi.mine = await hubProfile(state.hub.name)
+      try {
+        hubUi.mine = await hubProfile(state.hub.name)
+      } catch (error) {
+        // A moderator may have renamed this player since the Hub opened (an approved custom name):
+        // sign in again, which gives the hub's current name, and ask once more.
+        const failed = parseHubError(error)
+        if (failed.kind !== 'refused' || failed.status !== 404) throw error
+        state.hub = await hubOpen()
+        hubUi.mine = await hubProfile(state.hub.name ?? '')
+      }
     }
     hubUi.error = undefined
   } catch (error) {
@@ -379,8 +388,8 @@ export function drawHub(root: HTMLElement): void {
   else drawChat(body)
   fill(root,
     hubUi.error ? hubNotice(hubUi.error) : null,
-    // Results shows the profile next to its list; elsewhere (a moderator's name request) it shows on top.
-    state.subTab !== 'Results' && hubUi.profile ? profileCard(hubUi.profile) : null,
+    // Results shows the profile next to its list; Chat shows one a moderator opened from a name request on top.
+    state.subTab === 'Chat' && hubUi.profile ? profileCard(hubUi.profile) : null,
     state.hub.banned ? h('p', { class: 'hub-error', attrs: { role: 'alert' } }, t('Your account is banned.')) : null,
     body)
 }

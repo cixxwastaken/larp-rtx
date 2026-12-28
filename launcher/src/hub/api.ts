@@ -80,8 +80,9 @@ export const hubModReports = () => call<{ reports: Report[] }>('hub_mod_reports'
 export const hubModCloseReport = (id: number) => call<void>('hub_mod_close_report', { id })
 export const hubRequestName = (name: string) => call<{ nameRequest: NameAsk }>('hub_request_name', { name })
 export const hubModNameRequests = () => call<{ requests: NameRequest[] }>('hub_mod_name_requests')
-export const hubModNameApprove = (id: number) => call<{ name: string }>('hub_mod_name_approve', { id })
-export const hubModNameDecline = (id: number) => call<{ ok: boolean }>('hub_mod_name_decline', { id })
+/** `name` is the name the moderator was shown; the hub refuses if the player has replaced the request since. */
+export const hubModNameApprove = (id: number, name: string) => call<{ name: string }>('hub_mod_name_approve', { id, name })
+export const hubModNameDecline = (id: number, name: string) => call<{ ok: boolean }>('hub_mod_name_decline', { id, name })
 export const hubModSetName = (key: string, name: string) => call<{ name: string }>('hub_mod_set_name', { key, name })
 export const hubModHideRun = (id: number, hidden: boolean) => call<void>('hub_mod_hide_run', { id, hidden })
 

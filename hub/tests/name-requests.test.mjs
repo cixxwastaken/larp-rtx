@@ -15,8 +15,8 @@ const ask = async (env, who, name, now = NOW) =>
   requestName(new Request('https://hub.test/v1/me/name-request', { method: 'POST', headers: await at(who.key, now), body: JSON.stringify({ name }) }), env, now)
 const ownProfile = async (env, who, name, now = NOW) =>
   (await profile(new Request('https://hub.test/v1/profile/' + name, { headers: await at(who.key, now) }), env, now)).json()
-const mod = async (env, handler, path, who, now = NOW) =>
-  handler(new Request('https://hub.test' + path, { method: path.endsWith('/names') ? 'GET' : 'POST', headers: await at(who.key, now) }), env, now)
+const mod = async (env, handler, path, who, now = NOW, body) =>
+  handler(new Request('https://hub.test' + path, { method: path.endsWith('/names') ? 'GET' : 'POST', headers: await at(who.key, now), body: body === undefined ? undefined : JSON.stringify(body) }), env, now)
 
 test('the 25-hour rule uses the playtime the profile shares', async () => {
   const { db, env } = realEnvironment()
@@ -91,7 +91,7 @@ test('approve renames, closes the request and tells the room', async () => {
   await ask(env, player, 'Lamp')
   const [{ id }] = (await (await mod(env, listNameRequests, '/v1/mod/names', boss)).json()).requests
 
-  const response = await mod(env, approveName, `/v1/mod/names/${id}/approve`, boss)
+  const response = await mod(env, approveName, `/v1/mod/names/${id}/approve`, boss, NOW, { name: 'Lamp' })
   assert.equal(response.status, 200)
   assert.deepEqual(await response.json(), { name: 'Lamp' })
   assert.equal(nameOf(db, player.key), 'Lamp')
@@ -99,7 +99,7 @@ test('approve renames, closes the request and tells the room', async () => {
   assert.deepEqual((await (await mod(env, listNameRequests, '/v1/mod/names', boss)).json()).requests, [])
   // An approved request is no longer shown to its owner.
   assert.equal((await ownProfile(env, player, 'Lamp')).nameRequest, undefined)
-  assert.equal((await mod(env, approveName, `/v1/mod/names/${id}/approve`, boss)).status, 404)
+  assert.equal((await mod(env, approveName, `/v1/mod/names/${id}/approve`, boss, NOW, { name: 'Lamp' })).status, 404)
   assert.deepEqual(db.prepare('SELECT action, detail FROM modlog').all().map(r => [r.action, r.detail]), [['approve-name', 'Lamp']])
 })
 
@@ -113,7 +113,7 @@ test('approve refuses a name taken since the request', async () => {
   assert.equal((await call(env, 'POST', '/v1/mod/name', { key: other.key, name: 'Lamp' }, boss.auth)).status, 200)
   const [{ id }] = (await (await mod(env, listNameRequests, '/v1/mod/names', boss)).json()).requests
 
-  const response = await mod(env, approveName, `/v1/mod/names/${id}/approve`, boss)
+  const response = await mod(env, approveName, `/v1/mod/names/${id}/approve`, boss, NOW, { name: 'lamp' })
   assert.equal(response.status, 409)
   assert.deepEqual(await response.json(), { ok: false, reason: 'taken' })
   assert.equal(nameOf(db, player.key), 'CalmHeron-303')
@@ -128,10 +128,10 @@ test('decline: the owner sees it, and may ask again from the next day', async ()
   await ask(env, player, 'Lamp')
   const [{ id }] = (await (await mod(env, listNameRequests, '/v1/mod/names', boss)).json()).requests
 
-  let response = await mod(env, declineName, `/v1/mod/names/${id}/decline`, boss)
+  let response = await mod(env, declineName, `/v1/mod/names/${id}/decline`, boss, NOW, { name: 'Lamp' })
   assert.equal(response.status, 200)
   assert.deepEqual(await response.json(), { ok: true })
-  assert.equal((await mod(env, declineName, `/v1/mod/names/${id}/decline`, boss)).status, 404)
+  assert.equal((await mod(env, declineName, `/v1/mod/names/${id}/decline`, boss, NOW, { name: 'Lamp' })).status, 404)
   assert.deepEqual((await ownProfile(env, player, 'CalmHeron-303')).nameRequest, { name: 'Lamp', status: 'declined', day: '2026-12-28' })
 
   response = await ask(env, player, 'Torch')
@@ -149,5 +149,28 @@ test('the moderator routes refuse players, and go through the Worker', async () 
   const id = db.prepare('SELECT id FROM name_requests').get().id
   for (const [method, path] of [['GET', '/v1/mod/names'], ['POST', `/v1/mod/names/${id}/approve`], ['POST', `/v1/mod/names/${id}/decline`]])
     assert.equal((await call(env, method, path, undefined, player.auth)).status, 403, path)
+  assert.equal(nameOf(db, player.key), 'CalmHeron-303')
+})
+
+test('approve and decline refuse a request that changed since the moderator looked', async () => {
+  const { db, env } = realEnvironment()
+  const boss = await member(db, 'QuietFalcon-482')
+  env.MOD_KEYS = boss.key
+  const player = await member(db, 'CalmHeron-303', { playtime_hours: 40 })
+  await ask(env, player, 'Lamp')
+  const [{ id, name }] = (await (await mod(env, listNameRequests, '/v1/mod/names', boss)).json()).requests
+  // The player swaps the name after the moderator's list was read.
+  await ask(env, player, 'Swapped')
+  for (const handler of [approveName, declineName]) {
+    const path = `/v1/mod/names/${id}/${handler === approveName ? 'approve' : 'decline'}`
+    const response = await mod(env, handler, path, boss, NOW, { name })
+    assert.equal(response.status, 409, path)
+    assert.deepEqual(await response.json(), { ok: false, reason: 'changed' }, path)
+  }
+  assert.equal(nameOf(db, player.key), 'CalmHeron-303')
+  assert.deepEqual(env.CHAT.calls, [])
+  assert.deepEqual(db.prepare("SELECT name, status FROM name_requests").all().map(r => ({ ...r })), [{ name: 'Swapped', status: 'open' }])
+  // Without the name it saw, nothing is approved either.
+  assert.equal((await mod(env, approveName, `/v1/mod/names/${id}/approve`, boss)).status, 400)
   assert.equal(nameOf(db, player.key), 'CalmHeron-303')
 })

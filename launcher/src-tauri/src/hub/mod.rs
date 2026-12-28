@@ -472,14 +472,15 @@ impl Hub {
         self.client.call(Method::GET, "/v1/mod/names", None)
     }
 
-    pub(crate) fn mod_name_approve(&self, id: i64) -> Outcome<Value> {
+    /// `name` is the name the moderator was shown: the hub refuses (409 `changed`) if the player has replaced it since.
+    pub(crate) fn mod_name_approve(&self, id: i64, name: &str) -> Outcome<Value> {
         self.ensure_joined()?;
-        self.client.call(Method::POST, &format!("/v1/mod/names/{}/approve", row_id(id)?), None)
+        self.client.call(Method::POST, &format!("/v1/mod/names/{}/approve", row_id(id)?), Some(json!({ "name": name })))
     }
 
-    pub(crate) fn mod_name_decline(&self, id: i64) -> Outcome<Value> {
+    pub(crate) fn mod_name_decline(&self, id: i64, name: &str) -> Outcome<Value> {
         self.ensure_joined()?;
-        self.client.call(Method::POST, &format!("/v1/mod/names/{}/decline", row_id(id)?), None)
+        self.client.call(Method::POST, &format!("/v1/mod/names/{}/decline", row_id(id)?), Some(json!({ "name": name })))
     }
 
     /// Gives any account a name; for the moderator's own key, the name shown here changes too.
@@ -686,13 +687,13 @@ pub(crate) async fn hub_mod_name_requests(state: State<'_, Launcher>) -> Reply<V
 }
 
 #[tauri::command]
-pub(crate) async fn hub_mod_name_approve(state: State<'_, Launcher>, id: i64) -> Reply<Value> {
-    run(state.hub.clone(), move |hub| hub.mod_name_approve(id)).await
+pub(crate) async fn hub_mod_name_approve(state: State<'_, Launcher>, id: i64, name: String) -> Reply<Value> {
+    run(state.hub.clone(), move |hub| hub.mod_name_approve(id, &name)).await
 }
 
 #[tauri::command]
-pub(crate) async fn hub_mod_name_decline(state: State<'_, Launcher>, id: i64) -> Reply<Value> {
-    run(state.hub.clone(), move |hub| hub.mod_name_decline(id)).await
+pub(crate) async fn hub_mod_name_decline(state: State<'_, Launcher>, id: i64, name: String) -> Reply<Value> {
+    run(state.hub.clone(), move |hub| hub.mod_name_decline(id, &name)).await
 }
 
 #[tauri::command]
@@ -1139,9 +1140,9 @@ mod tests {
         let hub = joined(temp.path(), &stub);
         assert_eq!(hub.request_name("Lamp").unwrap()["nameRequest"]["status"], "open");
         assert_eq!(hub.mod_name_requests().unwrap(), json!({"requests": []}));
-        assert_eq!(hub.mod_name_approve(5).unwrap(), json!({"name": "Lamp"}));
-        hub.mod_name_decline(6).unwrap();
-        assert!(hub.mod_name_approve(-1).is_err());
+        assert_eq!(hub.mod_name_approve(5, "Lamp").unwrap(), json!({"name": "Lamp"}));
+        hub.mod_name_decline(6, "Torch").unwrap();
+        assert!(hub.mod_name_approve(-1, "Lamp").is_err());
         // Someone else's name: this launcher's own name stays.
         hub.mod_set_name("someone-else", "Cixx").unwrap();
         assert_eq!(hub.status().name.as_deref(), Some("QuietFalcon-417"));
@@ -1163,9 +1164,9 @@ mod tests {
         ] {
             assert!(lines.iter().any(|line| line == expected), "{expected} in {lines:?}");
         }
-        let bodies: Vec<Value> = stub.requests().iter().filter(|r| r.path == "/v1/mod/name" || r.path == "/v1/me/name-request")
+        let bodies: Vec<Value> = stub.requests().iter().filter(|r| r.path == "/v1/mod/name" || r.path == "/v1/me/name-request" || r.path.starts_with("/v1/mod/names/"))
             .map(|r| serde_json::from_str(&r.body).unwrap()).collect();
-        assert_eq!(bodies, vec![json!({"name": "Lamp"}), json!({"key": "someone-else", "name": "Cixx"}), json!({"key": own, "name": "Cixx"})]);
+        assert_eq!(bodies, vec![json!({"name": "Lamp"}), json!({"name": "Lamp"}), json!({"name": "Torch"}), json!({"key": "someone-else", "name": "Cixx"}), json!({"key": own, "name": "Cixx"})]);
         assert!(stub.requests().iter().filter(|r| r.path.starts_with("/v1/mod/") || r.path == "/v1/me/name-request").all(|r| r.authorization.is_some()));
     }
 
@@ -1399,8 +1400,8 @@ mod tests {
             assert_eq!(err(hub.mod_close_report(1)), HubError::Unavailable);
             assert_eq!(err(hub.request_name("Lamp")), HubError::Unavailable);
             assert_eq!(err(hub.mod_name_requests()), HubError::Unavailable);
-            assert_eq!(err(hub.mod_name_approve(1)), HubError::Unavailable);
-            assert_eq!(err(hub.mod_name_decline(1)), HubError::Unavailable);
+            assert_eq!(err(hub.mod_name_approve(1, "Lamp")), HubError::Unavailable);
+            assert_eq!(err(hub.mod_name_decline(1, "Lamp")), HubError::Unavailable);
             assert_eq!(err(hub.mod_set_name("k", "Lamp")), HubError::Unavailable);
             assert_eq!(err(hub.mod_hide_run(1, false)), HubError::Unavailable);
         }

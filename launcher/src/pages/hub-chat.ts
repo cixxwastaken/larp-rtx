@@ -240,8 +240,9 @@ function drawNameMod(): (HTMLElement | null)[] {
     h('span', { class: 'hub-msg-name' }, asked.name),
     h('button', { type: 'button', class: 'hub-link', data: { hub: 'profile', name: asked.currentName } }, asked.currentName),
     h('span', {}, asked.playtimeHours === null ? t('not shared') : t('{0} h', Math.floor(asked.playtimeHours))),
-    button(t('Approve'), { hubChat: 'approve-name', id: String(asked.id) }, { class: 'btn sm' }),
-    button(t('Decline'), { hubChat: 'decline-name', id: String(asked.id) }, { class: 'btn sm ghost' })))
+    // The name shown travels with the click, so a request the player replaced since is refused, never approved unseen.
+    button(t('Approve'), { hubChat: 'approve-name', id: String(asked.id), name: asked.name }, { class: 'btn sm' }),
+    button(t('Decline'), { hubChat: 'decline-name', id: String(asked.id), name: asked.name }, { class: 'btn sm ghost' })))
   return [
     h('div', { class: 'hub-mod-bar' },
       button(t('Name requests'), { hubChat: 'names' }),
@@ -348,11 +349,11 @@ export async function chatClick(target: HTMLElement): Promise<void> {
         break
       case 'approve-name':
       case 'decline-name':
-        if (!id) break
+        if (!id || !name) break
         try {
-          if (hubChat === 'approve-name') nameNote = t('Name set: {0}.', (await hubModNameApprove(Number(id))).name)
+          if (hubChat === 'approve-name') nameNote = t('Name set: {0}.', (await hubModNameApprove(Number(id), name)).name)
           else {
-            await hubModNameDecline(Number(id))
+            await hubModNameDecline(Number(id), name)
             nameNote = t('Request declined.')
           }
           names = names?.filter(asked => String(asked.id) !== id)

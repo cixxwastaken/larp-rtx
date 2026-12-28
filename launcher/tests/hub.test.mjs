@@ -835,6 +835,7 @@ test('custom-name refusals each read as themselves', async () => {
   assert.equal(refusedWith(403, 'hours'), 'You need 25 hours of shared playtime to ask for a name.')
   assert.equal(refusedWith(429, 'wait', '2026-12-29'), 'You can ask again on 2026-12-29.')
   assert.equal(refusedWith(404), 'No account has that hub ID.')
+  assert.equal(refusedWith(409, 'changed'), 'The player changed this request since you looked. Open Name requests again.')
   assert.equal(nameErrorText({ kind: 'offline' }), "Can't reach the hub. Check your connection and try again.")
   assert.equal(hubErrorText({ kind: 'refused', status: 409, reason: 'custom' }), "Your name was given by a moderator, so it can't be re-rolled.")
 })
@@ -873,8 +874,8 @@ test('moderators see name requests, approve or decline them, and set names by hu
   await chat.chatClick(buttons(root).find(node => node.dataset.hubChat === 'set-name'))
   assert.deepEqual(sentArgs.filter(c => c.command !== 'hub_status'), [
     { command: 'hub_mod_name_requests', args: {} },
-    { command: 'hub_mod_name_approve', args: { id: 4 } },
-    { command: 'hub_mod_name_decline', args: { id: 3 } },
+    { command: 'hub_mod_name_approve', args: { id: 4, name: 'Torch' } },
+    { command: 'hub_mod_name_decline', args: { id: 3, name: '<img src=x onerror=alert(1)>' } },
     { command: 'hub_mod_set_name', args: { key: 'KEY', name: 'Cixx' } },
   ])
   root = new FakeNode('div')
@@ -896,4 +897,39 @@ test('players see no name moderation, and their own rename in chat updates the n
   assert.equal(state.hub.name, 'Lamp')
   chat.onChatFrame({ type: 'renamed', ids: [], name: 'Other' })
   assert.equal(state.hub.name, 'Lamp')
+})
+
+test('after an approval elsewhere, the Me tab signs in again and loads the new name', async () => {
+  const hub = await import('../src/pages/hub.ts')
+  mine({ name: 'QuietFalcon-417' })
+  state.tab = 'Hub'
+  state.subTab = 'Me'
+  hub.hubUi.loaded = ''
+  hub.hubUi.mine = undefined
+  reset({
+    hub_profile: args => {
+      if (args.name === 'QuietFalcon-417') throw JSON.stringify({ kind: 'refused', status: 404 })
+      return { name: args.name, playtimeHours: 30 }
+    },
+    hub_open: { ...joined, name: 'Lamp' },
+  })
+  await hub.loadSub()
+  assert.deepEqual(sent, ['hub_profile', 'hub_open', 'hub_profile'])
+  assert.equal(state.hub.name, 'Lamp')
+  assert.equal(hub.hubUi.mine?.name, 'Lamp')
+  assert.equal(hub.hubUi.error, undefined)
+})
+
+test('a profile opened on Results shows on Chat for moderators, never on Me or Leaderboards', async () => {
+  const hub = await import('../src/pages/hub.ts')
+  mine()
+  hub.hubUi.profile = { name: 'CalmHeron-303', runsPosted: 2 }
+  hub.hubUi.mine = { name: 'QuietFalcon-417' }
+  for (const [sub, shown] of [['Me', false], ['Leaderboards', false], ['Chat', true]]) {
+    state.subTab = sub
+    const root = new FakeNode('div')
+    hub.drawHub(root)
+    assert.equal(html(root).includes('CalmHeron-303'), shown, sub)
+  }
+  hub.hubUi.profile = undefined
 })

@@ -2437,5 +2437,6 @@ export default {
   "No open name requests.": "Brak otwartych próśb o nazwę.",
   "Name set: {0}.": "Nadano nazwę: {0}.",
   "Request declined.": "Prośba odrzucona.",
+  "The player changed this request since you looked. Open Name requests again.": "Gracz zmienił tę prośbę, odkąd ją widziałeś. Otwórz ponownie prośby o nazwę.",
   // ---- end Hub ----
 } satisfies Record<string, string>

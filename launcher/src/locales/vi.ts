@@ -2615,5 +2615,6 @@ export default {
   "No open name requests.": "Không có yêu cầu đặt tên nào đang mở.",
   "Name set: {0}.": "Đã đặt tên: {0}.",
   "Request declined.": "Đã từ chối yêu cầu.",
+  "The player changed this request since you looked. Open Name requests again.": "Người chơi đã đổi yêu cầu này sau khi bạn xem. Hãy mở lại Yêu cầu đặt tên.",
   // ---- end Hub ----
 } satisfies Record<string, string>

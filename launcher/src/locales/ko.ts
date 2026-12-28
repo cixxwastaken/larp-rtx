@@ -2641,5 +2641,6 @@ export default {
   "No open name requests.": "처리 대기 중인 이름 신청이 없습니다.",
   "Name set: {0}.": "이름을 정했습니다: {0}.",
   "Request declined.": "신청을 거절했습니다.",
+  "The player changed this request since you looked. Open Name requests again.": "확인한 뒤 플레이어가 이 신청을 바꿨습니다. 이름 신청을 다시 여세요.",
   // ---- end Hub ----
 } satisfies Record<string, string>

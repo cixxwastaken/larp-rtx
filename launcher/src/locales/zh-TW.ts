@@ -2666,5 +2666,6 @@ export default {
   "No open name requests.": "沒有待處理的名稱申請。",
   "Name set: {0}.": "已設定名稱：{0}。",
   "Request declined.": "已拒絕申請。",
+  "The player changed this request since you looked. Open Name requests again.": "你查看之後，玩家修改了這個申請。請重新開啟名稱申請。",
   // ---- end Hub ----
 } satisfies Record<string, string>

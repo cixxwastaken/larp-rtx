@@ -94,13 +94,23 @@ export async function listNameRequests(request, env, now = Date.now()) {
   return reply(200, { requests: rows.results.map(r => ({ id: r.id, name: r.name, currentName: r.current_name, playtimeHours: r.playtime_hours, day: r.day })) })
 }
 
+// The name the moderator saw. A player can replace an open request, so approve and decline act only if it is still that name.
+async function seenName(request) {
+  const read = await readJson(request, MAX_BODY)
+  if (!read.value) return { refused: reply(read.status, { ok: false }) }
+  return typeof read.value.name === 'string' && read.value.name ? { name: read.value.name } : { refused: reply(400, { ok: false }) }
+}
+
 export async function approveName(request, env, now = Date.now()) {
   const who = await moderator(request, env, now)
   if (who.refused) return who.refused
   const id = idAt(request, '/v1/mod/names/', 'approve')
   if (id === null) return reply(404, { ok: false })
+  const seen = await seenName(request)
+  if (seen.refused) return seen.refused
   const asked = await d1(() => env.DB.prepare("SELECT key, name FROM name_requests WHERE id = ? AND status = 'open'").bind(id).first())
   if (!asked) return reply(404, { ok: false })
+  if (asked.name !== seen.name) return reply(409, { ok: false, reason: 'changed' })
   // Someone may have taken the name since it was asked for; the request stays open for the moderator to decline.
   if (await nameTaken(env, asked.name, asked.key)) return reply(409, { ok: false, reason: 'taken' })
   const day = dayOf(now)
@@ -116,10 +126,16 @@ export async function declineName(request, env, now = Date.now()) {
   if (who.refused) return who.refused
   const id = idAt(request, '/v1/mod/names/', 'decline')
   if (id === null) return reply(404, { ok: false })
+  const seen = await seenName(request)
+  if (seen.refused) return seen.refused
   const day = dayOf(now)
-  // The decline day is kept: the player may ask again from the next day.
-  const result = await d1(() => env.DB.prepare("UPDATE name_requests SET status = 'declined', day = ? WHERE id = ? AND status = 'open'").bind(day, id).run())
-  if (result.meta.changes === 0) return reply(404, { ok: false })
+  // The decline day is kept: the player may ask again from the next day. The name test is in the statement, so a swap can't slip in.
+  const result = await d1(() =>
+    env.DB.prepare("UPDATE name_requests SET status = 'declined', day = ? WHERE id = ? AND status = 'open' AND name = ?").bind(day, id, seen.name).run())
+  if (result.meta.changes === 0) {
+    const open = await d1(() => env.DB.prepare("SELECT name FROM name_requests WHERE id = ? AND status = 'open'").bind(id).first())
+    return open ? reply(409, { ok: false, reason: 'changed' }) : reply(404, { ok: false })
+  }
   await logAction(env, day, who.key, 'decline-name', id)
   return reply(200, { ok: true })
 }

@@ -2666,5 +2666,6 @@ export default {
   "No open name requests.": "Aucune demande de nom ouverte.",
   "Name set: {0}.": "Nom donné : {0}.",
   "Request declined.": "Demande refusée.",
+  "The player changed this request since you looked. Open Name requests again.": "Le joueur a modifié cette demande depuis que vous l'avez vue. Rouvrez les demandes de nom.",
   // ---- end Hub ----
 } satisfies Record<string, string>

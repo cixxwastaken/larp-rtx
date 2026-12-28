@@ -2437,5 +2437,6 @@ export default {
   "No open name requests.": "Açık ad isteği yok.",
   "Name set: {0}.": "Ad verildi: {0}.",
   "Request declined.": "İstek reddedildi.",
+  "The player changed this request since you looked. Open Name requests again.": "Oyuncu, siz baktıktan sonra bu isteği değiştirdi. Ad isteklerini yeniden açın.",
   // ---- end Hub ----
 } satisfies Record<string, string>

@@ -2437,5 +2437,6 @@ export default {
   "No open name requests.": "لا توجد طلبات أسماء مفتوحة.",
   "Name set: {0}.": "تم منح الاسم: {0}.",
   "Request declined.": "رُفض الطلب.",
+  "The player changed this request since you looked. Open Name requests again.": "غيّر اللاعب هذا الطلب بعد أن اطّلعت عليه. افتح طلبات الأسماء مرة أخرى.",
   // ---- end Hub ----
 } satisfies Record<string, string>
