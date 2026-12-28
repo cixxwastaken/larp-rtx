@@ -1679,7 +1679,7 @@ test('news and live message text is translated in all 14 locales', async () => {
 // The Hub strings sit in one marked block per catalog. English is the key itself.
 const HUB_BLOCK = /\/\/ ---- Hub \(Task 13[^\n]*\n([\s\S]*?)\/\/ ---- end Hub ----/
 // Values that may legitimately equal English in some language: product names, units and loanwords.
-const HUB_SAME_AS_ENGLISH = new Set(['Windows', '{0} h', 'Hub', 'Chat', 'Name', 'Moderator', 'Ban', 'Threads', 'Processor', 'Message', 'Connected', 'Reports', '10 min', '1 h'])
+const HUB_SAME_AS_ENGLISH = new Set(['Windows', '{0} h', 'Hub', 'Chat', 'Name', 'Moderator', 'Ban', 'Processor', 'Message', 'Connected', 'Reports', '10 min', '1 h'])
 const hubKeys = file => [...HUB_BLOCK.exec(read('../src/locales/' + file + '.ts'))[1].matchAll(/^  ("(?:[^"\\]|\\.)*"):/gm)].map(m => JSON.parse(m[1]))
 const HUB_KEYS = hubKeys('de')
 const tokens = text => (text.match(/\{\d+\}/g) ?? []).sort().join()
