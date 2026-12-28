@@ -113,6 +113,10 @@ export class ChatRoom {
       return
     }
     const storage = this.ctx.storage
+    if ((await storage.get('deleted:' + sender.key)) !== undefined) {
+      ws.send(JSON.stringify({ type: 'error', code: 'banned' }))
+      return
+    }
     const at = ((await storage.get('seq')) ?? 0) + 1
     const message = { id: randomId(), from: sender.key, name: sender.name, minute: minuteOf(this.now()), text: verdict.text }
     await storage.put(messageKey(at), message)
@@ -140,16 +144,29 @@ export class ChatRoom {
     if (kind === 'joined') {
       if (!Number.isFinite(body.at)) return reply(400, { ok: false })
       await this.ctx.storage.put('joined:' + body.key, body.at)
-      if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(this.now() + ALARM_EVERY_MS)
+      await this.armAlarm()
     } else if (kind === 'renamed') {
       if (typeof body.name !== 'string' || !body.name) return reply(400, { ok: false })
       await this.rename(body.key, body.name)
     } else {
       await this.rename(body.key, DELETED_NAME)
       await this.ctx.storage.delete('joined:' + body.key)
-      for (const ws of this.ctx.getWebSockets()) if (ws.deserializeAttachment()?.key === body.key) ws.close(CLOSE_NORMAL, 'deleted')
+      // Refuses any message from this key even if a socket survives; the alarm forgets the marker with the join records.
+      await this.ctx.storage.put('deleted:' + body.key, this.now())
+      await this.armAlarm()
+      for (const ws of this.ctx.getWebSockets()) {
+        try {
+          if (ws.deserializeAttachment()?.key === body.key) ws.close(CLOSE_NORMAL, 'deleted')
+        } catch {
+          // A socket already closing must not stop the rest being closed.
+        }
+      }
     }
     return reply(200, { ok: true })
+  }
+
+  async armAlarm() {
+    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(this.now() + ALARM_EVERY_MS)
   }
 
   async rename(key, name) {
@@ -158,8 +175,12 @@ export class ChatRoom {
       if (message.from === key && message.name !== name) await storage.put(at, { ...message, name })
     }
     for (const ws of this.ctx.getWebSockets()) {
-      const sender = ws.deserializeAttachment()
-      if (sender?.key === key) ws.serializeAttachment({ ...sender, name })
+      try {
+        const sender = ws.deserializeAttachment()
+        if (sender?.key === key) ws.serializeAttachment({ ...sender, name })
+      } catch {
+        // A socket that is going away keeps its old attachment.
+      }
     }
     this.broadcast({ type: 'renamed', from: key, name })
   }
@@ -168,9 +189,11 @@ export class ChatRoom {
     const storage = this.ctx.storage
     const cutoff = this.now() - JOIN_KEEP_MS
     let left = 0
-    for (const [at, joined] of await storage.list({ prefix: 'joined:' })) {
-      if (joined < cutoff) await storage.delete(at)
-      else left += 1
+    for (const prefix of ['joined:', 'deleted:']) {
+      for (const [at, since] of await storage.list({ prefix })) {
+        if (since < cutoff) await storage.delete(at)
+        else left += 1
+      }
     }
     if (left > 0) await storage.setAlarm(this.now() + ALARM_EVERY_MS)
   }

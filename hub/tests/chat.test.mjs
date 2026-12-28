@@ -214,3 +214,17 @@ test('webSocketClose just lets the socket go', async () => {
   await rig.room.webSocketClose(socket, 1001, 'bye', true)
   assert.equal(socket.closed.code, 1001)
 })
+
+test('deleted still closes the key\'s other sockets when one is already closing, and refuses later messages', async () => {
+  const rig = roomNamespace(ChatRoom)
+  const first = await open(rig, 'K1', 'A-111')
+  const second = await open(rig, 'K1', 'A-111')
+  first.close(1001, 'client left') // closing, webSocketClose not run yet
+  const response = await rig.room.fetch(new Request('https://room/deleted', { method: 'POST', body: JSON.stringify({ key: 'K1' }) }))
+  assert.equal(response.status, 200)
+  assert.equal(second.closed.reason, 'deleted')
+  const survivor = await open(rig, 'K1', 'A-111') // a socket that got past the sweep
+  await say(rig, survivor, 'still here')
+  assert.deepEqual(survivor.frames().at(-1), { type: 'error', code: 'banned' })
+  assert.equal((await rig.ctx.storage.list({ prefix: 'msg:' })).size, 0)
+})

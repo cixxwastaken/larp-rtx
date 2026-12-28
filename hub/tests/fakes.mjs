@@ -254,6 +254,7 @@ export function fakeSocket() {
       this.sent.push(text)
     },
     close(code, reason) {
+      if (this.closed) throw new Error('socket already closed')
       this.closed = { code, reason }
     },
     serializeAttachment(value) {
@@ -285,7 +286,7 @@ export function roomContext() {
     setAlarm: async at => void (alarm = at),
     getAlarm: async () => alarm,
   }
-  return { storage, sockets, acceptWebSocket: ws => void sockets.push(ws), getWebSockets: () => sockets.filter(s => !s.closed) }
+  return { storage, sockets, acceptWebSocket: ws => void sockets.push(ws), getWebSockets: () => [...sockets] }
 }
 
 // What `new WebSocketPair()` gives: a client half to hand back and a server half the room keeps.
