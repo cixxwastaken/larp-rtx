@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
 import { readFileSync } from 'node:fs'
-import { postRun, browseRuns } from '../runs.js'
+import { postRun, browseRuns, MEDIAN_ROWS, BROWSE_BY_FPS, BROWSE_BY_NEW } from '../runs.js'
+import { deleteAccount } from '../accounts.js'
 import { leaderboard, clearBoardMemory } from '../leaderboards.js'
 import { makeToken } from '../auth.js'
 import { listReports, closeReport, hideRun, logAction } from '../moderation.js'
@@ -183,4 +184,84 @@ test('real SQL: hiding a run takes it off the browse list and unhiding brings it
   assert.equal((await hide(false)).status, 200)
   assert.equal(await shown(), 1)
   assert.deepEqual(db.prepare('SELECT action, day FROM modlog ORDER BY id').all().map(r => ({ ...r })), [{ action: 'hide-run', day: '2026-12-28' }, { action: 'unhide-run', day: '2026-12-28' }])
+})
+
+// ---- query plans: public, uncached-at-the-edge reads must not read the whole runs table (D1 bills rows read) ----
+
+function boardDatabase(analyze) {
+  const { db, env } = realEnvironment()
+  const keys = Array.from({ length: 40 }, (_, i) => addAccount(db, 'Plan' + String.fromCharCode(65 + (i % 26)) + 'x-' + String(100 + i), { banned: i % 13 === 0 ? 1 : 0 }))
+  let seed = 7
+  const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647
+  for (let i = 0; i < 600; i++) {
+    insertRun(db, keys[i % keys.length], Math.round(random() * 2000) / 10, {
+      board_group: 'g' + (i % 12), gpu: i % 9 === 0 ? null : 'RTX ' + (i % 4), capped: i % 7 === 0 ? 1 : 0, hidden: i % 31 === 0 ? 1 : 0, day: '2026-12-' + String(1 + (i % 28)).padStart(2, '0'),
+    })
+  }
+  if (analyze) db.exec('ANALYZE')
+  return { db, env }
+}
+
+const planOf = (db, sql) => db.prepare('EXPLAIN QUERY PLAN ' + sql).all(...Array(sql.split('?').length - 1).fill(null)).map(row => row.detail)
+
+for (const analyze of [false, true]) {
+  test(`real SQL: the median and browse plans never scan the runs table${analyze ? ' (with ANALYZE stats)' : ''}`, () => {
+    const { db } = boardDatabase(analyze)
+    const median = planOf(db, MEDIAN_ROWS)
+    assert.ok(median.some(line => /^SEARCH r USING (COVERING )?INDEX runs_median \(board_group=\? AND gpu=\?/.test(line)), median.join('\n'))
+    assert.ok(!median.some(line => /^SCAN r\b/.test(line)), median.join('\n'))
+    for (const [name, sql, first] of [['fps', BROWSE_BY_FPS, /^SCAN r USING (COVERING )?INDEX runs_fps$/], ['new', BROWSE_BY_NEW, /^SCAN r$/]]) {
+      const plan = planOf(db, sql)
+      // Runs are walked in the page's own order (an index, or the row id for newest), so LIMIT stops the walk early:
+      // no sort of the whole table, and accounts are looked up per row, never scanned for a Bloom filter.
+      assert.match(plan[0], first, name + ': ' + plan.join('\n'))
+      assert.ok(!plan.some(line => /TEMP B-TREE|BLOOM FILTER|^SCAN a\b/.test(line)), name + ': ' + plan.join('\n'))
+      assert.ok(plan.some(line => /^SEARCH a USING INDEX sqlite_autoindex_accounts_1 \(key=\?\)/.test(line)), name + ': ' + plan.join('\n'))
+    }
+  })
+}
+
+test('real SQL: browse order and the unusual median are the same as worked out by hand', async () => {
+  const { db, env } = boardDatabase(true)
+  const all = db.prepare('SELECT r.*, a.name, a.banned, a.show_runs FROM runs r JOIN accounts a ON a.key = r.key').all()
+  const shown = all.filter(r => !r.hidden && !r.banned)
+  const counted = shown.filter(r => !r.capped)
+  const median = (group, gpu) => {
+    const values = counted.filter(r => r.board_group === group && r.gpu === gpu).map(r => r.fps_mean).sort((x, y) => x - y)
+    const n = values.length
+    return n === 0 ? undefined : (values[Math.floor((n - 1) / 2)] + values[Math.floor(n / 2)]) / 2
+  }
+  const expected = {
+    fps: [...shown].sort((x, y) => x.board_group.localeCompare(y.board_group) || x.capped - y.capped || y.fps_mean - x.fps_mean || y.id - x.id),
+    new: [...shown].sort((x, y) => y.id - x.id),
+  }
+  for (const sort of ['fps', 'new']) {
+    const got = []
+    for (let page = 1; ; page++) {
+      const body = await (await browseRuns(new Request(`https://hub.test/v1/runs?sort=${sort}&page=${page}`), env)).json()
+      got.push(...body.runs)
+      if (!body.more) break
+    }
+    assert.deepEqual(got.map(r => r.id), expected[sort].map(r => r.id), sort)
+    for (const run of got) {
+      const typical = median(run.boardGroup, run.gpu)
+      assert.equal(run.unusual, !run.capped && typical !== undefined && run.fpsMean > 2 * typical, sort + ' run ' + run.id)
+    }
+  }
+})
+
+test('real SQL: deleting an account blanks its key and old name in the reports queue', async () => {
+  const { db, env } = realEnvironment()
+  const ann = addAccount(db, 'AnnFox-101')
+  const bob = addAccount(db, 'BobOwl-202')
+  const insert = db.prepare('INSERT INTO queue (day, minute, reporter, message_id, message_from, message_name, text) VALUES (?, ?, ?, ?, ?, ?, ?)')
+  insert.run('2026-12-28', '2026-12-28T10:00', bob, 'm1', ann, 'AnnFox-101', 'one')
+  insert.run('2026-12-28', '2026-12-28T10:01', ann, 'm2', bob, 'BobOwl-202', 'two')
+  const { token } = await makeToken(env, ann, NOW)
+  const response = await deleteAccount(new Request('https://hub.test/v1/me', { method: 'DELETE', headers: { authorization: 'Bearer ' + token } }), env, NOW)
+  assert.equal(response.status, 200)
+  assert.deepEqual(db.prepare('SELECT message_from, message_name, reporter FROM queue ORDER BY id').all().map(r => ({ ...r })), [
+    { message_from: '', message_name: 'deleted player', reporter: bob },
+    { message_from: bob, message_name: 'BobOwl-202', reporter: '' },
+  ])
 })

@@ -3,13 +3,16 @@ import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import worker from '../worker.js'
-import { boardGroup, postRun, browseRuns, deleteRun } from '../runs.js'
+import { boardGroup, postRun, browseRuns, cachedBrowse, deleteRun } from '../runs.js'
+import { clearBoardMemory } from '../leaderboards.js'
 import { makeToken } from '../auth.js'
 import { environment, database, deviceKey } from './fakes.mjs'
 
 const NOW = Date.UTC(2026, 11, 28, 12, 0, 0)
 const FIXTURE = JSON.parse(readFileSync(new URL('./fixtures/run-post.json', import.meta.url), 'utf8'))
 const clone = value => structuredClone(value)
+
+test.beforeEach(() => clearBoardMemory())
 
 async function member(env, name = 'QuietFalcon-417', extra = {}) {
   const device = await deviceKey()
@@ -58,7 +61,7 @@ test('a valid run is stored with its board group', async () => {
   assert.deepEqual(JSON.parse(row.body), withoutRunId)
 })
 
-test('the run id, which holds the time of day, is never stored or returned', async () => {
+test('the run id (the launcher folder name) is never stored or returned', async () => {
   const env = environment()
   const who = await member(env)
   assert.equal((await posting(env, who, FIXTURE)).status, 200)
@@ -333,6 +336,41 @@ test('the worker routes the runs endpoints and maps database failure to busy', a
   const listed = await worker.fetch(send('GET', '/v1/runs?sort=new', undefined, auth), env)
   assert.equal((await listed.json()).runs.length, 1)
   assert.equal((await worker.fetch(send('DELETE', '/v1/runs/' + id, undefined, auth), env)).status, 200)
+  clearBoardMemory()
   const broken = environment({ DB: database({ failAll: true }) })
   assert.equal((await worker.fetch(send('GET', '/v1/runs', undefined, auth), broken)).status, 503)
+})
+
+test('the Worker serves browse answers from cache for 60 s, keyed by the checked query only', async () => {
+  const env = environment()
+  const who = await member(env)
+  await posting(env, who, FIXTURE)
+  const browse = (query, now = NOW) => cachedBrowse(send('GET', '/v1/runs' + query), env, now)
+  const reads = () => env.DB.statements.filter(s => s.sql.startsWith('SELECT r.id')).length
+  const first = await browse('?sort=fps&track=atlantic')
+  assert.equal(first.status, 200)
+  assert.equal(first.headers.get('cache-control'), 'max-age=60')
+  assert.equal((await first.json()).runs.length, 1)
+  assert.equal(reads(), 1)
+  // The same query reordered, with an unknown parameter or a default spelled out, is the same entry.
+  for (const query of ['?track=atlantic&sort=fps', '?sort=fps&track=atlantic&x=1', '?sort=fps&track=atlantic&page=1']) {
+    assert.equal((await (await browse(query)).json()).runs.length, 1, query)
+  }
+  assert.equal(reads(), 1)
+  // Kept at the edge too, under the normalised key.
+  assert.deepEqual(env.CACHE.calls.filter(c => c.op === 'put').map(c => c.url), ['https://hub.test/v1/runs?track=atlantic&sort=fps&page=1'])
+  // Another query is its own entry; after 60 s memory asks again (the edge copy answers first, like the boards).
+  await browse('?sort=new')
+  assert.equal(reads(), 2)
+  env.CACHE.stored.clear()
+  await browse('?sort=fps&track=atlantic', NOW + 61_000)
+  assert.equal(reads(), 3)
+})
+
+test('a refused or failed browse is never cached', async () => {
+  const env = environment()
+  assert.equal((await cachedBrowse(send('GET', '/v1/runs?sort=up'), env, NOW)).status, 400)
+  const broken = environment({ DB: database({ failAll: true }) })
+  await assert.rejects(cachedBrowse(send('GET', '/v1/runs'), broken, NOW))
+  assert.equal(env.CACHE.calls.filter(c => c.op === 'put').length + broken.CACHE.calls.filter(c => c.op === 'put').length, 0)
 })

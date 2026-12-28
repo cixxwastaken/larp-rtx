@@ -33,7 +33,10 @@ CREATE TABLE IF NOT EXISTS runs (
   body TEXT NOT NULL,
   UNIQUE (key, run_id, track_hash)
 );
-CREATE INDEX IF NOT EXISTS runs_board ON runs (board_group, capped, hidden);
+-- The fps-sorted run list walks this in order, so a page stops after its rows; the fastest board finds a group through it.
+CREATE INDEX IF NOT EXISTS runs_fps ON runs (board_group, capped, fps_mean DESC, id DESC);
+-- The "unusual" median finds each (board group, GPU) pair's counted runs through this, already in fps order.
+CREATE INDEX IF NOT EXISTS runs_median ON runs (board_group, gpu, capped, hidden, fps_mean);
 CREATE INDEX IF NOT EXISTS runs_key ON runs (key);
 
 -- Reported chat messages waiting for a moderator (see chat.js). Day and minute are UTC, no seconds.

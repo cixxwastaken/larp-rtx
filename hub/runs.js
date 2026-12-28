@@ -2,6 +2,7 @@
 import { checkHardware } from './hardware.js'
 import { readJson, signedIn, liveAccount } from './accounts.js'
 import { reply, d1 } from './http.js'
+import { cached } from './cache.js'
 
 const MAX_BODY = 8192
 const PER_DAY = 20
@@ -9,6 +10,7 @@ const PAGE_SIZE = 50
 const MAX_PAGE = 1000
 const MAX_FILTER = 64
 const UNUSUAL_FACTOR = 2
+const BROWSE_CACHE_SECONDS = 60
 
 const TRACKS = new Set(['virage-reference', 'atlantic', 'atlantic-day-night'])
 const PROFILES = new Set(['current', 'series-s', 'series-x'])
@@ -101,7 +103,7 @@ export function checkRun(body) {
 export const boardGroup = run =>
   [run.track, run.virage, run.profile, run.resolution, run.upscaler, run.upscalerMode, run.textureDetail, run.rayReconstruction, run.settings.frame_generation].join('|')
 
-// The run id embeds the time of day, so only its hash is kept (as the dedup key); the body never carries it.
+// The run id is the launcher's own folder name for the run; only its hash is kept (as the dedup key), the body never carries it.
 const sha256Hex = async value =>
   [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)))].map(b => b.toString(16).padStart(2, '0')).join('')
 
@@ -153,41 +155,65 @@ export async function deleteRun(request, env, now = Date.now()) {
 }
 
 // Both orders keep board groups in one block; uncapped runs rank above capped ones, which are never ranked.
+// Runs are walked in the page's own order (runs_fps, or the row id for newest), so LIMIT ends the walk early. Accounts are a
+// LEFT JOIN with the ban test on the joined row: one key lookup per run, never a scan of accounts for a Bloom filter.
 const BROWSE_SELECT =
-  'SELECT r.id, a.name, r.day, r.board_group, r.gpu, r.fps_mean, r.capped, a.show_runs, r.body FROM runs r JOIN accounts a ON a.key = r.key ' +
-  'WHERE r.hidden = 0 AND a.banned = 0 AND (? IS NULL OR r.track = ?) AND (? IS NULL OR r.virage = ?) AND (? IS NULL OR r.gpu_vendor = ?) ' +
+  'SELECT r.id, a.name, r.day, r.board_group, r.gpu, r.fps_mean, r.capped, a.show_runs, r.body FROM runs r LEFT JOIN accounts a ON a.key = r.key ' +
+  'WHERE r.hidden = 0 AND ifnull(a.banned, 1) = 0 AND (? IS NULL OR r.track = ?) AND (? IS NULL OR r.virage = ?) AND (? IS NULL OR r.gpu_vendor = ?) ' +
   'AND (? IS NULL OR r.gpu = ?) AND (? IS NULL OR r.launcher = ?) AND (? IS NULL OR r.resolution = ?) '
-const BROWSE_BY_FPS = BROWSE_SELECT + 'ORDER BY r.board_group ASC, r.capped ASC, r.fps_mean DESC, r.id DESC LIMIT ? OFFSET ?'
-const BROWSE_BY_NEW = BROWSE_SELECT + 'ORDER BY r.id DESC LIMIT ? OFFSET ?'
+export const BROWSE_BY_FPS = BROWSE_SELECT + 'ORDER BY r.board_group ASC, r.capped ASC, r.fps_mean DESC, r.id DESC LIMIT ? OFFSET ?'
+export const BROWSE_BY_NEW = BROWSE_SELECT + 'ORDER BY r.id DESC LIMIT ? OFFSET ?'
 // The middle row (or two) of each (board group, GPU) pair on the page, over runs that count: uncapped, not hidden, poster not banned.
-// ?1 is a JSON array of [board_group, gpu] pairs; a missing GPU is null and matches null.
+// ?1 is a JSON array of [board_group, gpu] pairs; a missing GPU is null and matches null. The pairs drive the query (CROSS JOIN
+// keeps them outside), and runs_median finds each pair's runs, so the rows read grow with the page's groups, not with all runs.
 export const MEDIAN_ROWS =
   'SELECT board_group, gpu, fps_mean FROM (' +
   'SELECT r.board_group AS board_group, r.gpu AS gpu, r.fps_mean AS fps_mean, ' +
   'ROW_NUMBER() OVER (PARTITION BY r.board_group, r.gpu ORDER BY r.fps_mean) AS rn, ' +
   'COUNT(*) OVER (PARTITION BY r.board_group, r.gpu) AS n ' +
-  'FROM runs r JOIN accounts a ON a.key = r.key ' +
-  'WHERE r.capped = 0 AND r.hidden = 0 AND a.banned = 0 ' +
-  "AND EXISTS (SELECT 1 FROM json_each(?) j WHERE json_extract(j.value, '$[0]') = r.board_group AND json_extract(j.value, '$[1]') IS r.gpu)" +
+  "FROM json_each(?) j CROSS JOIN runs r ON r.board_group = json_extract(j.value, '$[0]') AND r.gpu IS json_extract(j.value, '$[1]') AND r.capped = 0 AND r.hidden = 0 " +
+  'LEFT JOIN accounts a ON a.key = r.key WHERE ifnull(a.banned, 1) = 0' +
   ') WHERE rn IN ((n + 1) / 2, (n + 2) / 2)'
 
 const FILTERS = ['track', 'virage', 'vendor', 'gpu', 'launcher', 'resolution']
 
-// Public, like the leaderboards: no token needed.
-export async function browseRuns(request, env) {
-  const query = new URL(request.url).searchParams
-  const filters = []
+// The browse query, checked. Returns { query } with every filter filled in (null when unset), or { refused }.
+function browseQuery(request) {
+  const params = new URL(request.url).searchParams
+  const query = {}
   for (const name of FILTERS) {
-    const value = query.get(name)
-    if (value !== null && (value === '' || value.length > MAX_FILTER)) return reply(400, { ok: false })
-    filters.push(value, value)
+    const value = params.get(name)
+    if (value !== null && (value === '' || value.length > MAX_FILTER)) return { refused: reply(400, { ok: false }) }
+    query[name] = value
   }
-  const sort = query.get('sort') ?? 'new'
-  if (sort !== 'new' && sort !== 'fps') return reply(400, { ok: false })
-  const pageText = query.get('page') ?? '1'
-  const page = /^\d{1,4}$/.test(pageText) ? Number(pageText) : 0
-  if (page < 1 || page > MAX_PAGE) return reply(400, { ok: false })
+  query.sort = params.get('sort') ?? 'new'
+  if (query.sort !== 'new' && query.sort !== 'fps') return { refused: reply(400, { ok: false }) }
+  const pageText = params.get('page') ?? '1'
+  query.page = /^\d{1,4}$/.test(pageText) ? Number(pageText) : 0
+  if (query.page < 1 || query.page > MAX_PAGE) return { refused: reply(400, { ok: false }) }
+  return { query }
+}
 
+// The Worker's GET /v1/runs: public and cached like the leaderboards (60 s, so a new post shows soon). The key holds only
+// the checked query in a fixed order, so extra or reordered parameters land on the same entry.
+export async function cachedBrowse(request, env, now = Date.now()) {
+  const { query, refused } = browseQuery(request)
+  if (refused) return refused
+  const url = new URL(request.url)
+  const key = new URL(url.origin + url.pathname)
+  for (const [name, value] of Object.entries(query)) if (value !== null) key.searchParams.set(name, String(value))
+  return cached(env, key.href, BROWSE_CACHE_SECONDS, now, () => listRuns(env, query))
+}
+
+// Public, like the leaderboards: no token needed. Uncached (the Worker's route goes through cachedBrowse).
+export async function browseRuns(request, env) {
+  const { query, refused } = browseQuery(request)
+  return refused ?? listRuns(env, query)
+}
+
+async function listRuns(env, query) {
+  const filters = FILTERS.flatMap(name => [query[name], query[name]])
+  const { sort, page } = query
   // One extra row says whether another page exists.
   const listed = await d1(() =>
     env.DB.prepare(sort === 'fps' ? BROWSE_BY_FPS : BROWSE_BY_NEW).bind(...filters, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE).all())

@@ -1,6 +1,6 @@
 import { reply, busy, DatabaseError } from './http.js'
 import { join, challenge, session, updateProfile, profile, rename, deleteAccount } from './accounts.js'
-import { postRun, browseRuns, deleteRun } from './runs.js'
+import { postRun, cachedBrowse, deleteRun } from './runs.js'
 import { leaderboard } from './leaderboards.js'
 import { connect } from './chat.js'
 import { listReports, closeReport, hideRun } from './moderation.js'
@@ -15,7 +15,7 @@ const routes = {
   'POST /v1/me/rename': rename,
   'DELETE /v1/me': deleteAccount,
   'POST /v1/runs': postRun,
-  'GET /v1/runs': browseRuns,
+  'GET /v1/runs': cachedBrowse,
   'GET /v1/chat': connect,
   'GET /v1/mod/reports': listReports,
   'GET /v1/leaderboards/fastest': leaderboard,
