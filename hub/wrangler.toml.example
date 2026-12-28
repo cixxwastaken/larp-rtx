@@ -1,0 +1,27 @@
+# Copy to wrangler.toml and fill in database_id from `wrangler d1 create larprtx-hub`.
+name = "larprtx-hub"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "larprtx-hub"
+database_id = "<from wrangler d1 create>"
+
+# The one chat room, a SQLite-backed Durable Object.
+[[durable_objects.bindings]]
+name = "CHAT"
+class_name = "ChatRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ChatRoom"]
+
+# Secrets (set with `wrangler secret put <NAME>`, never in this file):
+#   TOKEN_SECRET  random string, at least 32 bytes, signs challenges and session tokens
+#   MOD_KEYS      comma-separated public keys of the moderators
+
+# Keep request logs off: the Worker never logs, and Cloudflare's own logs
+# would hold addresses.
+[observability]
+enabled = false
