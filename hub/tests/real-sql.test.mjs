@@ -6,7 +6,8 @@ import { readFileSync } from 'node:fs'
 import { postRun, browseRuns } from '../runs.js'
 import { leaderboard, clearBoardMemory } from '../leaderboards.js'
 import { makeToken } from '../auth.js'
-import { TOKEN_SECRET } from './fakes.mjs'
+import { listReports, closeReport, hideRun, logAction } from '../moderation.js'
+import { TOKEN_SECRET, deviceKey } from './fakes.mjs'
 
 const NOW = Date.UTC(2026, 11, 28, 12, 0, 0)
 const FIXTURE = JSON.parse(readFileSync(new URL('./fixtures/run-post.json', import.meta.url), 'utf8'))
@@ -132,4 +133,54 @@ test('real SQL: the chat report insert fits the queue table', async () => {
   assert.deepEqual({ ...db.prepare('SELECT * FROM queue').get() }, {
     id: 1, day: '2026-12-28', minute: '2026-12-28T12:00', reporter: 'REPORTER', message_id: '0123456789abcdef', message_from: 'AUTHOR', message_name: 'BoldOtter-208', text: 'spam', closed: 0,
   })
+})
+
+test('real SQL: the mod log insert fits the modlog table, with a date and no time', async () => {
+  const { db, env } = realEnvironment()
+  await logAction(env, '2026-12-28', 'MODKEY', 'ban', 'TARGETKEY', '')
+  await logAction(env, '2026-12-28', 'MODKEY', 'mute', 'TARGETKEY', '60')
+  assert.deepEqual(db.prepare('SELECT * FROM modlog ORDER BY id').all().map(r => ({ ...r })), [
+    { id: 1, day: '2026-12-28', moderator: 'MODKEY', action: 'ban', target: 'TARGETKEY', detail: '' },
+    { id: 2, day: '2026-12-28', moderator: 'MODKEY', action: 'mute', target: 'TARGETKEY', detail: '60' },
+  ])
+})
+
+test('real SQL: the reports queue lists open rows oldest first and closing is once only', async () => {
+  const { db, env } = realEnvironment()
+  const mod = await deviceKey()
+  env.MOD_KEYS = mod.publicKey
+  const insert = db.prepare('INSERT INTO queue (day, minute, reporter, message_id, message_from, message_name, text, closed) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+  insert.run('2026-12-28', '2026-12-28T10:00', 'R', 'm1', 'A', 'AnnFox-101', 'first', 0)
+  insert.run('2026-12-28', '2026-12-28T10:05', 'R', 'm2', 'B', 'BobOwl-202', 'closed already', 1)
+  insert.run('2026-12-28', '2026-12-28T10:10', 'R', 'm3', 'C', 'CyDove-303', 'third', 0)
+  const { token } = await makeToken(env, mod.publicKey, NOW)
+  const headers = { authorization: 'Bearer ' + token }
+  const listed = await (await listReports(new Request('https://hub.test/v1/mod/reports', { headers }), env, NOW)).json()
+  assert.deepEqual(listed.reports.map(r => [r.id, r.messageName, r.text]), [[1, 'AnnFox-101', 'first'], [3, 'CyDove-303', 'third']])
+  const close = id => closeReport(new Request(`https://hub.test/v1/mod/reports/${id}/close`, { method: 'POST', headers }), env, NOW)
+  assert.equal((await close(1)).status, 200)
+  assert.equal((await close(1)).status, 404)
+  assert.equal((await close(2)).status, 404)
+  assert.deepEqual((await (await listReports(new Request('https://hub.test/v1/mod/reports', { headers }), env, NOW)).json()).reports.map(r => r.id), [3])
+  assert.deepEqual(db.prepare('SELECT action, target, day FROM modlog').all().map(r => ({ ...r })), [{ action: 'close-report', target: '1', day: '2026-12-28' }])
+})
+
+test('real SQL: hiding a run takes it off the browse list and unhiding brings it back', async () => {
+  const { db, env } = realEnvironment()
+  const mod = await deviceKey()
+  env.MOD_KEYS = mod.publicKey
+  const ann = addAccount(db, 'AnnFox-101')
+  insertRun(db, ann, 90)
+  const id = db.prepare('SELECT id FROM runs').get().id
+  const { token } = await makeToken(env, mod.publicKey, NOW)
+  const hide = hidden => hideRun(new Request(`https://hub.test/v1/mod/runs/${id}/hide`, {
+    method: 'POST', headers: { authorization: 'Bearer ' + token }, body: JSON.stringify({ hidden }),
+  }), env, NOW)
+  const shown = async () => (await (await browseRuns(new Request('https://hub.test/v1/runs'), env)).json()).runs.length
+  assert.equal(await shown(), 1)
+  assert.equal((await hide(true)).status, 200)
+  assert.equal(await shown(), 0)
+  assert.equal((await hide(false)).status, 200)
+  assert.equal(await shown(), 1)
+  assert.deepEqual(db.prepare('SELECT action, day FROM modlog ORDER BY id').all().map(r => ({ ...r })), [{ action: 'hide-run', day: '2026-12-28' }, { action: 'unhide-run', day: '2026-12-28' }])
 })

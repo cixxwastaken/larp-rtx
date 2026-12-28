@@ -49,3 +49,13 @@ CREATE TABLE IF NOT EXISTS queue (
   closed INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS queue_open ON queue (closed, id);
+
+-- What moderators did (see moderation.js and chat.js). A date only, never a time of day.
+CREATE TABLE IF NOT EXISTS modlog (
+  id INTEGER PRIMARY KEY,
+  day TEXT NOT NULL,
+  moderator TEXT NOT NULL,
+  action TEXT NOT NULL,
+  target TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT ''
+);

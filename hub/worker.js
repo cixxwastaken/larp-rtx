@@ -3,6 +3,7 @@ import { join, challenge, session, updateProfile, profile, rename, deleteAccount
 import { postRun, browseRuns, deleteRun } from './runs.js'
 import { leaderboard } from './leaderboards.js'
 import { connect } from './chat.js'
+import { listReports, closeReport, hideRun } from './moderation.js'
 
 export { ChatRoom } from './chat.js'
 
@@ -16,6 +17,7 @@ const routes = {
   'POST /v1/runs': postRun,
   'GET /v1/runs': browseRuns,
   'GET /v1/chat': connect,
+  'GET /v1/mod/reports': listReports,
   'GET /v1/leaderboards/fastest': leaderboard,
   'GET /v1/leaderboards/groups': leaderboard,
   'GET /v1/leaderboards/playtime': leaderboard,
@@ -30,6 +32,8 @@ export default {
     let handler = routes[`${request.method} ${path}`]
     if (request.method === 'GET' && path.startsWith('/v1/profile/')) handler = profile
     if (request.method === 'DELETE' && path.startsWith('/v1/runs/')) handler = deleteRun
+    if (request.method === 'POST' && /^\/v1\/mod\/reports\/[^/]+\/close$/.test(path)) handler = closeReport
+    if (request.method === 'POST' && /^\/v1\/mod\/runs\/[^/]+\/hide$/.test(path)) handler = hideRun
     if (!handler) return reply(404, { ok: false })
     try {
       return await handler(request, env)

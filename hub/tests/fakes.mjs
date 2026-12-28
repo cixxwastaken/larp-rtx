@@ -12,6 +12,7 @@ export function database({ failAll = false, clashNames = 0 } = {}) {
   const accounts = []
   const runs = []
   const queue = []
+  const modlog = []
   const statements = []
   let clashes = clashNames
 
@@ -54,6 +55,28 @@ export function database({ failAll = false, clashNames = 0 } = {}) {
       const [day, minute, reporter, messageId, from, name, text] = args
       queue.push({ id: queue.length + 1, day, minute, reporter, message_id: messageId, message_from: from, message_name: name, text, closed: 0 })
       return { success: true, meta: { changes: 1 } }
+    }
+    if (kind === 'run' && sql === 'INSERT INTO modlog (day, moderator, action, target, detail) VALUES (?, ?, ?, ?, ?)') {
+      const [day, moderator, action, target, detail] = args
+      modlog.push({ id: modlog.length + 1, day, moderator, action, target, detail })
+      return { success: true, meta: { changes: 1 } }
+    }
+    if (kind === 'run' && sql === 'UPDATE accounts SET banned = ? WHERE key = ?') {
+      const row = accounts.find(a => a.key === args[1])
+      if (row) row.banned = args[0]
+      return { success: true, meta: { changes: row ? 1 : 0 } }
+    }
+    if (kind === 'all' && sql === 'SELECT id, day, minute, reporter, message_id, message_from, message_name, text FROM queue WHERE closed = 0 ORDER BY id LIMIT 200')
+      return { results: queue.filter(q => !q.closed).slice(0, 200).map(({ closed: _closed, ...row }) => row) }
+    if (kind === 'run' && sql === 'UPDATE queue SET closed = 1 WHERE id = ? AND closed = 0') {
+      const row = queue.find(q => q.id === args[0] && !q.closed)
+      if (row) row.closed = 1
+      return { success: true, meta: { changes: row ? 1 : 0 } }
+    }
+    if (kind === 'run' && sql === 'UPDATE runs SET hidden = ? WHERE id = ?') {
+      const row = runs.find(r => r.id === args[1])
+      if (row) row.hidden = args[0]
+      return { success: true, meta: { changes: row ? 1 : 0 } }
     }
     if (sql === 'DELETE FROM runs WHERE id = ? AND key = ?') {
       const at = runs.findIndex(r => r.id === args[0] && r.key === args[1])
@@ -168,6 +191,7 @@ export function database({ failAll = false, clashNames = 0 } = {}) {
     accounts,
     runs,
     queue,
+    modlog,
     statements,
     prepare(sql) {
       return {
