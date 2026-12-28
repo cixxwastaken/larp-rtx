@@ -18,6 +18,8 @@
       "kind": "news",
       "tone": "warning",
       "date": "2026-12-27",
+      "tag": "Known issue",
+      "summary": "Your save isn't corrupted. Here's what's going on and how to get past it.",
       "title": "Known issue: \"couldn't load save\"",
       "text": "**Don't panic: your save isn't corrupted.** When a load fails, nothing is written to your save files, and the very same files load fine on the next try.\n\nWe believe it's a timing problem when the game starts cold, most often the first launch after the PC or game hasn't run for a while. The game reads the save before everything it needs has finished starting up.\n\n**The fix, ironically, is to open the game again.** Close it and start it again until the save loads, which is usually on the first or second retry. We're working on a proper fix."
     },
@@ -26,6 +28,8 @@
       "kind": "news",
       "tone": "info",
       "date": "2026-12-28",
+      "tag": "Hub",
+      "summary": "Post your benchmark results, see how they stack up, and chat with other LarpRTX players.",
       "title": "The Hub is open: share results, compare, chat",
       "text": "A new **Hub** tab is here: post your benchmark results, compare them with other LarpRTX players, and chat.\n\n- **Joining takes one click.** No email or password: you get a random name like `QuietFalcon-417`, and your account is a key kept on your PC. Nothing is sent until you press **Join**.\n- **Results and leaderboards:** post a finished benchmark run with **Post to hub** on its page, then see how it stacks up against runs on the same track and settings, filtered by graphics card, resolution and more.\n- **Profiles:** your hardware, playtime and runs only show on your profile if you turn them on in the **Me** tab.\n- **Chat:** one live room for everyone. New accounts can chat 10 minutes after joining.\n- **Custom names:** after 25 hours of playtime shared on your profile, ask for a name of your own in the **Me** tab. A moderator checks it before it's applied.\n\nThe launcher only talks to the Hub while you've joined and the Hub tab is open. You can delete your account any time under **Settings → Hub account**.",
       "when": {
@@ -37,6 +41,8 @@
       "kind": "news",
       "tone": "info",
       "date": "2026-12-28",
+      "tag": "Hub",
+      "summary": "Update to 0.5.3 to post your benchmark results, compare them and chat with other players.",
       "title": "The Hub is open: update to 0.5.3 to join",
       "text": "LarpRTX **0.5.3** adds a **Hub** tab: post your benchmark results, compare them with other players on leaderboards, and chat. After 25 hours of shared playtime you can even ask for a custom name.\n\nJoining takes one click, with no email or password, and nothing is sent until you press **Join**. Update to 0.5.3 to try it: your saves, settings and shader cache are kept.",
       "button": {
@@ -52,6 +58,8 @@
       "kind": "news",
       "tone": "info",
       "date": "2026-12-28",
+      "tag": "Hardware",
+      "summary": "Radeon RX 6000 cards and newer can now run LarpRTX, with a few rough edges.",
       "title": "AMD Radeon support is here (experimental)",
       "text": "LarpRTX now runs on **AMD Radeon RX 6000 cards and newer** (RDNA 2 and up) with **8 GB of video memory or more**.\n\n**It's experimental.** NVIDIA RTX is still the tested setup, and on Radeon even high-end cards may crash, show missing textures or fail to start. If it gives you trouble, start with **FSR** as the upscaler and frame generation **off**.\n\nOn RX 6000 and RX 9000 cards, car windows may look dark or flicker: a glass shader is skipped there because some drivers crash while building it.\n\nRunning a Radeon? Tell us how it goes: every report helps make it solid.",
       "button": {
