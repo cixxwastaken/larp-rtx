@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import worker from '../worker.js'
 import { boardGroup, postRun, browseRuns, deleteRun } from '../runs.js'
 import { makeToken } from '../auth.js'
@@ -47,13 +48,27 @@ test('a valid run is stored with its board group', async () => {
   assert.equal(row.id, id)
   assert.equal(row.key, who.key)
   assert.equal(row.day, '2026-12-28')
-  assert.equal(row.board_group, 'atlantic|0.7.3|current|2560x1440|dlss|quality|high|on')
+  assert.equal(row.board_group, 'atlantic|0.7.3|current|2560x1440|dlss|quality|high|on|off')
   assert.equal(row.board_group, boardGroup(FIXTURE))
   assert.equal(row.gpu, 'NVIDIA GeForce RTX 5070')
   assert.equal(row.gpu_vendor, 'nvidia')
   assert.equal(row.fps_mean, 92.4)
   assert.equal(row.capped, 0)
-  assert.deepEqual(JSON.parse(row.body), FIXTURE)
+  const { runId: _runId, ...withoutRunId } = FIXTURE
+  assert.deepEqual(JSON.parse(row.body), withoutRunId)
+})
+
+test('the run id, which holds the time of day, is never stored or returned', async () => {
+  const env = environment()
+  const who = await member(env)
+  assert.equal((await posting(env, who, FIXTURE)).status, 200)
+  assert.equal(env.DB.runs[0].run_id, createHash('sha256').update(FIXTURE.runId).digest('hex'))
+  assert.ok(!JSON.stringify(env.DB.runs).includes(FIXTURE.runId))
+  assert.ok(!JSON.stringify(env.DB.runs).includes('101500'))
+  const listed = await (await browsing(env, who)).text()
+  assert.ok(!listed.includes(FIXTURE.runId))
+  assert.ok(!listed.includes('101500'))
+  assert.equal((await posting(env, who, FIXTURE)).status, 409)
 })
 
 test('resolution "default" is refused', async () => {
@@ -83,6 +98,7 @@ test('unknown keys are refused', async () => {
     variant({ hardware: { ...FIXTURE.hardware, serial: 'X' } }),
     variant({ hardware: { ...FIXTURE.hardware, gpu: 'Mystery Card', gpuVendor: 'nvidia' } }),
     variant({ upscaler: 'a|b' }),
+    variant({ settings: { resolution: '2560x1440' } }),
   ]
   for (const body of refused) assert.equal((await posting(env, who, body)).status, 400, JSON.stringify(body).slice(0, 80))
   const missing = clone(FIXTURE)
@@ -178,17 +194,58 @@ test('browse filters, sorts by newest and pages by 50', async () => {
 test('capped runs are listed with capped:true and never marked unusual nor counted in the median', async () => {
   const env = environment()
   const who = await member(env)
+  for (const value of [100, 100, 100, 250]) await posting(env, who, variant(fps(value)))
+  // Counted, these would lift the median to 250 and clear the mark on the 250 run.
+  for (const value of [900, 900, 900]) await posting(env, who, variant({ capped: true, ...fps(value) }))
+  const { runs } = await (await browsing(env, who)).json()
+  assert.equal(runs.length, 7)
+  const capped = runs.filter(r => r.capped)
+  assert.equal(capped.length, 3)
+  assert.ok(capped.every(r => r.unusual === false))
+  assert.deepEqual(runs.filter(r => r.unusual).map(r => r.fpsMean), [250])
+})
+
+test('the median leaves out runs by banned accounts, like the listing', async () => {
+  const env = environment()
+  const who = await member(env)
+  const cheat = await member(env, 'BraveOtter-102')
+  for (const value of [100, 100, 100, 250]) await posting(env, who, variant(fps(value)))
+  for (const value of [900, 900, 900]) await posting(env, cheat, variant(fps(value)))
+  env.DB.accounts.find(a => a.key === cheat.key).banned = 1
+  const { runs } = await (await browsing(env, who)).json()
+  assert.equal(runs.length, 4)
+  assert.deepEqual(runs.filter(r => r.unusual).map(r => r.fpsMean), [250])
+})
+
+test('the median of an even count averages the two middle runs', async () => {
+  const env = environment()
+  const who = await member(env)
+  for (const value of [10, 100, 200, 210]) await posting(env, who, variant(fps(value)))
+  await posting(env, who, variant(fps(300)))
+  const first = (await (await browsing(env, who)).json()).runs
+  // Five runs now: median is 200, so nothing is over 400.
+  assert.ok(first.every(r => !r.unusual))
+  for (const value of [10, 10]) await posting(env, who, variant(fps(value)))
+  // Seven runs [10,10,10,100,200,210,300]: median 100, so 210 and 300 are unusual.
+  const second = (await (await browsing(env, who)).json()).runs
+  assert.deepEqual(second.filter(r => r.unusual).map(r => r.fpsMean).sort((a, b) => a - b), [210, 300])
+  await posting(env, who, variant(fps(10)))
+  // Eight runs [10,10,10,10,100,200,210,300]: middles 10 and 100, median 55, so 200 and up are unusual too.
+  const third = (await (await browsing(env, who)).json()).runs
+  assert.deepEqual(third.filter(r => r.unusual).map(r => r.fpsMean).sort((a, b) => a - b), [200, 210, 300])
+})
+
+test('frame generation is part of the board group, so generated and native runs never share a median', async () => {
+  const env = environment()
+  const who = await member(env)
+  const generated = fpsValue => variant({ ...fps(fpsValue), settings: { ...FIXTURE.settings, frame_generation: 'on' } })
+  assert.notEqual(boardGroup(generated(100)), boardGroup(FIXTURE))
   for (const value of [100, 100, 100]) await posting(env, who, variant(fps(value)))
-  // Two very fast capped runs would drag the median up if counted, and must not be marked themselves.
-  await posting(env, who, variant({ capped: true, ...fps(900) }))
-  await posting(env, who, variant({ capped: true, ...fps(950) }))
-  await posting(env, who, variant(fps(190)))
+  for (const value of [250, 250, 250]) await posting(env, who, generated(value))
   const { runs } = await (await browsing(env, who)).json()
   assert.equal(runs.length, 6)
-  const capped = runs.filter(r => r.capped)
-  assert.equal(capped.length, 2)
-  assert.ok(capped.every(r => r.unusual === false))
-  assert.ok(runs.filter(r => !r.capped).every(r => r.unusual === false), 'median is 100, so 190 is not over 2x')
+  assert.ok(runs.every(r => !r.unusual))
+  assert.equal(new Set(runs.map(r => r.boardGroup)).size, 2)
 })
 
 test('a run over 2x its group median is unusual and still listed', async () => {
@@ -236,15 +293,17 @@ test('rows always carry the poster\'s name', async () => {
   const row = byName['QuietFalcon-417']
   assert.deepEqual(Object.keys(row).sort(), ['boardGroup', 'body', 'capped', 'day', 'fpsMean', 'gpu', 'id', 'name', 'profileLinked', 'unusual'])
   assert.equal(row.day, '2026-12-28')
-  assert.deepEqual(row.body, FIXTURE)
+  const { runId: _runId, ...withoutRunId } = FIXTURE
+  assert.deepEqual(row.body, withoutRunId)
 })
 
-test('browsing needs a live session', async () => {
+test('browsing is public: no token needed', async () => {
   const env = environment()
   const who = await member(env)
-  assert.equal((await browseRuns(send('GET', '/v1/runs'), env, NOW)).status, 401)
-  env.DB.accounts.length = 0
-  assert.equal((await browsing(env, who)).status, 401)
+  await posting(env, who, FIXTURE)
+  const response = await browseRuns(send('GET', '/v1/runs'), env)
+  assert.equal(response.status, 200)
+  assert.equal((await response.json()).runs.length, 1)
 })
 
 test('delete works only for the owner', async () => {

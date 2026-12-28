@@ -88,7 +88,7 @@ export function checkRun(body) {
     clean[key] = checked
   }
   clean.settings = checkSettings(body.settings)
-  if (clean.settings === undefined) return { reason: 'bad settings' }
+  if (clean.settings === undefined || !Object.hasOwn(clean.settings, 'frame_generation')) return { reason: 'bad settings' }
   clean.summary = checkSummary(body.summary)
   if (clean.summary === undefined) return { reason: 'bad summary' }
   const hardware = checkHardware(body.hardware)
@@ -97,9 +97,13 @@ export function checkRun(body) {
   return { clean }
 }
 
-// Runs are only ever ranked and compared inside one board group.
+// Runs are only ever ranked and compared inside one board group. Frame generation is part of it, so generated and native runs never mix.
 export const boardGroup = run =>
-  [run.track, run.virage, run.profile, run.resolution, run.upscaler, run.upscalerMode, run.textureDetail, run.rayReconstruction].join('|')
+  [run.track, run.virage, run.profile, run.resolution, run.upscaler, run.upscalerMode, run.textureDetail, run.rayReconstruction, run.settings.frame_generation].join('|')
+
+// The run id embeds the time of day, so only its hash is kept (as the dedup key); the body never carries it.
+const sha256Hex = async value =>
+  [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)))].map(b => b.toString(16).padStart(2, '0')).join('')
 
 const dayOf = ms => new Date(ms).toISOString().slice(0, 10)
 const isClash = error => String(error?.cause?.message ?? error?.message ?? error).includes('UNIQUE constraint failed: runs.')
@@ -116,6 +120,8 @@ export async function postRun(request, env, now = Date.now()) {
   const checked = checkRun(read.value)
   if (!checked.clean) return reply(400, { ok: false, reason: checked.reason })
   const run = checked.clean
+  const runKey = await sha256Hex(run.runId)
+  const { runId: _dropped, ...stored } = run
 
   let result
   try {
@@ -125,8 +131,8 @@ export async function postRun(request, env, now = Date.now()) {
         'INSERT INTO runs (key, day, run_id, track, virage, track_hash, board_group, gpu, gpu_vendor, launcher, resolution, capped, fps_mean, body) ' +
         'SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM runs WHERE key = ? AND day = ?) < ?')
         .bind(
-          key, dayOf(now), run.runId, run.track, run.virage, run.trackHash, boardGroup(run), run.hardware.gpu ?? null, run.hardware.gpuVendor,
-          run.launcher, run.resolution, run.capped ? 1 : 0, run.summary.fpsMean, JSON.stringify(run),
+          key, dayOf(now), runKey, run.track, run.virage, run.trackHash, boardGroup(run), run.hardware.gpu ?? null, run.hardware.gpuVendor,
+          run.launcher, run.resolution, run.capped ? 1 : 0, run.summary.fpsMean, JSON.stringify(stored),
           key, dayOf(now), PER_DAY)
         .run())
   } catch (error) {
@@ -153,20 +159,22 @@ const BROWSE_SELECT =
   'AND (? IS NULL OR r.gpu = ?) AND (? IS NULL OR r.launcher = ?) AND (? IS NULL OR r.resolution = ?) '
 const BROWSE_BY_FPS = BROWSE_SELECT + 'ORDER BY r.board_group ASC, r.capped ASC, r.fps_mean DESC, r.id DESC LIMIT ? OFFSET ?'
 const BROWSE_BY_NEW = BROWSE_SELECT + 'ORDER BY r.id DESC LIMIT ? OFFSET ?'
-// Every counted run of the given board groups, for the median.
-const MEDIAN_SOURCE = 'SELECT board_group, gpu, fps_mean FROM runs WHERE capped = 0 AND hidden = 0 AND board_group IN (SELECT value FROM json_each(?))'
+// The middle row (or two) of each (board group, GPU) pair on the page, over runs that count: uncapped, not hidden, poster not banned.
+// ?1 is a JSON array of [board_group, gpu] pairs; a missing GPU is null and matches null.
+const MEDIAN_ROWS =
+  'SELECT board_group, gpu, fps_mean FROM (' +
+  'SELECT r.board_group AS board_group, r.gpu AS gpu, r.fps_mean AS fps_mean, ' +
+  'ROW_NUMBER() OVER (PARTITION BY r.board_group, r.gpu ORDER BY r.fps_mean) AS rn, ' +
+  'COUNT(*) OVER (PARTITION BY r.board_group, r.gpu) AS n ' +
+  'FROM runs r JOIN accounts a ON a.key = r.key ' +
+  'WHERE r.capped = 0 AND r.hidden = 0 AND a.banned = 0 ' +
+  "AND EXISTS (SELECT 1 FROM json_each(?) j WHERE json_extract(j.value, '$[0]') = r.board_group AND json_extract(j.value, '$[1]') IS r.gpu)" +
+  ') WHERE rn IN ((n + 1) / 2, (n + 2) / 2)'
 
 const FILTERS = ['track', 'virage', 'vendor', 'gpu', 'launcher', 'resolution']
 
-function median(values) {
-  const sorted = [...values].sort((a, b) => a - b)
-  const middle = sorted.length >> 1
-  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2
-}
-
-export async function browseRuns(request, env, now = Date.now()) {
-  const caller = await signedIn(request, env, now)
-  if (!caller || !(await liveAccount(env, caller))) return reply(401, { ok: false })
+// Public, like the leaderboards: no token needed.
+export async function browseRuns(request, env) {
   const query = new URL(request.url).searchParams
   const filters = []
   for (const name of FILTERS) {
@@ -185,22 +193,27 @@ export async function browseRuns(request, env, now = Date.now()) {
     env.DB.prepare(sort === 'fps' ? BROWSE_BY_FPS : BROWSE_BY_NEW).bind(...filters, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE).all())
   const rows = listed.results.slice(0, PAGE_SIZE)
 
-  const groups = [...new Set(rows.filter(r => !r.capped).map(r => r.board_group))]
+  const pairId = (group, gpu) => group + '\n' + (gpu ?? '')
+  const pairs = new Map()
+  for (const r of rows) if (!r.capped) pairs.set(pairId(r.board_group, r.gpu), [r.board_group, r.gpu ?? null])
   const medians = new Map()
-  if (groups.length > 0) {
-    const counted = await d1(() => env.DB.prepare(MEDIAN_SOURCE).bind(JSON.stringify(groups)).all())
-    const byGroupAndGpu = new Map()
-    for (const r of counted.results) {
-      const id = r.board_group + '\n' + (r.gpu ?? '')
-      byGroupAndGpu.set(id, [...(byGroupAndGpu.get(id) ?? []), r.fps_mean])
+  if (pairs.size > 0) {
+    const middles = await d1(() => env.DB.prepare(MEDIAN_ROWS).bind(JSON.stringify([...pairs.values()])).all())
+    // One middle row, or two to average.
+    const sums = new Map()
+    for (const r of middles.results) {
+      const sum = sums.get(pairId(r.board_group, r.gpu)) ?? { total: 0, count: 0 }
+      sum.total += r.fps_mean
+      sum.count += 1
+      sums.set(pairId(r.board_group, r.gpu), sum)
     }
-    for (const [id, values] of byGroupAndGpu) medians.set(id, median(values))
+    for (const [id, sum] of sums) medians.set(id, sum.total / sum.count)
   }
 
   return reply(200, {
     runs: rows.map(r => {
       const capped = Boolean(r.capped)
-      const typical = medians.get(r.board_group + '\n' + (r.gpu ?? ''))
+      const typical = medians.get(pairId(r.board_group, r.gpu))
       return {
         id: r.id,
         name: r.name,

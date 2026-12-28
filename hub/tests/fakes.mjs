@@ -2,6 +2,17 @@
 
 // A stand-in for D1. `accounts` rows live in memory and every statement is recorded.
 // Options: failAll makes every statement throw; clashNames makes that many inserts fail on a taken name.
+// Must stay identical to runs.js's statement: the fake answers only this exact text.
+const MEDIAN_ROWS =
+  'SELECT board_group, gpu, fps_mean FROM (' +
+  'SELECT r.board_group AS board_group, r.gpu AS gpu, r.fps_mean AS fps_mean, ' +
+  'ROW_NUMBER() OVER (PARTITION BY r.board_group, r.gpu ORDER BY r.fps_mean) AS rn, ' +
+  'COUNT(*) OVER (PARTITION BY r.board_group, r.gpu) AS n ' +
+  'FROM runs r JOIN accounts a ON a.key = r.key ' +
+  'WHERE r.capped = 0 AND r.hidden = 0 AND a.banned = 0 ' +
+  "AND EXISTS (SELECT 1 FROM json_each(?) j WHERE json_extract(j.value, '$[0]') = r.board_group AND json_extract(j.value, '$[1]') IS r.gpu)" +
+  ') WHERE rn IN ((n + 1) / 2, (n + 2) / 2)'
+
 export function database({ failAll = false, clashNames = 0 } = {}) {
   const accounts = []
   const runs = []
@@ -61,9 +72,27 @@ export function database({ failAll = false, clashNames = 0 } = {}) {
         : y.r.id - x.r.id)
       return { results: listed.slice(offset, offset + limit).map(({ r, a }) => ({ ...r, name: a.name, show_runs: a.show_runs })) }
     }
-    if (kind === 'all' && sql.startsWith('SELECT board_group, gpu, fps_mean FROM runs')) {
-      const groups = JSON.parse(args[0])
-      return { results: runs.filter(r => !r.capped && !r.hidden && groups.includes(r.board_group)) }
+    if (kind === 'all' && sql === MEDIAN_ROWS) {
+      // Re-implements the window-function statement: counted runs, partitioned by (board group, gpu), middle row(s) by fps.
+      const pairs = JSON.parse(args[0])
+      const counted = runs.filter(r => !r.capped && !r.hidden && accounts.some(a => a.key === r.key && !a.banned) &&
+        pairs.some(([group, gpu]) => group === r.board_group && gpu === (r.gpu ?? null)))
+      const partitions = new Map()
+      for (const r of counted) {
+        const id = JSON.stringify([r.board_group, r.gpu ?? null])
+        if (!partitions.has(id)) partitions.set(id, [])
+        partitions.get(id).push(r)
+      }
+      const results = []
+      for (const part of partitions.values()) {
+        part.sort((x, y) => x.fps_mean - y.fps_mean)
+        const n = part.length
+        part.forEach((r, at) => {
+          const rn = at + 1
+          if (rn === Math.floor((n + 1) / 2) || rn === Math.floor((n + 2) / 2)) results.push({ board_group: r.board_group, gpu: r.gpu ?? null, fps_mean: r.fps_mean })
+        })
+      }
+      return { results }
     }
     if (kind === 'all' && sql === 'SELECT id, day, board_group, gpu, fps_mean, capped FROM runs WHERE key = ? AND hidden = 0 ORDER BY id DESC LIMIT 50')
       return { results: runs.filter(r => r.key === args[0] && !r.hidden).sort((a, b) => b.id - a.id).slice(0, 50) }
