@@ -122,7 +122,7 @@ struct Variant {
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Metadata {
+pub(crate) struct Metadata {
     batch: String,
     variant: usize,
     repeat: u8,
@@ -130,34 +130,34 @@ struct Metadata {
     warmed: bool,
     started: u64,
     duration: Option<u64>,
-    track: String,
+    pub(crate) track: String,
     status: String,
     message: Option<String>,
-    settings: Values,
+    pub(crate) settings: Values,
     vodka: String,
-    virage: String,
+    pub(crate) virage: String,
     adapter: Option<String>,
     // What a hub post needs. Runs saved before these existed lack them and are
     // never postable.
     #[serde(default)]
-    profile: Option<String>,
+    pub(crate) profile: Option<String>,
     #[serde(default)]
-    render_resolution: Option<String>,
+    pub(crate) render_resolution: Option<String>,
     #[serde(default)]
-    uncapped: Option<bool>,
+    pub(crate) uncapped: Option<bool>,
     #[serde(default)]
-    vsync: Option<bool>,
+    pub(crate) vsync: Option<bool>,
     #[serde(default)]
-    build: Option<String>,
+    pub(crate) build: Option<String>,
     #[serde(default)]
-    hardware: Option<HardwareFields>,
+    pub(crate) hardware: Option<HardwareFields>,
 }
 
 #[derive(Deserialize, Serialize)]
-struct Summary {
-    fps_mean: f64,
-    frametime_p95_ms: f64,
-    frametime_p99_ms: f64,
+pub(crate) struct Summary {
+    pub(crate) fps_mean: f64,
+    pub(crate) frametime_p95_ms: f64,
+    pub(crate) frametime_p99_ms: f64,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -188,14 +188,14 @@ struct Report {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
-    id: String,
+    pub(crate) id: String,
     #[serde(flatten)]
-    meta: Metadata,
-    track_hash: Option<String>,
-    summary: Option<Summary>,
+    pub(crate) meta: Metadata,
+    pub(crate) track_hash: Option<String>,
+    pub(crate) summary: Option<Summary>,
     passes: Vec<Pass>,
     /// A finished, warmed run that recorded everything a hub post needs.
-    postable: bool,
+    pub(crate) postable: bool,
 }
 
 #[derive(Serialize)]
@@ -308,8 +308,7 @@ fn postable(meta: &Metadata, summary: Option<&Summary>) -> bool {
         && meta.profile.is_some()
 }
 
-/// One saved run, by its folder name (Task 10 builds a post from it).
-#[allow(dead_code)]
+/// One saved run, by its folder name (a hub post is built from it).
 pub(crate) fn load_entry(base: &Path, id: &str) -> Result<Entry> {
     let dir = run_directory(base, id)?;
     entry_at(&dir, false).context("Unreadable benchmark metadata")

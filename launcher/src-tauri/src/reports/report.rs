@@ -35,19 +35,19 @@ pub(crate) struct Report {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct HardwareFields {
     #[serde(skip_serializing_if = "Option::is_none")]
-    gpu: Option<String>,
-    gpu_vendor: String,
+    pub(crate) gpu: Option<String>,
+    pub(crate) gpu_vendor: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    vram_mb: Option<u64>,
+    pub(crate) vram_mb: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    driver: Option<String>,
+    pub(crate) driver: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    cpu: Option<String>,
-    logical_cores: usize,
+    pub(crate) cpu: Option<String>,
+    pub(crate) logical_cores: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
-    ram_gb: Option<u64>,
+    pub(crate) ram_gb: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    os: Option<String>,
+    pub(crate) os: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]

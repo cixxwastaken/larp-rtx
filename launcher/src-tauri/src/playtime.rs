@@ -66,6 +66,11 @@ fn load(path: &Path, recover: bool) -> Result<Option<Record>> {
     Ok(Some(Record::empty()))
 }
 
+/// The recorded total, in seconds; 0 when nothing is recorded or it can't be read.
+pub(crate) fn total_seconds(base: &Path) -> u64 {
+    load(&base.join(FILE), false).ok().flatten().map_or(0, |record| record.total_seconds)
+}
+
 #[tauri::command]
 pub(crate) fn playtime_seconds(state: State<'_, Launcher>) -> Option<u64> {
     load(&state.base.join(FILE), false).ok().flatten().map(|r| r.total_seconds)
@@ -142,6 +147,18 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn total_seconds_reads_the_record_and_is_zero_without_one() {
+        let temp = tempfile::tempdir().unwrap();
+        assert_eq!(total_seconds(temp.path()), 0);
+        Record { version: VERSION, total_seconds: 7384, last_session_seconds: 60 }
+            .save(&temp.path().join(FILE))
+            .unwrap();
+        assert_eq!(total_seconds(temp.path()), 7384);
+        std::fs::write(temp.path().join(FILE), "{broken").unwrap();
+        assert_eq!(total_seconds(temp.path()), 0);
+    }
 
     fn record(base: &Path) -> Record {
         load(&base.join(FILE), false).unwrap().unwrap()

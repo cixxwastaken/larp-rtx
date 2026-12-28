@@ -2,7 +2,25 @@
 //! Worker. Nothing here shares an ID, a table or a request with the
 //! performance reports.
 
+pub(crate) mod client;
 pub(crate) mod identity;
+mod local;
+pub(crate) mod run_post;
+#[cfg(test)]
+mod stub;
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use reqwest::Method;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use client::{Client, HubError};
+
+use crate::reports::report::HardwareFields;
+use crate::{Launcher, Reply, playtime};
+use tauri::{State, async_runtime};
 
 /// The hub address, built in at build time. Without it there is no Hub
 /// tab, no setting and no posting.
@@ -17,9 +35,460 @@ fn accepts(url: Option<&str>) -> bool {
     url.is_some_and(|url| url.starts_with("https://") && url.len() > "https://".len())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Joined {
+    No,
+    Yes,
+    Unreadable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HubStatus {
+    available: bool,
+    joined: Joined,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    moderator: bool,
+    banned: bool,
+}
+
+/// The run list's filters, as the Worker takes them.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RunsQuery {
+    track: Option<String>,
+    virage: Option<String>,
+    vendor: Option<String>,
+    gpu: Option<String>,
+    launcher: Option<String>,
+    resolution: Option<String>,
+    sort: Option<String>,
+    page: Option<u32>,
+}
+
+type Outcome<T> = Result<T, HubError>;
+
+/// Everything the hub commands do, so the commands stay thin and the tests
+/// can run it against a stub server.
+pub(crate) struct Hub {
+    base: PathBuf,
+    url: Option<String>,
+    client: Client,
+    /// One join at a time: a double-click must not send two requests.
+    join: Mutex<()>,
+    /// One writer of `hub-local.json` at a time.
+    local: Mutex<()>,
+    detect: fn() -> Option<HardwareFields>,
+}
+
+impl Hub {
+    pub(crate) fn new(base: PathBuf) -> Self {
+        let url = HUB_URL.filter(|_| available()).map(str::to_owned);
+        Self::with(base, url, detect_hardware)
+    }
+
+    fn with(base: PathBuf, url: Option<String>, detect: fn() -> Option<HardwareFields>) -> Self {
+        let client = Client::new(url.clone().unwrap_or_default(), base.clone());
+        Self { base, url, client, join: Mutex::default(), local: Mutex::default(), detect }
+    }
+
+    fn require(&self) -> Outcome<()> {
+        self.url.as_ref().map(|_| ()).ok_or(HubError::Unavailable)
+    }
+
+    /// The hub is built in and this PC holds a readable key.
+    fn ensure_joined(&self) -> Outcome<identity::Identity> {
+        self.require()?;
+        match identity::load(&self.base) {
+            identity::Loaded::Ready(identity) => Ok(identity),
+            identity::Loaded::Missing => Err(HubError::NotJoined),
+            identity::Loaded::Unreadable => Err(HubError::Unreadable),
+        }
+    }
+
+    fn lock<'a>(mutex: &'a Mutex<()>) -> std::sync::MutexGuard<'a, ()> {
+        mutex.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Keeps who the hub said this is, to show without a network call.
+    fn remember(&self, account: Option<client::Account>) {
+        let _guard = Self::lock(&self.local);
+        let mut local = local::load(&self.base);
+        if local.account != account {
+            local.account = account;
+            let _ = local::save(&self.base, &local);
+        }
+    }
+
+    /// No network call: what the key file and the last sign-in say.
+    pub(crate) fn status(&self) -> HubStatus {
+        let mut status = HubStatus { available: self.url.is_some(), joined: Joined::No, name: None, moderator: false, banned: false };
+        if self.url.is_none() {
+            return status;
+        }
+        match identity::load(&self.base) {
+            identity::Loaded::Missing => {}
+            identity::Loaded::Unreadable => status.joined = Joined::Unreadable,
+            identity::Loaded::Ready(_) => {
+                status.joined = Joined::Yes;
+                if let Some(account) = self.client.account().or_else(|| local::load(&self.base).account) {
+                    status.name = Some(account.name).filter(|name| !name.is_empty());
+                    status.moderator = account.moderator;
+                    status.banned = account.banned;
+                }
+            }
+        }
+        status
+    }
+
+    /// Makes the key, joins, signs in. A second call while one runs waits, then
+    /// finds the key and only signs in.
+    pub(crate) fn join(&self) -> Outcome<HubStatus> {
+        self.require()?;
+        let _one_at_a_time = Self::lock(&self.join);
+        let (identity, created) = match identity::load(&self.base) {
+            identity::Loaded::Ready(identity) => (identity, false),
+            identity::Loaded::Unreadable => return Err(HubError::Unreadable),
+            identity::Loaded::Missing => (identity::create(&self.base).map_err(local_error)?, true),
+        };
+        if created && let Err(error) = self.client.join(&identity.public_key_b64()) {
+            // Never reached the hub as an account: no key is left to be mistaken for one.
+            let _ = identity::forget(&self.base);
+            return Err(error);
+        }
+        let account = self.client.sign_in()?;
+        self.remember(Some(account));
+        Ok(self.status())
+    }
+
+    /// Signs in, and sends the profile when something is due: a sharing change
+    /// that never arrived, or playtime not yet sent today (UTC).
+    pub(crate) fn open(&self) -> Outcome<HubStatus> {
+        self.open_on(&local::utc_today())
+    }
+
+    fn open_on(&self, today: &str) -> Outcome<HubStatus> {
+        self.ensure_joined()?;
+        let account = self.client.sign_in()?;
+        self.remember(Some(account));
+        let _guard = Self::lock(&self.local);
+        let mut local = local::load(&self.base);
+        let playtime_due = local.share_playtime && local.playtime_sent_on.as_deref() != Some(today);
+        if local.pending || playtime_due {
+            self.push_profile(&mut local, today)?;
+        }
+        Ok(self.status())
+    }
+
+    /// Sends exactly what is shared now; what isn't shared goes as null, which
+    /// deletes it on the server.
+    fn push_profile(&self, local: &mut local::Local, today: &str) -> Outcome<()> {
+        let hardware = if local.share_hardware { (self.detect)().map(run_post::clean_hardware) } else { None };
+        let hours = local.share_playtime.then(|| playtime::total_seconds(&self.base) / 3600);
+        let body = json!({ "hardware": hardware, "playtimeHours": hours, "showRuns": local.share_runs });
+        self.client.call(Method::PUT, "/v1/me/profile", Some(body))?;
+        local.pending = false;
+        local.playtime_sent_on = hours.map(|_| today.to_owned());
+        local::save(&self.base, local).map_err(local_error)
+    }
+
+    /// Saves the choices, then tells the hub (when joined).
+    pub(crate) fn set_sharing(&self, hardware: bool, playtime: bool, runs: bool) -> Outcome<HubStatus> {
+        self.require()?;
+        {
+            let _guard = Self::lock(&self.local);
+            let mut local = local::load(&self.base);
+            local.share_hardware = hardware;
+            local.share_playtime = playtime;
+            local.share_runs = runs;
+            local.pending = true;
+            local::save(&self.base, &local).map_err(local_error)?;
+            if matches!(identity::load(&self.base), identity::Loaded::Ready(_)) {
+                self.push_profile(&mut local, &local::utc_today())?;
+            }
+        }
+        Ok(self.status())
+    }
+
+    pub(crate) fn profile(&self, name: &str) -> Outcome<Value> {
+        self.ensure_joined()?;
+        let plain = !name.is_empty() && name.len() <= 40 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        if !plain {
+            return Err(HubError::Local { reason: "That is not a hub name.".into() });
+        }
+        self.client.call(Method::GET, &format!("/v1/profile/{name}"), None)
+    }
+
+    pub(crate) fn runs(&self, query: &RunsQuery) -> Outcome<Value> {
+        self.ensure_joined()?;
+        let mut params: Vec<(&str, String)> = [
+            ("track", &query.track),
+            ("virage", &query.virage),
+            ("vendor", &query.vendor),
+            ("gpu", &query.gpu),
+            ("launcher", &query.launcher),
+            ("resolution", &query.resolution),
+            ("sort", &query.sort),
+        ]
+        .into_iter()
+        .filter_map(|(name, value)| value.as_ref().filter(|v| !v.is_empty()).map(|v| (name, v.clone())))
+        .collect();
+        if let Some(page) = query.page {
+            params.push(("page", page.to_string()));
+        }
+        self.client.call_public(Method::GET, &with_query("/v1/runs", &params), None)
+    }
+
+    /// Builds the post from the saved run (nothing detected now), then sends it.
+    pub(crate) fn post_run(&self, id: &str) -> Outcome<Value> {
+        self.ensure_joined()?;
+        let entry = crate::benchmark::load_entry(&self.base, id).map_err(local_error)?;
+        let body = run_post::build(&entry).map_err(local_error)?;
+        self.client.call(Method::POST, "/v1/runs", Some(body))
+    }
+
+    pub(crate) fn delete_run(&self, id: i64) -> Outcome<()> {
+        self.ensure_joined()?;
+        self.client.call(Method::DELETE, &format!("/v1/runs/{}", row_id(id)?), None).map(|_| ())
+    }
+
+    pub(crate) fn leaderboard(&self, kind: &str, group: Option<&str>) -> Outcome<Value> {
+        self.ensure_joined()?;
+        if !["fastest", "groups", "playtime", "runs"].contains(&kind) {
+            return Err(HubError::Local { reason: "Unknown leaderboard.".into() });
+        }
+        let mut params = Vec::new();
+        if kind == "fastest" {
+            let group = group.filter(|group| !group.is_empty());
+            params.push(("group", group.ok_or_else(|| HubError::Local { reason: "Pick a group first.".into() })?.to_owned()));
+        }
+        self.client.call_public(Method::GET, &with_query(&format!("/v1/leaderboards/{kind}"), &params), None)
+    }
+
+    pub(crate) fn rename(&self) -> Outcome<HubStatus> {
+        self.ensure_joined()?;
+        let reply = self.client.call(Method::POST, "/v1/me/rename", None)?;
+        if let (Some(name), Some(mut account)) = (reply["name"].as_str(), self.client.account()) {
+            account.name = name.to_owned();
+            self.client.set_account(account.clone());
+            self.remember(Some(account));
+        }
+        Ok(self.status())
+    }
+
+    /// Server first; only when that worked is the key forgotten.
+    pub(crate) fn delete_account(&self) -> Outcome<()> {
+        self.ensure_joined()?;
+        let _one_at_a_time = Self::lock(&self.join);
+        self.client.call(Method::DELETE, "/v1/me", None)?;
+        identity::forget(&self.base).map_err(local_error)?;
+        self.client.drop_session();
+        let _guard = Self::lock(&self.local);
+        local::reset(&self.base).map_err(local_error)
+    }
+
+    pub(crate) fn export_key(&self, to: &Path) -> Outcome<()> {
+        self.ensure_joined()?;
+        identity::export(&self.base, to).map_err(local_error)
+    }
+
+    pub(crate) fn import_key(&self, from: &Path) -> Outcome<HubStatus> {
+        self.require()?;
+        let _one_at_a_time = Self::lock(&self.join);
+        identity::import(&self.base, from).map_err(local_error)?;
+        self.client.drop_session();
+        self.remember(None);
+        Ok(self.status())
+    }
+
+    pub(crate) fn copy_id(&self) -> Outcome<String> {
+        Ok(self.ensure_joined()?.public_key_b64())
+    }
+
+    pub(crate) fn mod_reports(&self) -> Outcome<Value> {
+        self.ensure_joined()?;
+        self.client.call(Method::GET, "/v1/mod/reports", None)
+    }
+
+    pub(crate) fn mod_close_report(&self, id: i64) -> Outcome<()> {
+        self.ensure_joined()?;
+        self.client.call(Method::POST, &format!("/v1/mod/reports/{}/close", row_id(id)?), None).map(|_| ())
+    }
+
+    pub(crate) fn mod_hide_run(&self, id: i64, hidden: bool) -> Outcome<()> {
+        self.ensure_joined()?;
+        let path = format!("/v1/mod/runs/{}/hide", row_id(id)?);
+        self.client.call(Method::POST, &path, Some(json!({ "hidden": hidden }))).map(|_| ())
+    }
+}
+
+fn local_error(error: anyhow::Error) -> HubError {
+    HubError::Local { reason: format!("{error:#}") }
+}
+
+fn row_id(id: i64) -> Outcome<i64> {
+    if id >= 0 { Ok(id) } else { Err(HubError::Local { reason: "That is not a valid id.".into() }) }
+}
+
+/// `path` with `params` form-encoded after it.
+fn with_query(path: &str, params: &[(&str, String)]) -> String {
+    let url = reqwest::Url::parse_with_params(&format!("http://hub{path}"), params);
+    match url {
+        Ok(url) => match url.query() {
+            Some(query) => format!("{}?{query}", url.path()),
+            None => url.path().to_owned(),
+        },
+        Err(_) => path.to_owned(),
+    }
+}
+
+fn detect_hardware() -> Option<HardwareFields> {
+    Some(crate::reports::report::hardware_fields(&crate::hardware::detect()))
+}
+
+
+// ---- Tauri commands: thin, on a worker thread, none runs without a hub address ----
+
+async fn run<T: Send + 'static>(
+    hub: std::sync::Arc<Hub>,
+    work: impl FnOnce(&Hub) -> Outcome<T> + Send + 'static,
+) -> Reply<T> {
+    async_runtime::spawn_blocking(move || work(&hub))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn hub_status(state: State<'_, Launcher>) -> Reply<HubStatus> {
+    run(state.hub.clone(), |hub| Ok(hub.status())).await
+}
+
+#[tauri::command]
+pub(crate) async fn hub_join(state: State<'_, Launcher>) -> Reply<HubStatus> {
+    run(state.hub.clone(), Hub::join).await
+}
+
+#[tauri::command]
+pub(crate) async fn hub_open(state: State<'_, Launcher>) -> Reply<HubStatus> {
+    run(state.hub.clone(), Hub::open).await
+}
+
+#[tauri::command]
+pub(crate) async fn hub_set_sharing(state: State<'_, Launcher>, hardware: bool, playtime: bool, runs: bool) -> Reply<HubStatus> {
+    run(state.hub.clone(), move |hub| hub.set_sharing(hardware, playtime, runs)).await
+}
+
+#[tauri::command]
+pub(crate) async fn hub_profile(state: State<'_, Launcher>, name: String) -> Reply<Value> {
+    run(state.hub.clone(), move |hub| hub.profile(&name)).await
+}
+
+#[tauri::command]
+pub(crate) async fn hub_runs(state: State<'_, Launcher>, query: RunsQuery) -> Reply<Value> {
+    run(state.hub.clone(), move |hub| hub.runs(&query)).await
+}
+
+#[tauri::command]
+pub(crate) async fn hub_post_run(state: State<'_, Launcher>, id: String) -> Reply<Value> {
+    run(state.hub.clone(), move |hub| hub.post_run(&id)).await
+}
+
+#[tauri::command]
+pub(crate) async fn hub_delete_run(state: State<'_, Launcher>, id: i64) -> Reply<()> {
+    run(state.hub.clone(), move |hub| hub.delete_run(id)).await
+}
+
+#[tauri::command]
+pub(crate) async fn hub_leaderboard(state: State<'_, Launcher>, kind: String, group: Option<String>) -> Reply<Value> {
+    run(state.hub.clone(), move |hub| hub.leaderboard(&kind, group.as_deref())).await
+}
+
+#[tauri::command]
+pub(crate) async fn hub_rename(state: State<'_, Launcher>) -> Reply<HubStatus> {
+    run(state.hub.clone(), Hub::rename).await
+}
+
+#[tauri::command]
+pub(crate) async fn hub_delete_account(state: State<'_, Launcher>) -> Reply<()> {
+    run(state.hub.clone(), Hub::delete_account).await
+}
+
+#[tauri::command]
+pub(crate) async fn hub_export_key(state: State<'_, Launcher>, path: String) -> Reply<()> {
+    run(state.hub.clone(), move |hub| hub.export_key(Path::new(&path))).await
+}
+
+#[tauri::command]
+pub(crate) async fn hub_import_key(state: State<'_, Launcher>, path: String) -> Reply<HubStatus> {
+    run(state.hub.clone(), move |hub| hub.import_key(Path::new(&path))).await
+}
+
+#[tauri::command]
+pub(crate) async fn hub_copy_id(state: State<'_, Launcher>) -> Reply<String> {
+    run(state.hub.clone(), Hub::copy_id).await
+}
+
+#[tauri::command]
+pub(crate) async fn hub_mod_reports(state: State<'_, Launcher>) -> Reply<Value> {
+    run(state.hub.clone(), Hub::mod_reports).await
+}
+
+#[tauri::command]
+pub(crate) async fn hub_mod_close_report(state: State<'_, Launcher>, id: i64) -> Reply<()> {
+    run(state.hub.clone(), move |hub| hub.mod_close_report(id)).await
+}
+
+#[tauri::command]
+pub(crate) async fn hub_mod_hide_run(state: State<'_, Launcher>, id: i64, hidden: bool) -> Reply<()> {
+    run(state.hub.clone(), move |hub| hub.mod_hide_run(id, hidden)).await
+}
+
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
+    use super::stub::{Recorded, Stub};
     use super::*;
+
+    fn err<T: std::fmt::Debug>(outcome: Outcome<T>) -> HubError {
+        outcome.unwrap_err()
+    }
+
+    fn none() -> Option<HardwareFields> {
+        None
+    }
+
+    fn some_hardware() -> Option<HardwareFields> {
+        serde_json::from_value(json!({
+            "gpu": "NVIDIA GeForce RTX\u{2122} 5070", "gpuVendor": "nvidia", "vramMb": 12288,
+            "cpu": "AMD Ryzen 9 7950X", "logicalCores": 32, "ramGb": 64, "os": "Windows 11 26100",
+        }))
+        .ok()
+    }
+
+    /// A hub that knows everyone.
+    fn answer(request: &Recorded, count: usize) -> (u16, String) {
+        let body = match request.path.as_str() {
+            "/v1/join" => json!({"name": "QuietFalcon-417"}),
+            "/v1/challenge" => json!({"challenge": "1.abc"}),
+            "/v1/session" => json!({"token": format!("t{count}"), "expires": 1, "name": "QuietFalcon-417", "moderator": false, "banned": false}),
+            _ => json!({"ok": true}),
+        };
+        (200, body.to_string())
+    }
+
+    fn hub_at(base: &Path, stub: &Stub) -> Hub {
+        Hub::with(base.to_path_buf(), Some(stub.url.clone()), none)
+    }
+
+    fn joined(base: &Path, stub: &Stub) -> Hub {
+        let hub = hub_at(base, stub);
+        hub.join().unwrap();
+        hub
+    }
 
     #[test]
     fn only_an_https_address_counts() {
@@ -29,5 +498,340 @@ mod tests {
         assert!(!accepts(Some("http://hub.example")));
         assert!(accepts(Some("https://hub.example")));
         assert_eq!(available(), accepts(HUB_URL));
+    }
+
+    #[test]
+    fn not_joined_makes_no_request() {
+        let temp = tempfile::tempdir().unwrap();
+        let stub = Stub::start(answer);
+        let hub = hub_at(temp.path(), &stub);
+        let status = hub.status();
+        assert!(status.available);
+        assert_eq!(status.joined, Joined::No);
+        assert_eq!(err(hub.open()), HubError::NotJoined);
+        assert_eq!(err(hub.profile("QuietFalcon-417")), HubError::NotJoined);
+        assert_eq!(err(hub.runs(&RunsQuery::default())), HubError::NotJoined);
+        assert_eq!(err(hub.post_run("20261228-101500-v0-r1")), HubError::NotJoined);
+        assert_eq!(err(hub.delete_run(1)), HubError::NotJoined);
+        assert_eq!(err(hub.leaderboard("groups", None)), HubError::NotJoined);
+        assert_eq!(err(hub.rename()), HubError::NotJoined);
+        assert_eq!(err(hub.delete_account()), HubError::NotJoined);
+        assert_eq!(err(hub.mod_reports()), HubError::NotJoined);
+        assert_eq!(err(hub.mod_close_report(1)), HubError::NotJoined);
+        assert_eq!(err(hub.mod_hide_run(1, true)), HubError::NotJoined);
+        assert_eq!(err(hub.copy_id()), HubError::NotJoined);
+        assert_eq!(hub.set_sharing(true, true, true).map(|s| s.joined), Ok(Joined::No));
+        assert!(stub.requests().is_empty());
+        assert!(!temp.path().join(identity::FILE).exists());
+    }
+
+    #[test]
+    fn join_creates_key_then_signs_in() {
+        use base64::Engine;
+        use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+        let temp = tempfile::tempdir().unwrap();
+        let stub = Stub::start(answer);
+        let hub = hub_at(temp.path(), &stub);
+        let status = hub.join().unwrap();
+        assert_eq!(status.joined, Joined::Yes);
+        assert_eq!(status.name.as_deref(), Some("QuietFalcon-417"));
+        assert_eq!(stub.lines(), ["POST /v1/join", "POST /v1/challenge", "POST /v1/session"]);
+
+        let requests = stub.requests();
+        let key = serde_json::from_str::<Value>(&requests[0].body).unwrap()["publicKey"].as_str().unwrap().to_owned();
+        assert_eq!(hub.copy_id().unwrap(), key);
+        // The session request proves the key by signing the challenge.
+        let session: Value = serde_json::from_str(&requests[2].body).unwrap();
+        assert_eq!(session["publicKey"], key.as_str());
+        let public = VerifyingKey::from_bytes(&b64.decode(&key).unwrap().try_into().unwrap()).unwrap();
+        let signature = Signature::from_bytes(&b64.decode(session["signature"].as_str().unwrap()).unwrap().try_into().unwrap());
+        public.verify(b"larprtx-hub-signin\n1.abc", &signature).unwrap();
+        // The next status needs no network and knows the name.
+        assert_eq!(hub.status().name.as_deref(), Some("QuietFalcon-417"));
+        let fresh = hub_at(temp.path(), &stub);
+        assert_eq!(fresh.status().name.as_deref(), Some("QuietFalcon-417"));
+        assert_eq!(stub.requests().len(), 3);
+    }
+
+    #[test]
+    fn a_double_click_on_join_sends_one_join() {
+        let temp = tempfile::tempdir().unwrap();
+        let stub = Stub::start(answer);
+        let hub = std::sync::Arc::new(hub_at(temp.path(), &stub));
+        let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let threads: Vec<_> = (0..2)
+            .map(|_| {
+                let (hub, gate) = (hub.clone(), gate.clone());
+                std::thread::spawn(move || {
+                    gate.wait();
+                    hub.join()
+                })
+            })
+            .collect();
+        for thread in threads {
+            assert_eq!(thread.join().unwrap().unwrap().joined, Joined::Yes);
+        }
+        let joins = stub.lines().iter().filter(|line| *line == "POST /v1/join").count();
+        assert_eq!(joins, 1, "{:?}", stub.lines());
+    }
+
+    #[test]
+    fn a_join_that_fails_leaves_no_key_behind() {
+        let temp = tempfile::tempdir().unwrap();
+        let stub = Stub::start(|_, _| (503, json!({"ok": false, "busy": true}).to_string()));
+        let hub = hub_at(temp.path(), &stub);
+        assert_eq!(hub.join(), Err(HubError::Busy));
+        assert_eq!(hub.status().joined, Joined::No);
+        assert!(!temp.path().join(identity::FILE).exists());
+    }
+
+    #[test]
+    fn an_unreadable_key_is_never_replaced_by_join() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join(identity::FILE), "{not json").unwrap();
+        let stub = Stub::start(answer);
+        let hub = hub_at(temp.path(), &stub);
+        assert_eq!(hub.status().joined, Joined::Unreadable);
+        assert_eq!(hub.join(), Err(HubError::Unreadable));
+        assert!(stub.requests().is_empty());
+        assert_eq!(std::fs::read_to_string(temp.path().join(identity::FILE)).unwrap(), "{not json");
+    }
+
+    fn profile_puts(stub: &Stub) -> Vec<Value> {
+        stub.requests()
+            .iter()
+            .filter(|r| r.method == "PUT" && r.path == "/v1/me/profile")
+            .map(|r| serde_json::from_str(&r.body).unwrap())
+            .collect()
+    }
+
+    fn write_playtime(base: &Path, seconds: u64) {
+        let record = json!({"version": 1, "totalSeconds": seconds, "lastSessionSeconds": 0});
+        std::fs::write(base.join("playtime.json"), record.to_string()).unwrap();
+    }
+
+    #[test]
+    fn playtime_is_sent_once_a_day_and_only_when_shared() {
+        let temp = tempfile::tempdir().unwrap();
+        write_playtime(temp.path(), 3 * 3600 + 1800);
+        let stub = Stub::start(answer);
+        let hub = joined(temp.path(), &stub);
+
+        // Not shared: opening the hub sends no profile at all.
+        hub.open_on("2026-12-28").unwrap();
+        assert!(profile_puts(&stub).is_empty());
+
+        // Sharing it sends it right away, whole hours.
+        hub.set_sharing(false, true, false).unwrap();
+        let puts = profile_puts(&stub);
+        assert_eq!(puts, [json!({"hardware": null, "playtimeHours": 3, "showRuns": false})]);
+
+        // Opening again the same UTC day sends nothing more.
+        hub.open_on("2026-12-28").unwrap();
+        hub.open_on("2026-12-28").unwrap();
+        assert_eq!(profile_puts(&stub).len(), 1);
+
+        // The next day it is sent once more, then not again.
+        write_playtime(temp.path(), 5 * 3600);
+        hub.open_on("2026-12-29").unwrap();
+        hub.open_on("2026-12-29").unwrap();
+        let puts = profile_puts(&stub);
+        assert_eq!(puts.len(), 2);
+        assert_eq!(puts[1]["playtimeHours"], 5);
+
+        // Turning it off removes it on the server (null) and stops the daily send.
+        hub.set_sharing(false, false, false).unwrap();
+        assert_eq!(profile_puts(&stub)[2]["playtimeHours"], Value::Null);
+        hub.open_on("2026-12-30").unwrap();
+        assert_eq!(profile_puts(&stub).len(), 3);
+    }
+
+    #[test]
+    fn hardware_is_sent_cleaned_and_only_when_shared() {
+        let temp = tempfile::tempdir().unwrap();
+        let stub = Stub::start(answer);
+        let hub = Hub::with(temp.path().to_path_buf(), Some(stub.url.clone()), some_hardware);
+        hub.join().unwrap();
+        hub.set_sharing(true, false, true).unwrap();
+        hub.set_sharing(false, false, true).unwrap();
+        let puts = profile_puts(&stub);
+        assert_eq!(puts[0]["hardware"]["gpu"], "NVIDIA GeForce RTX 5070");
+        assert_eq!(puts[0]["hardware"]["gpuVendor"], "nvidia");
+        assert_eq!(puts[0]["showRuns"], true);
+        assert_eq!(puts[1]["hardware"], Value::Null);
+    }
+
+    #[test]
+    fn a_sharing_change_that_could_not_be_sent_is_sent_on_open() {
+        let temp = tempfile::tempdir().unwrap();
+        let down = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let flag = down.clone();
+        let stub = Stub::start(move |request, count| {
+            if request.method == "PUT" && flag.load(std::sync::atomic::Ordering::SeqCst) {
+                return (503, json!({"ok": false, "busy": true}).to_string());
+            }
+            answer(request, count)
+        });
+        let hub = joined(temp.path(), &stub);
+        assert_eq!(hub.set_sharing(false, false, true).map(|_| ()), Err(HubError::Busy));
+        assert!(local::load(temp.path()).share_runs);
+        down.store(false, std::sync::atomic::Ordering::SeqCst);
+        hub.open_on("2026-12-28").unwrap();
+        let puts = profile_puts(&stub);
+        assert_eq!(puts.len(), 2);
+        assert_eq!(puts[1]["showRuns"], true);
+        hub.open_on("2026-12-28").unwrap();
+        assert_eq!(profile_puts(&stub).len(), 2);
+    }
+
+    #[test]
+    fn unpostable_run_is_refused_locally() {
+        let temp = tempfile::tempdir().unwrap();
+        let stub = Stub::start(answer);
+        let hub = joined(temp.path(), &stub);
+        let before = stub.requests().len();
+        let entry = run_post::tests::saved(temp.path(), |meta| meta["warmed"] = json!(false));
+        let error = hub.post_run(&entry.id).unwrap_err();
+        assert!(matches!(error, HubError::Local { .. }), "{error:?}");
+        assert!(hub.post_run("no-such-run").is_err());
+        assert_eq!(stub.requests().len(), before);
+    }
+
+    #[test]
+    fn a_postable_run_is_posted_and_a_repeat_says_already_posted() {
+        let temp = tempfile::tempdir().unwrap();
+        let stub = Stub::start(|request, count| {
+            if request.path == "/v1/runs" && request.method == "POST" {
+                return if count < 4 { (200, json!({"ok": true}).to_string()) } else { (409, json!({"ok": false, "reason": "posted"}).to_string()) };
+            }
+            answer(request, count)
+        });
+        let hub = joined(temp.path(), &stub);
+        let entry = run_post::tests::saved(temp.path(), |_| {});
+        hub.post_run(&entry.id).unwrap();
+        let sent = stub.requests().into_iter().find(|r| r.path == "/v1/runs").unwrap();
+        let mut body: Value = serde_json::from_str(&sent.body).unwrap();
+        assert_eq!(body, run_post::build(&entry).unwrap());
+        assert!(body["settings"].get("vsync").is_none());
+        body["x"] = Value::Null;
+        let error = hub.post_run(&entry.id).unwrap_err();
+        assert_eq!(error, HubError::Refused { status: 409, reason: Some("posted".into()) });
+        assert_eq!(error.to_string(), "This was already posted.");
+    }
+
+    #[test]
+    fn rename_delete_and_paths_use_the_workers_routes() {
+        let temp = tempfile::tempdir().unwrap();
+        let stub = Stub::start(|request, count| {
+            if request.path == "/v1/me/rename" {
+                return (200, json!({"name": "BraveOtter-102"}).to_string());
+            }
+            answer(request, count)
+        });
+        let hub = joined(temp.path(), &stub);
+        assert_eq!(hub.rename().unwrap().name.as_deref(), Some("BraveOtter-102"));
+        assert_eq!(hub.status().name.as_deref(), Some("BraveOtter-102"));
+        hub.profile("BraveOtter-102").unwrap();
+        assert!(hub.profile("../x").is_err());
+        hub.runs(&RunsQuery { track: Some("atlantic".into()), gpu: Some("RTX 5070 & co".into()), sort: Some("fps".into()), page: Some(2), ..RunsQuery::default() }).unwrap();
+        hub.delete_run(42).unwrap();
+        hub.leaderboard("fastest", Some("a|b c")).unwrap();
+        assert!(hub.leaderboard("other", None).is_err());
+        assert!(hub.leaderboard("fastest", None).is_err());
+        hub.mod_reports().unwrap();
+        hub.mod_close_report(7).unwrap();
+        hub.mod_hide_run(9, true).unwrap();
+        let lines = stub.lines();
+        for expected in [
+            "POST /v1/me/rename",
+            "GET /v1/profile/BraveOtter-102",
+            "GET /v1/runs?track=atlantic&gpu=RTX+5070+%26+co&sort=fps&page=2",
+            "DELETE /v1/runs/42",
+            "GET /v1/leaderboards/fastest?group=a%7Cb+c",
+            "GET /v1/mod/reports",
+            "POST /v1/mod/reports/7/close",
+            "POST /v1/mod/runs/9/hide",
+        ] {
+            assert!(lines.iter().any(|line| line == expected), "{expected} in {lines:?}");
+        }
+        let hide = stub.requests().into_iter().find(|r| r.path.ends_with("/hide")).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&hide.body).unwrap(), json!({"hidden": true}));
+    }
+
+    #[test]
+    fn deleting_the_account_forgets_the_key_and_local_state() {
+        let temp = tempfile::tempdir().unwrap();
+        let stub = Stub::start(answer);
+        let hub = joined(temp.path(), &stub);
+        hub.set_sharing(false, false, true).unwrap();
+        hub.delete_account().unwrap();
+        assert!(stub.lines().contains(&"DELETE /v1/me".to_owned()));
+        assert!(!temp.path().join(identity::FILE).exists());
+        assert!(!temp.path().join(local::FILE).exists());
+        assert_eq!(hub.status().joined, Joined::No);
+    }
+
+    #[test]
+    fn a_failed_delete_keeps_the_key() {
+        let temp = tempfile::tempdir().unwrap();
+        let stub = Stub::start(|request, count| {
+            if request.method == "DELETE" {
+                return (503, json!({"ok": false, "busy": true}).to_string());
+            }
+            answer(request, count)
+        });
+        let hub = joined(temp.path(), &stub);
+        assert_eq!(hub.delete_account(), Err(HubError::Busy));
+        assert!(temp.path().join(identity::FILE).exists());
+        assert_eq!(hub.status().joined, Joined::Yes);
+    }
+
+    #[test]
+    fn export_then_import_keeps_the_same_account_id() {
+        let temp = tempfile::tempdir().unwrap();
+        let stub = Stub::start(answer);
+        let hub = joined(temp.path(), &stub);
+        let id = hub.copy_id().unwrap();
+        let backup = temp.path().join("backup.json");
+        hub.export_key(&backup).unwrap();
+        hub.delete_account().unwrap();
+        let status = hub.import_key(&backup).unwrap();
+        assert_eq!(status.joined, Joined::Yes);
+        assert_eq!(hub.copy_id().unwrap(), id);
+    }
+
+    #[test]
+    fn no_command_runs_without_a_hub_address() {
+        let temp = tempfile::tempdir().unwrap();
+        let stub = Stub::start(answer);
+        let hubs = [
+            Hub::with(temp.path().to_path_buf(), None, none),
+            // The real constructor in a build without LARPRTX_HUB_URL.
+            Hub::new(temp.path().to_path_buf()),
+        ];
+        for hub in hubs.iter().filter(|hub| hub.url.is_none()) {
+            assert!(!hub.status().available);
+            assert_eq!(hub.status().joined, Joined::No);
+            assert_eq!(err(hub.join()), HubError::Unavailable);
+            assert_eq!(err(hub.open()), HubError::Unavailable);
+            assert_eq!(err(hub.set_sharing(true, true, true)), HubError::Unavailable);
+            assert_eq!(err(hub.profile("QuietFalcon-417")), HubError::Unavailable);
+            assert_eq!(err(hub.runs(&RunsQuery::default())), HubError::Unavailable);
+            assert_eq!(err(hub.post_run("x")), HubError::Unavailable);
+            assert_eq!(err(hub.delete_run(1)), HubError::Unavailable);
+            assert_eq!(err(hub.leaderboard("groups", None)), HubError::Unavailable);
+            assert_eq!(err(hub.rename()), HubError::Unavailable);
+            assert_eq!(err(hub.delete_account()), HubError::Unavailable);
+            assert_eq!(err(hub.export_key(&temp.path().join("b.json"))), HubError::Unavailable);
+            assert_eq!(err(hub.import_key(&temp.path().join("b.json"))), HubError::Unavailable);
+            assert_eq!(err(hub.copy_id()), HubError::Unavailable);
+            assert_eq!(err(hub.mod_reports()), HubError::Unavailable);
+            assert_eq!(err(hub.mod_close_report(1)), HubError::Unavailable);
+            assert_eq!(err(hub.mod_hide_run(1, false)), HubError::Unavailable);
+        }
+        assert!(stub.requests().is_empty());
+        assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0);
     }
 }

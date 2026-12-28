@@ -55,11 +55,13 @@ struct Launcher {
     session: Arc<Mutex<quick_play::Session>>,
     runner: process::Runner,
     benchmark: Arc<benchmark::Control>,
+    hub: Arc<hub::Hub>,
 }
 
 impl Launcher {
     fn new(base: PathBuf) -> Self {
         Self {
+            hub: Arc::new(hub::Hub::new(base.clone())),
             base,
             operations: Arc::default(),
             runtime_batch: Arc::default(),
@@ -1126,6 +1128,23 @@ fn main() {
             load_settings,
             load_vram_observed,
             playtime::playtime_seconds,
+            hub::hub_status,
+            hub::hub_join,
+            hub::hub_open,
+            hub::hub_set_sharing,
+            hub::hub_profile,
+            hub::hub_runs,
+            hub::hub_post_run,
+            hub::hub_delete_run,
+            hub::hub_leaderboard,
+            hub::hub_rename,
+            hub::hub_delete_account,
+            hub::hub_export_key,
+            hub::hub_import_key,
+            hub::hub_copy_id,
+            hub::hub_mod_reports,
+            hub::hub_mod_close_report,
+            hub::hub_mod_hide_run,
             playtime::reset_playtime,
             save_settings,
             load_bindings,
