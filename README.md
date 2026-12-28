@@ -1,35 +1,44 @@
 # LarpRTX
 
-**[⬇ Releases](https://github.com/cixxwastaken/larp-rtx/releases)** · **[💬 Join the LarpRTX community on Fluxer](https://fluxer.gg/pyn9buDF)** · **[🐞 Report a problem](https://github.com/cixxwastaken/larp-rtx/issues)**
-
-> [!IMPORTANT]
-> **LarpRTX 0.5.0 is a new foundation, not just the next version.** From 0.5.0 on, LarpRTX is built on the code base of a popular discontinued project, with LarpRTX's own work carried over on top of it. It has a new launcher, a setup program and in-app updates.
->
-> **Releases 0.1 to 0.4.x are legacy versions.** They were built on the older LarpCity base and get no further updates. They keep working as they are, and their update check points to 0.5.0 without installing it. See [Moving from a legacy release](#moving-from-a-legacy-release).
+**[⬇ Download](https://github.com/cixxwastaken/larp-rtx/releases/latest)** · **[💬 Community on Fluxer](https://fluxer.gg/pyn9buDF)** · **[🐞 Report a problem](https://github.com/cixxwastaken/larp-rtx/issues)**
 
 > [!CAUTION]
 > **Download LarpRTX only from [its GitHub releases](https://github.com/cixxwastaken/larp-rtx/releases).** Check every download against `SHA256SUMS.txt` from the same release before running it.
 
-LarpRTX is a standalone Windows x64 compatibility layer that runs an Xbox Series title natively on Windows. It runs the title from a copy you supply and focuses on real performance gains, broad hardware compatibility and a simple PC setup.
+LarpRTX is built for two things: **running on as much hardware as possible** and **real gains in rendered frames**. NVIDIA RTX is tested, AMD Radeon RDNA 2+ and Linux are experimental, and 8 GB cards are supported. It comes with its own launcher, a setup program, in-app updates and a News tab.
 
-**This repository and its release files contain no original game files, game code, game assets, saves, caches, or proprietary SDK binaries.** Supply your own copy of the Xbox Series title. The project is independent of the game's developer and publisher. The layer uses replacement HLSL written by hand or adapted from the layer's own shader translation output. See `shaders/replace/README.md` in the source tree.
+**This repository and its release files contain no original game files, game code, game assets, saves, caches, or proprietary SDK binaries.** Bring your own copy of the game. The project is independent of the game's developer and publisher. The replacement HLSL in `shaders/replace` is written by hand or adapted from LarpRTX's own shader translation output; see `shaders/replace/README.md`.
+
+## Contents
+
+- [Where LarpRTX is going](#where-larprtx-is-going)
+- [Requirements](#requirements)
+- [Install and update](#install-and-update)
+- [The launcher](#the-launcher): News, performance reports, saves, mods, Linux
+- [Playing](#playing): overlay, controllers, HDR, ultrawide, mouse and keyboard, effects
+- [Upscaling and frame generation](#upscaling-and-frame-generation)
+- [Known issues](#known-issues)
+- [Troubleshooting](#troubleshooting)
+- [Command line](#command-line)
+- [Build from source](#build-from-source)
+- [License and credits](#license-and-credits)
+
+## Where LarpRTX is going
+
+LarpRTX has two goals: **run on as much hardware as possible**, and **get faster in real, rendered frames**.
+
+- **Hardware compatibility.** NVIDIA RTX is the tested setup today. AMD Radeon (RDNA 2 and newer) and Linux (Wine or Proton) are experimental, and are being brought up to the same standard. 8 GB graphics cards are a first-class target, not an afterthought.
+- **Real performance.** Gains are counted in frames the game actually renders. Frame generation stays available as an option, but it is not how LarpRTX measures or chases performance.
+- **Stability before features.** Known issues, such as the [cold-start save message](#known-issues), get fixed before new features land.
+- **Built with the people who play it.** Optional [performance reports](#performance-reports) show which hardware has trouble, and benchmarks come from testers on their own PCs. News, tips and known issues reach the launcher's **News** tab without waiting for an update.
+
+Since 0.5.0, LarpRTX is built on the code base of a popular discontinued project, with LarpRTX's own work carried over on top of it. Releases 0.1 to 0.4.x are legacy versions on the older LarpCity base and get no further updates; see [Moving from a legacy release](#moving-from-a-legacy-release-04x-or-older).
 
 ## Community & support
 
 - Releases and source code: [github.com/cixxwastaken/larp-rtx](https://github.com/cixxwastaken/larp-rtx)
-- Chat, help and news: [the LarpRTX community on Fluxer](https://fluxer.gg/pyn9buDF)
+- Chat, help and news: [the LarpRTX community on Fluxer](https://fluxer.gg/pyn9buDF), and the **News** tab in the launcher
 - Bugs: [GitHub issues](https://github.com/cixxwastaken/larp-rtx/issues). After a crash, the launcher's **Report issue** button fills in the form for you.
-
-## Moving from a legacy release
-
-LarpRTX 0.5.0 is a fresh install. It does not update a 0.4.x folder in place, and a 0.4.x folder cannot update itself to it.
-
-1. Install 0.5.0 with `LarpRTX-Setup.exe`, or extract `larp-rtx-win64.zip` into a **new, empty** folder. Keep your 0.4.x folder until you are happy with 0.5.0.
-2. In the launcher, choose your game folder under **Settings → Launcher → Folders**.
-3. To bring your progress over, open **Saves** in the launcher and import the saves from your 0.4.x install. Your 0.4.x folder is left as it is.
-4. The first start builds a new shader cache, so it takes longer than usual.
-
-The 0.4.x `options.ini` and its update script are not used by 0.5.0: the launcher replaces them.
 
 ## Requirements
 
@@ -37,10 +46,10 @@ The 0.4.x `options.ini` and its update script are not used by 0.5.0: the launche
 - ⚠️ AMD Radeon support is experimental (RDNA 2 or newer). Even high-end GPUs may crash, show missing textures or fail to start. Start with FSR and frame generation off.
 - Selected Radeon RX 7000 cards enable the car glass shader by default. RX 6000, RX 9000 and unrecognized Radeon devices skip it because some drivers hang or crash during compilation. Car windows may appear dark or flicker when it is skipped. Set `LARP_AMD_GLASS_PREPASS=0` before starting the launcher to disable the shader on other Radeon cards.
 - Windows 10 or 11 x64 and an x86-64-v3 CPU with AVX2. For experimental Linux support, see the [Linux guide](linux/README.md).
-- A Direct3D 12 GPU and driver with enhanced barriers, Shader Model 6.6, Resource Binding Tier 3 for direct descriptor indexing, and support for 32-lane waves. Hardware ray tracing requires DXR. The benchmark below used an RTX 3070 and the Series S preset. Other GPUs, drivers, and the Series X preset may behave differently. [Direct3D 12 descriptor indexing requirements](https://microsoft.github.io/DirectX-Specs/d3d/HLSL_SM_6_6_DynamicResources.html#device-capability).
+- A Direct3D 12 GPU and driver with enhanced barriers, Shader Model 6.6, Resource Binding Tier 3 for direct descriptor indexing, and support for 32-lane waves. Hardware ray tracing requires DXR. [Direct3D 12 descriptor indexing requirements](https://microsoft.github.io/DirectX-Specs/d3d/HLSL_SM_6_6_DynamicResources.html#device-capability).
 - On Windows, Microsoft Direct3D 12 Agility SDK 1.620.2 beside the executable. The downloader also offers DLSS, FidelityFX, Streamline, and SDL3 for the features you use.
 
-## Quick start
+## Install and update
 
 For a per-user Windows installation, download `LarpRTX-Setup.exe` and `SHA256SUMS.txt` from the same release. Compare the installer hash using `Get-FileHash -Algorithm SHA256 .\LarpRTX-Setup.exe` before running it. Choose a dedicated LarpRTX folder.
 
@@ -50,17 +59,24 @@ To keep launcher settings beside the executable, create an empty file named `lar
 
 New installations follow the Windows display language. Choose **Settings → Launcher → Language** to switch languages or return to **System Default**. This setting only changes the launcher. The game has its own text and subtitle setting.
 
-With multiple controllers connected, Auto checks for duplicate input from remapping software. This can delay PlayStation buttons and triggers by about 16 ms. Two simultaneous button presses on different controllers can look like a duplicate.
+**Updates:** the launcher finds new releases and installs them from **Settings → Launcher → Version**. Saves, settings and the shader cache are kept. You can also install a newer `LarpRTX-Setup.exe` over your current install.
 
-If a PlayStation controller does not respond, install **SDL3** under **System → Runtimes** and choose **SDL** under **Settings → Controls → PlayStation controller input**. Restart the game. **Native** gives the controller priority and pauses other controllers while it reports input. **Auto** respects your existing environment overrides. Switching input modes keeps your saved trigger and vibration preferences.
+**Go back to an older version** in **Settings → Launcher → Version → Other versions**. Select an eligible stable release from 0.5.0 onward, then confirm **Install and restart**. Legacy releases (0.4.x and earlier) cannot be installed this way. This changes the LarpRTX launcher and runtime together. Game files, saves and caches stay in place. Older launchers may ignore newer settings, so keep a copy of custom settings and shaders. Use **Check for updates** to return to the latest release.
 
-For high polling rates such as 8 kHz, try `LARP_MOUSE_RAW_BATCH=1` to combine queued movement on the dedicated mouse thread. This is off by default.
+### Moving from a legacy release (0.4.x or older)
 
-Set `LARP_HIDE_PAD_CURSOR=1` to hide the pointer on controller input until the mouse moves again. Leave it unset or use `LARP_HIDE_PAD_CURSOR=0` to keep the default behavior. You can also edit `bindings.ini` during play. The game reloads saved changes automatically.
+LarpRTX 0.5 and newer is a fresh install. It does not update a 0.4.x folder in place, and a 0.4.x folder cannot update itself to it.
 
-### GUI launcher
+1. Install the latest release with `LarpRTX-Setup.exe`, or extract `larp-rtx-win64.zip` into a **new, empty** folder. Keep your 0.4.x folder until you are happy with the new version.
+2. In the launcher, choose your game folder under **Settings → Launcher → Folders**.
+3. To bring your progress over, open **Saves** in the launcher and import the saves from your 0.4.x install. Your 0.4.x folder is left as it is.
+4. The first start builds a new shader cache, so it takes longer than usual.
 
-Keep `larp-rtx-launcher.exe` beside `larp-rtx.exe`. The single-window launcher opens with the LarpRTX logo on its startup splash.
+The 0.4.x `options.ini` and its update script are no longer used: the launcher replaces them.
+
+## The launcher
+
+Keep `larp-rtx-launcher.exe` beside `larp-rtx.exe`.
 
 1. Choose your game folder in **Settings → Launcher → Folders**. You can also change the paths for saves, settings and the shader cache there.
 2. The launcher automatically installs missing runtimes recommended for your GPU. Open **System → Runtimes** to install optional components or select **Repair** for files that fail verification. To manage downloads yourself, turn off **Install runtimes automatically** in **Settings → Launcher**.
@@ -71,9 +87,50 @@ If the launcher reports a missing Microsoft Edge WebView2 Runtime, install or re
 
 To watch the opening videos, turn off **Settings → Game → Skip intro videos** before starting the game.
 
-**Go back to an older version** in **Settings → Launcher → Version → Other versions**. Select an eligible stable release from 0.5.0 onward, then confirm **Install and restart**. Legacy releases (0.4.x and earlier) cannot be installed this way. This changes the LarpRTX launcher and runtime together. Game files, saves and caches stay in place. Older launchers may ignore newer settings, so keep a copy of custom settings and shaders. Use **Check for updates** to return to the latest release.
+### News and messages
 
-### In-game settings and performance
+The **News** tab, at the end of the tab row, shows news, tips and known issues from the LarpRTX team, newest first. A dot on the tab means there is something you haven't read. The team can also post a banner, a short note or a one-time message to the launcher without shipping an update.
+
+- The launcher reads one file from this repository when it starts and every few minutes. The request carries no cookies, no launcher version and nothing about you or your PC.
+- Some messages only show on the PCs they matter for, such as a tip for cards with enough video memory. That check happens on your PC, and nothing about it is sent.
+- Links in messages open only on the LarpRTX GitHub, Fluxer, Discord and NVIDIA sites.
+- Popups wait until the game, an install or an update has finished, and corner notes wait until the launcher is on screen. Animations follow your system's reduce-motion setting.
+- **Settings → Launcher → News and messages** turns it all off: no checks, nothing shown.
+
+### Performance reports
+
+Performance reports are **off unless you say yes**. The launcher asks once whether it may send a short report after each play session of 5 minutes or more. **No thanks** is the default, and closing the question counts as no.
+
+- **A report holds** your graphics card, processor, memory and Windows version; the main graphics settings and which frame generation actually ran; how smoothly the game ran (average frame rate, 1% lows and frame times, leaving out time the game was in the background); the peak video memory used; and a random install number, so reports from one PC can be told apart. **Show an example report** shows exactly what your PC would send.
+- **Never sent:** names, folder paths, saves or your list of mods. Your network address is never stored.
+- **Turn it off any time** under **Settings → Launcher → Share performance reports**. Turning it off deletes the install number.
+- Reports are only used to find problems on different hardware. They are private and never published. The launcher reads the game's own log for this, so the game runs exactly the same either way.
+
+### PC recommendations and saves
+
+Open **System → Health → PC recommendations** to check the page file, GPU selection, driver, NVIDIA shader cache profile, hardware-accelerated GPU scheduling, game files, controller remappers, overlays, RAM, disk space and VRAM settings. **Apply all recommended** applies eligible fixes together. Page file and GPU scheduling changes require administrator approval and a restart.
+
+To play with saves from LarpCity or another LarpRTX folder, open **Saves**. **Use this folder** switches to them without copying anything. **Import** copies them, and only while your current folder has no saves.
+
+### Mods
+
+Open **Mods → Folders** in the launcher and select **Open folder**. Copy trusted `.dll` or `.asi` files directly into the `mods` folder beside `larp-rtx.exe`. Return to the launcher to refresh the list. Mods can access your files and run code on your PC.
+
+Use **Mods → New profile** to start with all switches off. Enable the mods you want and their loaders. Luau scripts need both VISE and the `vise-luau.asi` plugin. Select a profile to restore its native mods, VISE loader, plugins and scripts. Changes save automatically. A new file added to an existing mod folder starts in the active profile. Enable it in other profiles as needed. A newly selected folder or newly installed loader keeps its live switches until you save a selection for it. The folders and mod data are shared. Local selections stay in `mod-profiles.json` when an older launcher saves its settings. After an interrupted switch, use **Restore mod profile** before switching again. Deleting a profile returns to **Default** and keeps the files.
+
+Close the game before switching mods on or off. The next launch uses the enabled files. Check **System → Logs** for load errors. The optional extra folder is searched first. Duplicate names can be skipped, and ViceHook manages nearby ASI files.
+
+**Native mods** and **VISE** are separate. Disabling native mods leaves VISE active. If VISE is installed, manage its loader, plugins and scripts in its own section. Luau scripts need `vise-luau.asi`. The launcher leaves conflicting files alone.
+
+For command-line use, `LARP_MODS_DIR` adds a search folder and `LARP_NO_MODS=1` disables native mods. Native loading is based on LarpCity.
+
+### Linux
+
+Windows and Linux use the same Tauri launcher. On Linux, install GTK 3 and WebKitGTK 4.1, extract `larp-rtx-linux-x86_64.tar.gz` on a Linux filesystem and run `./larp-rtx-launcher` inside the extracted `larp-rtx` directory. In **System**, choose Proton with umu or an initialized Wine prefix for the Windows runtime, then select **Check setup**. Linux support is experimental. See the [Linux guide](linux/README.md) for dependencies, manual updates and command-line helpers.
+
+## Playing
+
+### In-game overlay and settings
 
 - **F9** is the default performance overlay key. It cycles through the compact overlay, the full overlay and off. Both show the running LarpRTX version, FPS and frame time. The full view plots the last 120 frames and marks hitches with a dot and their duration.
 - **F10** opens **Graphics**, **Display**, **Controls**, **Key bindings**, **DualSense**, **Controller** and **Advanced**. Click a tab, scroll the list and drag sliders, or use Tab and the arrow keys. On a controller, use the shoulder buttons and D-pad. The info panel shows when each change takes effect. Set the resolution in the launcher before starting the game.
@@ -96,6 +153,16 @@ Find these settings under **F10 → Display → Overlays**. The launcher also of
 - **Overlay opacity** sets the background of the performance overlay, settings menu and notices from 40% to 100% (default 80%). `LARP_OVERLAY_OPACITY` overrides `overlay_opacity`. Both percentage overrides accept `85`, `85%` or `0.85`. F10 saves these choices in `settings.ini`.
 - Open **F10 → Display → Performance alerts** to change the default **Auto** mode. Press **F11** during a warning to dismiss alerts until you restart the game. **Always** shows what limits FPS at the top of the screen. In this mode, **F11** hides or shows the bar. Choose **Off** to stop alerts.
 
+### Controllers
+
+With multiple controllers connected, Auto checks for duplicate input from remapping software. This can delay PlayStation buttons and triggers by about 16 ms. Two simultaneous button presses on different controllers can look like a duplicate.
+
+If a PlayStation controller does not respond, install **SDL3** under **System → Runtimes** and choose **SDL** under **Settings → Controls → PlayStation controller input**. Restart the game. **Native** gives the controller priority and pauses other controllers while it reports input. **Auto** respects your existing environment overrides. Switching input modes keeps your saved trigger and vibration preferences.
+
+For high polling rates such as 8 kHz, try `LARP_MOUSE_RAW_BATCH=1` to combine queued movement on the dedicated mouse thread. This is off by default.
+
+Set `LARP_HIDE_PAD_CURSOR=1` to hide the pointer on controller input until the mouse moves again. Leave it unset or use `LARP_HIDE_PAD_CURSOR=0` to keep the default behavior. You can also edit `bindings.ini` during play. The game reloads saved changes automatically.
+
 ### First-person camera
 
 On game version 1.0.2.1, turn on **First-person view** under **F10 → Display → Camera** or **Settings → Game → Camera** in the launcher. **F7** switches views. **First-person field of view** sets the horizontal angle at 16:9 from 70° to 120°. Zoom and camera effects can change the visible angle. Use **Reset to default** in F10 to restore the original angle.
@@ -110,73 +177,6 @@ Turn on HDR in Windows, enable **HDR** in **Settings → Display**, then restart
 - **HUD brightness** (`hdr_paper_white`) sets the brightness of the HUD, menus and overlays. Choose 80, 100, 120, 150 (default), 180, 203, 250, 300, 400 or 500 nits. Direct `larp-rtx.exe` launches also accept `LARP_HDR_PAPER_WHITE` from 80 to 500. The launcher clears this variable, so use the slider when launching from there.
 
 If the picture starts dim, change **Picture brightness** under **F10 → Display** and change it back. The game normally gets a one-frame black level adjustment shortly after the world appears to refresh its HDR settings. Set `LARP_HDR_REFRESH=0` to disable this startup workaround for troubleshooting.
-
-### Linux launcher
-
-Windows and Linux use the same Tauri launcher. On Linux, install GTK 3 and WebKitGTK 4.1, extract `larp-rtx-linux-x86_64.tar.gz` on a Linux filesystem and run `./larp-rtx-launcher` inside the extracted `larp-rtx` directory. In **System**, choose Proton with umu or an initialized Wine prefix for the Windows runtime, then select **Check setup**. Linux support is experimental. See the [Linux guide](linux/README.md) for dependencies, manual updates and command-line helpers.
-
-### Command line
-
-Open PowerShell in the extracted folder. This example downloads the Direct3D runtime, DLSS, Streamline, MFG-Unlocker (for RTX 20/30/40 DLSS Frame Generation), FidelityFX, and SDL3. Use `-Components D3D12` for the Direct3D runtime alone. The downloader verifies pinned SHA-256 digests and saves upstream license terms beside them.
-
-```powershell
-.\scripts\get-runtimes.ps1 -Components D3D12,DLSS,Streamline,MFG,FSR,SDL3
-$env:LARP_DLSS_PATH = Join-Path $PWD.Path 'dlss'
-$env:LARP_STREAMLINE_DIR = Join-Path $PWD.Path 'streamline'
-$env:LARP_MFG_UNLOCKER = Join-Path $PWD.Path 'mfg\MFGUnlocker.dll'
-$env:LARP_FSR_PATH = Join-Path $PWD.Path 'fsr'
-$env:LARP_RESOLUTION = '1920x1080'
-$env:LARP_FRAME_RATE = '60'
-.\larp-rtx.exe run 'F:\Games\Xbox Series Title\game_scarlett_master.exe' --execute --console series-s
-```
-
-Run `.\larp-rtx.exe config` to see the active data and cache paths. On Windows they default to `%LOCALAPPDATA%\larp\data` and `%LOCALAPPDATA%\larp\cache`. If a `data` or `cache` folder already exists beside `larp-rtx.exe`, as in a portable installation, that folder is used instead, and the launcher picks it up on first run too. Set `LARP_DATA_DIR` and `LARP_CACHE_DIR` to use other locations outside the source checkout.
-
-### DLSS 5 Neural Rendering
-
-Neural Rendering is experimental and off by default. It requires native Windows, an active upscaler and a current NVIDIA driver. Install the model under **System → Runtimes**. GeForce RTX 50 and recognized RTX PRO Blackwell workstation and laptop GPUs require a signed NVIDIA model and confirmation from NGX. GeForce RTX 20/30/40 and recognized RTX A-series and RTX Ada workstation and laptop GPUs prefer the signed model and can use the SHA-256-verified openNR fallback with driver 610.88 or newer. A model number alone, such as RTX 5000, does not identify the architecture.
-
-### Native DLSS Frame Generation on RTX 20/30/40/50 (Built-in MFG-Unlocker)
-
-On NVIDIA RTX GPUs (including RTX 20/30/40 series), the launcher integrates [Universal MFG-Unlocker v1.7.3](https://github.com/dashdogy/MFG-Unlocker) directly alongside NVIDIA Streamline so you get **native DLSS Frame Generation (2×–4×) + NVIDIA Reflex** with much higher visual quality than FSR Frame Generation:
-
-```ini
-upscaler = dlss
-upscaler_mode = quality
-frame_generator = dlss
-frame_generation = 2x
-reflex = on
-```
-
-Game Default (TAAU) uses the game’s own upscaler. At 1920×1080 it renders at 1280×720. Existing `upscaler = off` settings keep this behavior.
-
-`upscaler_mode` takes `native` (DLAA with DLSS), `ultra quality`, `quality`, `balanced`, `performance` or `ultra performance`.
-
-For Series S DLAA, select an output resolution up to 2560×1440, then choose DLSS and Native / DLAA. Auto works if it selects DLSS. Native mode is experimental on Series S and falls back to Quality if the memory checks fail.
-
-With DLSS, FSR or XeSS, Auto selects Quality on Series S and Performance on Series X. Scaled render sizes round to whole 16-pixel tiles to keep reflection buffers aligned: at 1920×1080, Quality renders at 1280×720 and Performance renders at 960×544 on either profile (1920×1088 for Series X Performance at 3840×2160). DLAA uses the exact output resolution. The launcher shows the expected input size beside each mode. Open the performance overlay to see the game’s actual render and output sizes. Use **DLSS SR preset** for Super Resolution or **DLSS RR preset** when Ray Reconstruction is enabled.
-
-**XeSS frame generation** requires **Intel XeSS** from **System → Runtimes**. In **Settings → Graphics**, set **Frame generation** to **2x**, then select **XeSS** under **Frame generation type** on NVIDIA or AMD. Restart the game. You can keep DLSS as your upscaler. This selects Intel’s swap chain and skips MFG Unlocker. It does not load a separate XeSS engine from an external SM86 pack.
-
-FSR is also available for both upscaler and frame generator (`frame_generator = fsr`, `frame_generation = 2x`). The benchmark figures below count native rendered frames with frame generation disabled.
-
-### PC recommendations and save imports
-
-Open **System → Health → PC recommendations** to check the page file, GPU selection, driver, NVIDIA shader cache profile, hardware-accelerated GPU scheduling, game files, controller remappers, overlays, RAM, disk space and VRAM settings. **Apply all recommended** applies eligible fixes together. Page file and GPU scheduling changes require administrator approval and a restart.
-
-To play with saves from LarpCity or another LarpRTX folder, open **Saves**. **Use this folder** switches to them without copying anything. **Import** copies them, and only while your current folder has no saves.
-
-### Mods
-
-Open **Mods → Folders** in the launcher and select **Open folder**. Copy trusted `.dll` or `.asi` files directly into the `mods` folder beside `larp-rtx.exe`. Return to the launcher to refresh the list. Mods can access your files and run code on your PC.
-
-Use **Mods → New profile** to start with all switches off. Enable the mods you want and their loaders. Luau scripts need both VISE and the `vise-luau.asi` plugin. Select a profile to restore its native mods, VISE loader, plugins and scripts. Changes save automatically. A new file added to an existing mod folder starts in the active profile. Enable it in other profiles as needed. A newly selected folder or newly installed loader keeps its live switches until you save a selection for it. The folders and mod data are shared. Local selections stay in `mod-profiles.json` when an older launcher saves its settings. After an interrupted switch, use **Restore mod profile** before switching again. Deleting a profile returns to **Default** and keeps the files.
-
-Close the game before switching mods on or off. The next launch uses the enabled files. Check **System → Logs** for load errors. The optional extra folder is searched first. Duplicate names can be skipped, and ViceHook manages nearby ASI files.
-
-**Native mods** and **VISE** are separate. Disabling native mods leaves VISE active. If VISE is installed, manage its loader, plugins and scripts in its own section. Luau scripts need `vise-luau.asi`. The launcher leaves conflicting files alone.
-
-For command-line use, `LARP_MODS_DIR` adds a search folder and `LARP_NO_MODS=1` disables native mods. Native loading is based on LarpCity.
 
 ### Ultrawide (built-in VI-Ultrawide)
 
@@ -260,64 +260,49 @@ Find these settings under **Settings → Graphics → Effects** in the launcher 
 
 The five effects below **Motion blur** are experimental and default to **On**.
 
-## Performance
+## Upscaling and frame generation
 
-Measured on an **RTX 3070 8 GB** + **Ryzen 5 7600 (6C/12T)**, Xbox Series S preset, **1920×1080**, **DLSS Quality (Preset K)**, **Hardware Ray Tracing ON**, **Native / Frame Generation OFF**, 8 subrender workers, warm caches:
+Choose the upscaler (DLSS, FSR, XeSS or Game Default) and its mode in **Settings → Graphics**, or set `upscaler` and `upscaler_mode` in `settings.ini`.
 
-### LarpRTX v0.4.0 vs LarpCity `v1.2.6-rc.2` (Back-to-Back Warm Runs, `-NoCardTimes`)
+Game Default (TAAU) uses the game’s own upscaler. At 1920×1080 it renders at 1280×720. Existing `upscaler = off` settings keep this behavior.
 
-| Benchmark | **LarpRTX v0.4.0** | LarpCity `v1.2.6-rc.2` (`06c7b857`) | Gain |
-| --- | ---: | ---: | ---: |
-| **City — Median (120 s open world)** | **`30.4 fps`** (`33.0 ms`) | `25.4 fps` (`39.4 ms`) | **+19.7%** (`+5.0 fps` / `-6.4 ms`) |
-| **City — Matched Draws (`8.4k–9.1k`)** | **`29.8 fps`** | `26.0 fps` | **+14.6%** (`+3.8 fps`) |
-| **City — 1% Low (p99 frametime)** | **`23.4 fps`** (`42.8 ms`) | `20.4 fps` (`49.1 ms`) | **+14.7%** (`+3.0 fps`) |
-| **City — CPU Frame Prep** | **`3.9 ms`** | `6.3 ms` | **-38.1%** (`-2.4 ms`) |
-| **Prologue — Median (best of 2 `rc.2`)** | **`47.0 fps`** | `43.2 fps` | **+8.8%** (`+3.8 fps`) |
-| **Prologue — 1% Low (p99 frametime)** | **`36.2 fps`** | `33.0 fps` | **+9.7%** (`+3.2 fps`) |
-| **Prologue — Peak VRAM** | **`6,122 MB`** | `6,414 MB` | **-292 MB** |
+`upscaler_mode` takes `native` (DLAA with DLSS), `ultra quality`, `quality`, `balanced`, `performance` or `ultra performance`.
 
-### Deterministic Prologue Cutscene (Historical Progression, `-NoCardTimes`)
+For Series S DLAA, select an output resolution up to 2560×1440, then choose DLSS and Native / DLAA. Auto works if it selects DLSS. Native mode is experimental on Series S and falls back to Quality if the memory checks fail.
 
-| Metric / Draw Band | Original `cnf` v2 (`ce75e9b`) | **LarpRTX v0.2.2** | **LarpRTX v0.3.0 (Fat LTO + PGO)** | Gain vs `cnf` v2 |
-| --- | --- | --- | --- | --- |
-| **Overall Median FPS** | `40.20 fps` (`25.60 ms`) | `49.70 fps` (`20.10 ms`) | **`49.70 fps`** (`20.10 ms`) | **+23.6%** (`-5.50 ms`) |
-| **Overall Mean FPS** | `36.34 fps` | `45.59 fps` | **`47.11 fps`** | **+29.6%** |
-| **500–2000 draws** (interior / close-ups) | `43.80 fps` (`23.90 ms`) | `52.50 fps` (`19.10 ms`) | **`55.20 fps`** (`18.10 ms`) | **+26.0%** (`-5.80 ms`) |
-| **3000–4500 draws** (heavy outdoor / water) | `27.60 fps` (`36.20 ms`) | `35.90 fps` (`27.80 ms`) | **`38.60 fps`** | **+39.9%** |
-| **4500–7000 draws** (peak complexity) | `31.50 fps` (`31.70 ms`) | `35.90 fps` (`27.80 ms`) | **`36.90 fps`** | **+17.1%** |
-| **Time to World Entry** | `60.5 s` | `52.4 s` | **`42.4 s`** | **-29.9%** (`-18.1 s`) |
-| **Peak VRAM** | `7511 MB` | `7428 MB` | **`6415 MB`** | **-1096 MB** |
+With DLSS, FSR or XeSS, Auto selects Quality on Series S and Performance on Series X. Scaled render sizes round to whole 16-pixel tiles to keep reflection buffers aligned: at 1920×1080, Quality renders at 1280×720 and Performance renders at 960×544 on either profile (1920×1088 for Series X Performance at 3840×2160). DLAA uses the exact output resolution. The launcher shows the expected input size beside each mode. Open the performance overlay to see the game’s actual render and output sizes. Use **DLSS SR preset** for Super Resolution or **DLSS RR preset** when Ray Reconstruction is enabled.
 
-### Apples-to-Apples Same-Path `v0.2.2` → `v0.3.0` Progression (`LARP_CARD_TIMES=1`, `-Fast`)
+### DLSS 5 Neural Rendering
 
-| Build (same binary path & warm cache) | Overall Median | Mean | 1% Low | CPU Prep Median | `500–2000` draws | `3000–4500` draws |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **LarpRTX v0.2.2** baseline | `38.70 fps` (`26.00 ms`) | `39.67 fps` | `25.40 fps` | `6.20 ms` | `49.50 fps` (`22.00 ms`) | `30.20 fps` |
-| **LarpRTX v0.3.0 (Fat LTO + PGO)** | **`50.00 fps`** (`20.00 ms`) | **`47.14 fps`** | **`33.40 fps`** | **`3.00 ms`** | **`55.70 fps`** (`18.40 ms`) | **`37.60 fps`** |
-| **Net `v0.3.0` Gain vs `v0.2.2`** | **+11.30 FPS (+29.2%)** | **+7.47 FPS** | **+8.00 FPS (+31.5%)** | **-3.20 ms (>2×)** | **+6.20 FPS (-3.60 ms)** | **+7.40 FPS (+24.5%)** |
+Neural Rendering is experimental and off by default. It requires native Windows, an active upscaler and a current NVIDIA driver. Install the model under **System → Runtimes**. GeForce RTX 50 and recognized RTX PRO Blackwell workstation and laptop GPUs require a signed NVIDIA model and confirmation from NGX. GeForce RTX 20/30/40 and recognized RTX A-series and RTX Ada workstation and laptop GPUs prefer the signed model and can use the SHA-256-verified openNR fallback with driver 610.88 or newer. A model number alone, such as RTX 5000, does not identify the architecture.
 
-### Open-World City Stress Test (`v0.3.0`, 15 s warmup + 120 s measurement, `-NoCardTimes`, 7000+ draws)
+### Frame generation
 
-- **Overall:** **`33.00 fps` median** (`30.30 ms`), **`32.96 fps` mean**, **`48.4 s` world entry**, **`5867 MB` peak VRAM** (with NVIDIA DXCache trimmer reclaiming up to **~3.0 GB** of system RAM working set and `sendprep` gaining up to **1.29 ms/frame** of CPU/GPU overlap).
-- **By draw band:** `3000–4500`: **`37.70 fps`** · `4500–7000`: **`33.10 fps`** · `7000+`: **`32.00 fps`** (`31.30 ms`).
+Frame generation is optional. On NVIDIA RTX GPUs, including RTX 20/30/40, the launcher can use [Universal MFG-Unlocker v1.7.3](https://github.com/dashdogy/MFG-Unlocker) with NVIDIA Streamline for DLSS Frame Generation (2× to 4×) with NVIDIA Reflex. In `settings.ini`:
 
-In addition to Sprints 1–8 (which cut D3D12 command-list submissions from **152.5 to 78 lists/frame** and stripped >28,000 static DXIL instructions while keeping bit-exact unfused `SV_Position` invariance), `v0.3.0` adds Fat LTO + Prologue/City PGO (`x86-64-v3`), `RaytraceVBuffer` release-counter removal & `RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES` across 81 compute RT shaders, VRAM `LiveSlab` + `PREFER_FAST_TRACE` DXR acceleration, lock-free descriptor & region hot paths, 8 GB VRAM size-segregated heaps + `ownedslab` + `placeline`, split `sendprep` submissions, the complete **Gimzzy v3.0.0** audio-crackling and RAM/VRAM leak fix pack, and `larp-shader` exact mesh output counts & native f16/interp fixes. See the [changelog](CHANGELOG.md) for full details.
-
-### Offline shader prewarming
-
-To pre-translate shaders into the active `LARP_CACHE_DIR\shaders` cache before launching (also integrated into the GUI launcher):
-
-```powershell
-.\larp-rtx.exe prepare-shaders 'F:\Games\Xbox Series Title' --pipelines
+```ini
+upscaler = dlss
+upscaler_mode = quality
+frame_generator = dlss
+frame_generation = 2x
+reflex = on
 ```
 
-Choose **Settings → Advanced → Shader preparation**. **Full** is the launcher default. **Balanced** prepares compute shaders and graphics shaders used in previous draws. **Fast** translates shaders without preparing pipelines. On the command line, use `--prepare-mode full`, `--prepare-mode balanced` or `--prepare-mode fast`. The CLI defaults to Fast. The existing `--pipelines` flag selects Full and cannot be combined with `--prepare-mode`.
+**XeSS frame generation** requires **Intel XeSS** from **System → Runtimes**. In **Settings → Graphics**, set **Frame generation** to **2x**, then select **XeSS** under **Frame generation type** on NVIDIA or AMD. Restart the game. You can keep DLSS as your upscaler. This selects Intel’s swap chain and skips MFG Unlocker. It does not load a separate XeSS engine from an external SM86 pack.
 
-## Diagnosing long frames
+FSR is also available for both upscaler and frame generator (`frame_generator = fsr`, `frame_generation = 2x`).
+
+## Known issues
+
+- **"Couldn't load save" on a cold start.** Don't panic: your save isn't corrupted. When a load fails, nothing is written to your save files, and the same files load fine on the next try. It is a timing problem, most often on the first launch after the PC or game hasn't run for a while. Close the game and start it again until the save loads, usually on the first or second retry. A proper fix is in progress.
+- **AMD Radeon** is experimental: see [Requirements](#requirements).
+- Check the launcher's **News** tab for the latest known issues.
+
+## Troubleshooting
 
 For a repeatable GPU crash, enable **Settings → Advanced → GPU crash diagnostics** before launching again. This adds diagnostic overhead. Turn it off after collecting the log. After a graphics failure the launcher records lighter details by itself (`LARP_D3D12_DRED=hw`) until three runs have ended cleanly; **Crash details after a graphics failure** in the same place turns that off. Command-line users can set `LARP_D3D12_DRED=hw` for hardware breadcrumbs on supported devices. A value you set yourself always wins over both launcher settings.
 
-Keep the shader cache when updating. Upgrading to v0.7.7 requires one shader rebuild. Future updates can reuse unchanged translations when your GPU profile and settings match the verified shader table. The first launch can take longer while LarpRTX refreshes the pipeline manifest. It loads previously used pipelines and shadow casters while there is enough free RAM and Windows commit space.
+Keep the shader cache when updating. Updates reuse unchanged translations when your GPU profile and settings match the verified shader table. The first launch can take longer while LarpRTX refreshes the pipeline manifest. It loads previously used pipelines and shadow casters while there is enough free RAM and Windows commit space.
 
 The log reports frame intervals of 65 ms or more after startup. Search for `hitch: frame interval` and `DLSS frame generation: paused`. Times are in milliseconds. The preparation, wait and presentation counters can overlap, so adding them can overstate the delay.
 
@@ -352,7 +337,7 @@ Optional environment variables for troubleshooting are listed below. Restart the
 | `LARP_BG_ECORES=0` | Disable background efficiency-core placement on hybrid CPUs. |
 | `LARP_ADAPTIVE_MIP_LIMITS=1` | Experimental. Allow up to four times as many texture requests per frame after two slow frames. Keeps the game's page budget and returns to normal under RAM or VRAM pressure. Off by default. |
 | `LARP_IN_WORLD_PIPELINE_WORKERS=2` | Limit pipeline workers after startup to two, capped by the startup worker count. |
-| `LARP_D3D12_BG_MODE=no-work` | For [NVIDIA crash #1176](https://github.com/skuza-oss/vodka/issues/1176) on Windows with Developer Mode already enabled, set this before starting the launcher. After startup pipelines drain, look for `D3D12 background processing mode applied` in the log. This stops new D3D12 background shader recompiles and may reduce performance. Remove the variable and restart the launcher to undo it. |
+| `LARP_D3D12_BG_MODE=no-work` | For a known NVIDIA driver crash on Windows with Developer Mode already enabled, set this before starting the launcher. After startup pipelines drain, look for `D3D12 background processing mode applied` in the log. This stops new D3D12 background shader recompiles and may reduce performance. Remove the variable and restart the launcher to undo it. |
 | `LARP_LAZY_PIPELINES=1` | Skip replay of the full pipeline list. Compute, bake, cull and previously used graphics pipelines still load at startup. Leave Lazy Pipeline Compilation off for the smoothest first visit to a scene. |
 | `LARP_PIPELINE_BANNER=startup` | Show compilation progress only during startup. The launcher's hide option still takes precedence. |
 | `LARP_KEEP_GRAPHICS_PIPELINES=base` | Keep extra base pipelines in RAM. `all` adds quad variants. Both can increase startup time and memory use. Extra retention stops below 4 GiB of physical or commit headroom. Leave unset for selective preloading. |
@@ -380,6 +365,33 @@ Before each game tick, the first rule that matches decides whether Reflex may de
 By default, capped direct presents split the wait between the game's blocking flip and the final call to Present. Set `LARP_PRESENT_GATE=0` to keep the whole wait at the flip. This setting is independent of the Streamline limiter.
 
 Scheduling, pipeline retention and long-frame diagnostics incorporate work from [recompdev/Tequila v0.1.0](https://github.com/recompdev/tequila/tree/b1bafc74a939a183e36f98b175cb277c15a50b1f) under the GNU GPL.
+
+## Command line
+
+Open PowerShell in the extracted folder. This example downloads the Direct3D runtime, DLSS, Streamline, MFG-Unlocker (for DLSS Frame Generation on RTX 20/30/40), FidelityFX, and SDL3. Use `-Components D3D12` for the Direct3D runtime alone. The downloader verifies pinned SHA-256 digests and saves upstream license terms beside them.
+
+```powershell
+.\scripts\get-runtimes.ps1 -Components D3D12,DLSS,Streamline,MFG,FSR,SDL3
+$env:LARP_DLSS_PATH = Join-Path $PWD.Path 'dlss'
+$env:LARP_STREAMLINE_DIR = Join-Path $PWD.Path 'streamline'
+$env:LARP_MFG_UNLOCKER = Join-Path $PWD.Path 'mfg\MFGUnlocker.dll'
+$env:LARP_FSR_PATH = Join-Path $PWD.Path 'fsr'
+$env:LARP_RESOLUTION = '1920x1080'
+$env:LARP_FRAME_RATE = '60'
+.\larp-rtx.exe run 'F:\Games\Game\game_scarlett_master.exe' --execute --console series-s
+```
+
+Run `.\larp-rtx.exe config` to see the active data and cache paths. On Windows they default to `%LOCALAPPDATA%\larp\data` and `%LOCALAPPDATA%\larp\cache`. If a `data` or `cache` folder already exists beside `larp-rtx.exe`, as in a portable installation, that folder is used instead, and the launcher picks it up on first run too. Set `LARP_DATA_DIR` and `LARP_CACHE_DIR` to use other locations outside the source checkout.
+
+### Offline shader preparation
+
+To pre-translate shaders into the active `LARP_CACHE_DIR\shaders` cache before launching (also integrated into the GUI launcher):
+
+```powershell
+.\larp-rtx.exe prepare-shaders 'F:\Games\Game' --pipelines
+```
+
+Choose **Settings → Advanced → Shader preparation**. **Full** is the launcher default. **Balanced** prepares compute shaders and graphics shaders used in previous draws. **Fast** translates shaders without preparing pipelines. On the command line, use `--prepare-mode full`, `--prepare-mode balanced` or `--prepare-mode fast`. The CLI defaults to Fast. The existing `--pipelines` flag selects Full and cannot be combined with `--prepare-mode`.
 
 ## Build from source
 
@@ -410,24 +422,24 @@ The script builds `larp-rtx.exe` with `-C target-cpu=x86-64-v3` and bundles it w
 
 LarpRTX is licensed under **GPL-3.0-or-later**. Third-party source retains its upstream notices. Publish each binary release alongside equivalent access to the complete corresponding source for that exact build at no additional charge, including its build scripts, shader sources, and launcher sources when applicable. See [LICENSE](LICENSE) and [GPLv3 section 6](https://www.gnu.org/licenses/gpl-3.0.html#section6).
 
-- **VIctory**, by Marvisak and contributors, provides the original Xbox Series compatibility layer. [VIctory](https://github.com/Marvisak/VIctory).
+- **VIctory**, by Marvisak and contributors, is the original project LarpRTX descends from. [VIctory](https://github.com/Marvisak/VIctory).
 - **XCL**, by ivall and contributors, served as a reference for title behavior. The resulting fixes were written in VIctory's code. [XCL](https://github.com/ivall/xcl).
 - **[@frizzynero](https://github.com/nerofrizzy)** (GitHub nerofrizzy) contributed the ideas and implementation behind the shader cache write fallback and opt-in sun-shadow tile packing adapted from [Whiskey v0.1.1](https://github.com/nerofrizzy/Whiskey/releases/tag/v0.1.1).
-- **[oVolkra](https://github.com/skuza-oss/vodka/pull/991)** corrected the layout of 3D texture mip levels across depth blocks in the base project and [LarpCity](https://github.com/larpcity/larp/pull/4123).
-- **[wh0am-i](https://github.com/skuza-oss/vodka/pull/1314)** contributed the design for retaining warm pipeline lists across configurations.
-- **[borxR](https://github.com/skuza-oss/vodka/pull/1324)** contributed save read size checks.
-- **[YCX81](https://github.com/skuza-oss/vodka/pull/1327)** contributed launcher diagnostics for fatal missing imports.
-- **[CreativeNa](https://github.com/skuza-oss/vodka/issues/1323)** reported a compiler compatibility problem in two replacement shaders.
-- **[VGLALALA](https://github.com/VGLALALA/VGLALALA's Radeon fork/pull/63)** identified five pixel shaders for the optional Radeon discard workaround.
+- **oVolkra** corrected the layout of 3D texture mip levels across depth blocks in the base project and [LarpCity](https://github.com/larpcity/larp/pull/4123).
+- **wh0am-i** contributed the design for retaining warm pipeline lists across configurations.
+- **borxR** contributed save read size checks.
+- **YCX81** contributed launcher diagnostics for fatal missing imports.
+- **CreativeNa** reported a compiler compatibility problem in two replacement shaders.
+- **VGLALALA** (their Radeon fork, #63) identified five pixel shaders for the optional Radeon discard workaround.
 - **[joshdude/PengVIn](https://git.gtahub.st/joshdude/PengVIn)** (GPL-3.0-or-later) provided the basis for Linux PCIe and Resizable BAR diagnostics, log search that ignores ANSI escape sequences, and the sharded texture layout cache.
-- **[larp-more-better](https://github.com/larp-more-better/larp-more-better)** (GPL-3.0-or-later): **EmanuelErnesto** provided single-pass mip-0 detiling and direct plain-file DirectStorage reads (larp-more-better PR #219). the base project also adapted v0.6.3's small-buffer packing, streaming category floors and graphics presets (the latter also from recompdev/tequila v0.3.0, `49973e7`). Later ports include resource cleanup, frame timing and descriptor waits from v0.8.0.
-- **[larpalpatin/LarpCeption](https://github.com/larpalpatin/LarpCeption)** v2 (REA's `super4-gpu-only`, `35bfab6`, GPL-3.0-or-later) originated dynamic LPT scheduling with ready-phase hoisting, the lighting splits and the phase 11 scene/water/SSR split. the base project adapted this work via **[cuddlyblanket/larp-frontier](https://git.gtahub.st/cuddlyblanket/larp-frontier)** and larp-more-better. See [Frontier's credits](https://git.gtahub.st/cuddlyblanket/larp-frontier/src/commit/2d1a38811dfb9806b04db75a51a4eaf5ba389fcc/CREDITS.md).
-- **[mythical](https://git.gtahub.st/cuddlyblanket/larp-frontier/commit/96e6ddc141e05df91d8282e8d45e2327834d3d66)** wrote the screen-space reflection ray pre-pass and idle LDS read rules in larpcity/larp #4059 (GPL-3.0-or-later). the base project adapted the rules in `whole.rs` and `idle_lds_reads.rs` via Frontier, SousaTrashBin/larp (`959b4f0`) and [VGLALALA/VGLALALA's Radeon fork #39](https://github.com/VGLALALA/VGLALALA's Radeon fork/pull/39).
+- **[larp-more-better](https://github.com/larp-more-better/larp-more-better)** (GPL-3.0-or-later): **EmanuelErnesto** provided single-pass mip-0 detiling and direct plain-file DirectStorage reads (larp-more-better PR #219). The base project also adapted v0.6.3's small-buffer packing, streaming category floors and graphics presets (the latter also from recompdev/tequila v0.3.0, `49973e7`). Later ports include resource cleanup, frame timing and descriptor waits from v0.8.0.
+- **[larpalpatin/LarpCeption](https://github.com/larpalpatin/LarpCeption)** v2 (REA's `super4-gpu-only`, `35bfab6`, GPL-3.0-or-later) originated dynamic LPT scheduling with ready-phase hoisting, the lighting splits and the phase 11 scene/water/SSR split. The base project adapted this work via **[cuddlyblanket/larp-frontier](https://git.gtahub.st/cuddlyblanket/larp-frontier)** and larp-more-better. See [Frontier's credits](https://git.gtahub.st/cuddlyblanket/larp-frontier/src/commit/2d1a38811dfb9806b04db75a51a4eaf5ba389fcc/CREDITS.md).
+- **[mythical](https://git.gtahub.st/cuddlyblanket/larp-frontier/commit/96e6ddc141e05df91d8282e8d45e2327834d3d66)** wrote the screen-space reflection ray pre-pass and idle LDS read rules in larpcity/larp #4059 (GPL-3.0-or-later). The base project adapted the rules in `whole.rs` and `idle_lds_reads.rs` via Frontier, SousaTrashBin/larp (`959b4f0`) and VGLALALA's Radeon fork (#39).
 - **[MrEikka/jaxe](https://git.gtahub.st/MrEikka/jaxe)** provided the XeSS frame generation port's source (`crates/jaxe-gpu/src/xefg.rs`, GPL-3.0), cube range checks via ByBogdy and half-float rounding and tests (`735b23a27d`, ported by @notgoodatstocks in #4879).
 - **[ka1qux/Clancy](https://github.com/ka1qux/clancy-larp)** provided the translation manifest framework, per-profile output digests and script frame layout. **LinkoArts** contributed the entity search recovery used by the script guard.
-- **[megafist-dragon](https://github.com/skuza-oss/vodka/pull/468)** contributed local shadow rules via recompdev/tequila. [Frontier credits affluentlizard](https://git.gtahub.st/cuddlyblanket/larp-frontier/commit/d46b4937e5addbca2390cfe41917d8e7376a2a9c) for its related plain-visibility shadow atlas fix. the base project packs visibility and class together and uses the filter normalization from [Zedjones](https://github.com/skuza-oss/vodka/pull/4057).
+- **megafist-dragon** contributed local shadow rules via recompdev/tequila. [Frontier credits affluentlizard](https://git.gtahub.st/cuddlyblanket/larp-frontier/commit/d46b4937e5addbca2390cfe41917d8e7376a2a9c) for its related plain-visibility shadow atlas fix. The base project packs visibility and class together and uses the filter normalization from **Zedjones**.
 - **[iws322112](https://github.com/larpcity/larp/pull/183)** contributed the facial animation shader adapted via lucasreis1 and VGLALALA's Radeon fork #51.
-- **[geektechniquestudios](https://github.com/larpcity/larp/pull/2998)** developed the fog tile bounds fix, ported to the base project by **[rinsrevenge](https://github.com/skuza-oss/vodka/pull/404)**.
+- **[geektechniquestudios](https://github.com/larpcity/larp/pull/2998)** developed the fog tile bounds fix, ported to the base project by **rinsrevenge**.
 - **Darner**, by TrustNo1 and contributors, provided mouse and keyboard bindings, 1:1 mouse look, map and menu hooks, and post-processing shader/hook strips (`depth_of_field`, `vignette`, `aim_vignette`, `dark_edges`, originally by way of VIda and ZiZc3's VI-Patch) ported from `v2026.12.04.01`. Darner also provided the benchmark baseline. [Darner](https://git.gtahub.st/TrustNo1/Darner).
 - **larp (CNF build)** and its contributors provided the direct source base for this fork. Upstream author [roystonfernz21](https://github.com/roystonfernz21).
 - **Community Enhanced larp** (`gamingwithhomie/larp`) and its contributors provided several ported correctness, stability, performance, and screen-effect toggles (save recovery, indirect-record validation, BC7 dictionary decoding, GPU buffer sync/readback, `Wait32BitValueX` mask, Chapter 1 hang fix, upload deduplication, VRAM/RT/query optimizations, and PR #591 screen-effect wiring). [gamingwithhomie/larp](https://github.com/gamingwithhomie/larp).
