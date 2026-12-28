@@ -1,7 +1,8 @@
 // The HTTP side of moderation: the reports queue, hiding runs, and the mod log both sides write to.
 // The room side (delete, mute, ban, slow, lock) lives in chat.js because it acts on the room's own storage.
-import { isModerator } from './auth.js'
-import { signedIn, readJson } from './accounts.js'
+import { isModerator, isPublicKey } from './auth.js'
+import { signedIn, readJson, nameTaken, applyName } from './accounts.js'
+import { nameProblem } from './names.js'
 import { reply, d1 } from './http.js'
 
 const MAX_BODY = 200
@@ -63,4 +64,23 @@ export async function hideRun(request, env, now = Date.now()) {
   if (result.meta.changes === 0) return reply(404, { ok: false })
   await logAction(env, dayOf(now), who.key, hidden ? 'hide-run' : 'unhide-run', id)
   return reply(200, { ok: true })
+}
+
+// Gives any account a custom name, the moderator's own included. No playtime check: the moderator decides.
+export async function setName(request, env, now = Date.now()) {
+  const who = await moderator(request, env, now)
+  if (who.refused) return who.refused
+  const read = await readJson(request, MAX_BODY)
+  if (!read.value) return reply(read.status, { ok: false })
+  const { key, name } = read.value
+  if (!isPublicKey(key)) return reply(404, { ok: false })
+  const problem = nameProblem(name)
+  if (problem) return reply(400, { ok: false, reason: problem })
+  if (await nameTaken(env, name, key)) return reply(409, { ok: false, reason: 'taken' })
+  const day = dayOf(now)
+  const done = await applyName(env, key, name, day)
+  if (done.missing) return reply(404, { ok: false })
+  if (done.taken) return reply(409, { ok: false, reason: 'taken' })
+  await logAction(env, day, who.key, 'set-name', key, name)
+  return reply(200, { name: done.name })
 }

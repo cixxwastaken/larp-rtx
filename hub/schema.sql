@@ -62,3 +62,24 @@ CREATE TABLE IF NOT EXISTS modlog (
   target TEXT NOT NULL,
   detail TEXT NOT NULL DEFAULT ''
 );
+
+-- Custom names (added 2026-12-28). Re-running this file on the live database adds these and leaves the rest alone.
+-- Names are unique ignoring case. Generated names never differ only in case, so this index builds on existing data.
+CREATE UNIQUE INDEX IF NOT EXISTS accounts_name_lower ON accounts (lower(name));
+
+-- A custom name its owner gave up (account deleted, or a moderator named them again). Never given out again.
+CREATE TABLE IF NOT EXISTS retired_names (
+  name_lower TEXT PRIMARY KEY,
+  day TEXT NOT NULL
+);
+
+-- A player's request for a custom name: open until a moderator approves or declines it.
+CREATE TABLE IF NOT EXISTS name_requests (
+  id INTEGER PRIMARY KEY,
+  key TEXT NOT NULL,
+  name TEXT NOT NULL,
+  day TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open'
+);
+CREATE UNIQUE INDEX IF NOT EXISTS name_requests_open ON name_requests (key) WHERE status = 'open';
+CREATE INDEX IF NOT EXISTS name_requests_queue ON name_requests (status, id);

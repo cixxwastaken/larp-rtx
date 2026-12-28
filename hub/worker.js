@@ -3,7 +3,7 @@ import { join, challenge, session, updateProfile, profile, rename, deleteAccount
 import { postRun, cachedBrowse, deleteRun } from './runs.js'
 import { leaderboard } from './leaderboards.js'
 import { connect } from './chat.js'
-import { listReports, closeReport, hideRun } from './moderation.js'
+import { listReports, closeReport, hideRun, setName } from './moderation.js'
 
 export { ChatRoom } from './chat.js'
 
@@ -18,6 +18,7 @@ const routes = {
   'GET /v1/runs': cachedBrowse,
   'GET /v1/chat': connect,
   'GET /v1/mod/reports': listReports,
+  'POST /v1/mod/name': setName,
   'GET /v1/leaderboards/fastest': leaderboard,
   'GET /v1/leaderboards/groups': leaderboard,
   'GET /v1/leaderboards/playtime': leaderboard,

@@ -1,7 +1,7 @@
 // Join and sign-in. An account is a device public key, a generated name and a join date, nothing else.
 import { isPublicKey, makeChallenge, makeToken, verifySignIn, isModerator, checkToken } from './auth.js'
 import { checkHardware, PROFILE_FIELDS } from './hardware.js'
-import { randomName } from './names.js'
+import { randomName, isRandomName, nameProblem } from './names.js'
 import { reply, readCapped, d1 } from './http.js'
 
 const MAX_BODY = 1024
@@ -28,7 +28,10 @@ function overAddressLimit(address, now) {
 
 const randomInt = n => crypto.getRandomValues(new Uint32Array(1))[0] % n
 const dayOf = ms => new Date(ms).toISOString().slice(0, 10)
-const isClash = (error, column) => String(error?.cause?.message ?? error?.message ?? error).includes(`UNIQUE constraint failed: accounts.${column}`)
+const clashText = error => String(error?.cause?.message ?? error?.message ?? error)
+// A name clash shows as the column's own UNIQUE or as the case-insensitive index on it.
+const isClash = (error, column) =>
+  clashText(error).includes(`UNIQUE constraint failed: accounts.${column}`) || (column === 'name' && clashText(error).includes('accounts_name_lower'))
 
 export async function readJson(request, max = MAX_BODY) {
   const body = await readCapped(request, max)
@@ -41,7 +44,7 @@ export async function readJson(request, max = MAX_BODY) {
   }
 }
 
-async function tellRoom(env, event, payload) {
+export async function tellRoom(env, event, payload) {
   try {
     const room = env.CHAT.get(env.CHAT.idFromName('global'))
     await room.fetch('https://room/' + event, { method: 'POST', body: JSON.stringify(payload) })
@@ -106,7 +109,6 @@ const MAX_PROFILE_BODY = 2048
 const MAX_PLAYTIME_HOURS = 100000
 const REROLL_WAIT_DAYS = 30
 const DAY_MS = 86_400_000
-const NAME_PATTERN = /^[A-Z][a-z]+[A-Z][a-z]+-\d{3}$/
 
 const addDays = (day, days) => dayOf(Date.parse(day + 'T00:00:00Z') + days * DAY_MS)
 export const signedIn = (request, env, now) => checkToken(env, request.headers.get('authorization'), now)
@@ -148,7 +150,7 @@ export async function profile(request, env, now = Date.now()) {
   } catch {
     return reply(404, { ok: false })
   }
-  if (!NAME_PATTERN.test(name)) return reply(404, { ok: false })
+  if (!isRandomName(name) && nameProblem(name) !== null) return reply(404, { ok: false })
   const row = await d1(() =>
     env.DB.prepare('SELECT key, name, joined, banned, hardware, playtime_hours, show_runs FROM accounts WHERE name = ?').bind(name).first())
   if (!row || row.banned === 1) return reply(404, { ok: false })
@@ -173,8 +175,10 @@ export async function rename(request, env, now = Date.now(), pick = randomInt) {
   const today = dayOf(now)
   const cutoff = addDays(today, -REROLL_WAIT_DAYS)
   const wait = async () => {
-    const row = await d1(() => env.DB.prepare('SELECT rerolled_on FROM accounts WHERE key = ?').bind(key).first())
+    const row = await d1(() => env.DB.prepare('SELECT rerolled_on, name FROM accounts WHERE key = ?').bind(key).first())
     if (!row) return reply(401, { ok: false })
+    // A custom name was given by a moderator; a re-roll would throw it away.
+    if (!isRandomName(row.name)) return reply(409, { ok: false, reason: 'custom' })
     if (row.rerolled_on !== null && row.rerolled_on > cutoff) return reply(429, { ok: false, reason: 'wait', nextDay: addDays(row.rerolled_on, REROLL_WAIT_DAYS) })
     return null
   }
@@ -202,7 +206,12 @@ export async function rename(request, env, now = Date.now(), pick = randomInt) {
 
 export async function deleteAccount(request, env, now = Date.now()) {
   const key = await signedIn(request, env, now)
-  if (!key || !(await liveAccount(env, key))) return reply(401, { ok: false })
+  if (!key) return reply(401, { ok: false })
+  const account = await d1(() => env.DB.prepare('SELECT name, banned FROM accounts WHERE key = ?').bind(key).first())
+  if (!account) return reply(401, { ok: false })
+  // A custom name goes with its owner and is never given to anyone else.
+  if (!isRandomName(account.name)) await retire(env, account.name, dayOf(now))
+  await d1(() => env.DB.prepare('DELETE FROM name_requests WHERE key = ?').bind(key).run())
   await d1(() => env.DB.prepare('DELETE FROM runs WHERE key = ?').bind(key).run())
   // Reports about this player's messages stay for moderators, with no link to the key or the old name.
   await d1(() => env.DB.prepare('UPDATE queue SET message_from = ?, message_name = ? WHERE message_from = ?').bind('', DELETED_NAME, key).run())
@@ -210,4 +219,40 @@ export async function deleteAccount(request, env, now = Date.now()) {
   await d1(() => env.DB.prepare('DELETE FROM accounts WHERE key = ?').bind(key).run())
   await tellRoom(env, 'deleted', { key })
   return reply(200, { ok: true })
+}
+
+// ---- Custom names, given by a moderator. ----
+
+const retire = (env, name, day) =>
+  d1(() => env.DB.prepare('INSERT OR IGNORE INTO retired_names (name_lower, day) VALUES (?, ?)').bind(name.toLowerCase(), day).run())
+
+// Whether another account has this name in any case, or it was retired.
+export async function nameTaken(env, name, exceptKey = '') {
+  const lower = name.toLowerCase()
+  const row = await d1(() =>
+    env.DB.prepare('SELECT 1 AS n FROM accounts WHERE lower(name) = ? AND key != ? UNION ALL SELECT 1 FROM retired_names WHERE name_lower = ? LIMIT 1')
+      .bind(lower, exceptKey, lower).first())
+  return row !== null
+}
+
+// Gives the account a custom name: {name}, or {missing} for no such account, or {taken}.
+// The old name is retired if it was custom, any open request of theirs is closed as approved, and chat is told.
+export async function applyName(env, key, name, day) {
+  const row = await d1(() => env.DB.prepare('SELECT name, banned FROM accounts WHERE key = ?').bind(key).first())
+  if (!row) return { missing: true }
+  const lower = name.toLowerCase()
+  let result
+  try {
+    // The retired test is in the statement so it can't be passed by a name retired a moment ago.
+    result = await d1(() =>
+      env.DB.prepare('UPDATE accounts SET name = ? WHERE key = ? AND NOT EXISTS (SELECT 1 FROM retired_names WHERE name_lower = ?)').bind(name, key, lower).run())
+  } catch (error) {
+    if (isClash(error, 'name')) return { taken: true }
+    throw error
+  }
+  if (result.meta.changes === 0) return { taken: true }
+  if (!isRandomName(row.name) && row.name.toLowerCase() !== lower) await retire(env, row.name, day)
+  await d1(() => env.DB.prepare("UPDATE name_requests SET status = 'approved' WHERE key = ? AND status = 'open'").bind(key).run())
+  await tellRoom(env, 'renamed', { key, name })
+  return { name }
 }

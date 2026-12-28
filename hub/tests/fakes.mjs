@@ -13,6 +13,7 @@ export function database({ failAll = false, clashNames = 0 } = {}) {
   const runs = []
   const queue = []
   const modlog = []
+  const retired = []
   const statements = []
   let clashes = clashNames
 
@@ -34,9 +35,9 @@ export function database({ failAll = false, clashNames = 0 } = {}) {
     if (kind === 'first') {
       if (sql === 'SELECT key, name, joined, banned, hardware, playtime_hours, show_runs FROM accounts WHERE name = ?')
         return accounts.find(a => a.name === args[0]) ?? null
-      if (sql === 'SELECT rerolled_on FROM accounts WHERE key = ?') {
+      if (sql === 'SELECT rerolled_on, name FROM accounts WHERE key = ?') {
         const row = accounts.find(a => a.key === args[0])
-        return row ? { rerolled_on: row.rerolled_on } : null
+        return row ? { rerolled_on: row.rerolled_on, name: row.name } : null
       }
       if (sql === 'SELECT COUNT(*) AS n FROM runs WHERE key = ? AND hidden = 0')
         return { n: runs.filter(r => r.key === args[0] && !r.hidden).length }
@@ -175,6 +176,12 @@ export function database({ failAll = false, clashNames = 0 } = {}) {
         for (const q of rows) q.reporter = args[0]
         return { success: true, meta: { changes: rows.length } }
       }
+      if (sql === 'INSERT OR IGNORE INTO retired_names (name_lower, day) VALUES (?, ?)') {
+        if (retired.some(r => r.name_lower === args[0])) return { success: true, meta: { changes: 0 } }
+        retired.push({ name_lower: args[0], day: args[1] })
+        return { success: true, meta: { changes: 1 } }
+      }
+      if (sql === 'DELETE FROM name_requests WHERE key = ?') return { success: true, meta: { changes: 0 } }
       if (sql === 'DELETE FROM accounts WHERE key = ?') {
         const at = accounts.findIndex(a => a.key === args[0])
         if (at >= 0) accounts.splice(at, 1)
@@ -202,6 +209,7 @@ export function database({ failAll = false, clashNames = 0 } = {}) {
     runs,
     queue,
     modlog,
+    retired,
     statements,
     prepare(sql) {
       return {

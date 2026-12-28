@@ -33,3 +33,19 @@ export function randomName(randomInt) {
   const digits = String(randomInt(1000)).padStart(3, '0')
   return `${ADJECTIVES[randomInt(ADJECTIVES.length)]}${NOUNS[randomInt(NOUNS.length)]}-${digits}`
 }
+
+// The shape every generated name has. A name that doesn't match it was given by a moderator (a custom name).
+export const RANDOM_NAME = /^[A-Z][a-z]+[A-Z][a-z]+-\d{3}$/
+export const isRandomName = name => typeof name === 'string' && RANDOM_NAME.test(name)
+
+const CUSTOM_NAME = /^[A-Za-z][A-Za-z0-9_-]{2,19}$/
+// Letters then a dash and three digits, in any case: close enough to a generated name to pass for one.
+const LOOKS_GENERATED = /^[A-Za-z]+-\d{3}$/
+const RESERVED = new Set(['admin', 'moderator', 'mod', 'larprtx', 'system', 'hub', 'deleted', 'deleted_player', 'deleted-player'])
+
+// Why a custom name can't be used, or null. Says nothing about whether someone already has it.
+export function nameProblem(name) {
+  if (typeof name !== 'string' || !CUSTOM_NAME.test(name) || LOOKS_GENERATED.test(name)) return 'bad'
+  if (RESERVED.has(name.toLowerCase())) return 'reserved'
+  return null
+}
