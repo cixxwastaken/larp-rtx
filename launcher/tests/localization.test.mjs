@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
@@ -1673,5 +1673,35 @@ test('news and live message text is translated in all 14 locales', async () => {
       assert.notEqual(catalog[key], key, code + ' untranslated ' + key)
     }
     assert.ok(catalog[NEWS_KEYS[5]].includes('LarpRTX') && catalog[NEWS_KEYS[5]].includes('GitHub'), code)
+  }
+})
+
+// The Hub strings sit in one marked block per catalog. English is the key itself.
+const HUB_BLOCK = /\/\/ ---- Hub \(Task 13[^\n]*\n([\s\S]*?)\/\/ ---- end Hub ----/
+// Values that may legitimately equal English in some language: product names, units and loanwords.
+const HUB_SAME_AS_ENGLISH = new Set(['Windows', '{0} h', 'Hub', 'Chat', 'Name', 'Moderator', 'Ban', 'Threads', 'Processor', 'Message', 'Connected', 'Reports', '10 min', '1 h'])
+const hubKeys = file => [...HUB_BLOCK.exec(read('../src/locales/' + file + '.ts'))[1].matchAll(/^  ("(?:[^"\\]|\\.)*"):/gm)].map(m => JSON.parse(m[1]))
+const HUB_KEYS = hubKeys('de')
+const tokens = text => (text.match(/\{\d+\}/g) ?? []).sort().join()
+
+test('hub text is translated in all 14 locales', async () => {
+  assert.equal(languages.length, 14)
+  assert.ok(HUB_KEYS.length >= 110, 'hub key list looks too short')
+  // Every hub key must be a real English string in the launcher or its Rust backend.
+  const sources = [...readdirSync(new URL('../src/', import.meta.url), { recursive: true }), ].filter(f => f.endsWith('.ts') && !f.startsWith('locales')).map(f => read('../src/' + f))
+    .concat(readdirSync(new URL('../src-tauri/src/', import.meta.url), { recursive: true }).filter(f => f.endsWith('.rs')).map(f => read('../src-tauri/src/' + f))).join('\n')
+  for (const key of HUB_KEYS) assert.ok(sources.includes(key) || sources.includes(key.replaceAll("'", "\\'")), 'no English source for ' + key)
+  for (const code of languages) {
+    assert.deepEqual(hubKeys(code), HUB_KEYS, code + ' hub block has different keys')
+    const catalog = (await import('../src/locales/' + code + '.ts')).default
+    for (const key of HUB_KEYS) {
+      const value = catalog[key]
+      assert.ok(value?.trim(), code + ' empty ' + key)
+      if (!HUB_SAME_AS_ENGLISH.has(key)) assert.notEqual(value, key, code + ' untranslated ' + key)
+      assert.equal(tokens(value), tokens(key), code + ' placeholders differ for ' + key)
+      assert.ok(!/[<>]/.test(value), code + ' has markup in ' + key)
+    }
+    assert.equal(catalog['The hub is busy right now. Try again after midnight UTC.'].includes('UTC'), true, code + ' keeps UTC')
+    assert.ok(catalog['The hub is a place for LarpRTX players to post benchmark results, compare them and chat.'].includes('LarpRTX'), code)
   }
 })
