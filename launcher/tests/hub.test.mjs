@@ -32,7 +32,15 @@ class FakeNode {
   append(...items) { for (const item of items) this.children.push(typeof item === 'string' ? new FakeText(item) : item) }
   appendChild(item) { this.children.push(item); return item }
   replaceChildren(...items) { this.children = []; this.append(...items) }
-  addEventListener() {}
+  addEventListener(type, listener) { (this.listeners ??= {})[type] = listener }
+  querySelector() { return null }
+  remove() {}
+  // The confirm dialog: answered by the test through `confirmAnswer`, and kept in `dialogs` to read its text.
+  showModal() {
+    dialogs.push(this)
+    this.returnValue = confirmAnswer ? 'confirm' : 'cancel'
+    queueMicrotask(() => this.listeners?.close?.())
+  }
   set textContent(value) { this.children = [new FakeText(String(value))] }
   get textContent() { return this.children.map(child => child.textContent).join('') }
   get scrollHeight() { return 0 }
@@ -54,32 +62,43 @@ function elements(node, found = []) {
   }
   return found
 }
+const dialogs = []
+let confirmAnswer = false
+// Elements a test puts "on the page" for code that reads them by id.
+const byId = new Map()
 globalThis.window = globalThis
 globalThis.document = {
   documentElement: {},
   hidden: false,
+  body: { append() {} },
   createElement: tag => new FakeNode(tag),
   createTextNode: text => new FakeText(String(text)),
   addEventListener() {},
-  getElementById: () => null,
+  getElementById: id => byId.get(id) ?? null,
   querySelector: () => null,
   querySelectorAll: () => [],
 }
 
 // ---- the Tauri bridge: every command the page sends is recorded ----
 const sent = []
+const sentArgs = []
+const plugins = []
 let answers = {}
 globalThis.__TAURI_INTERNALS__ = {
   transformCallback: () => 1,
   invoke: async (command, args) => {
-    if (command.startsWith('plugin:')) return 1
+    if (command.startsWith('plugin:')) {
+      plugins.push(command)
+      return command === 'plugin:dialog|open' ? (answers['plugin:dialog|open'] ?? null) : 1
+    }
     sent.push(command)
+    sentArgs.push({ command, args })
     const answer = answers[command]
     if (answer instanceof Error) throw answer.message
     return typeof answer === 'function' ? answer(args) : answer
   },
 }
-const reset = (next = {}) => { sent.length = 0; answers = next }
+const reset = (next = {}) => { sent.length = 0; sentArgs.length = 0; plugins.length = 0; dialogs.length = 0; byId.clear(); confirmAnswer = false; answers = next }
 const refused = (error) => Object.assign(new Error(JSON.stringify(error)), {})
 
 const { shouldConnectChat, showHubTab, canPost } = await import('../src/hub/gate.ts')
@@ -515,4 +534,233 @@ test('Post to hub shows the exact copy and is hidden for unpostable runs', () =>
     assert.doesNotMatch(hidden, /data-bench-post/)
     assert.ok(!hidden.includes('Posts this run'))
   }
+})
+
+// ---- the final review's fix wave ----
+
+const buttons = root => elements(root).filter(node => node.tagName === 'button')
+const labelsOf = root => buttons(root).map(node => node.textContent)
+
+test('a key whose account is gone offers Join again with the same key, and joining clears it', async () => {
+  const hub = await import('../src/pages/hub.ts')
+  const gone = parseHubError('{"kind":"gone"}')
+  assert.equal(gone.kind, 'gone')
+  assert.ok(!/Something went wrong|signed out/.test(hubErrorText(gone)), hubErrorText(gone))
+  reset({ hub_open: new Error(JSON.stringify({ kind: 'gone' })) })
+  mine()
+  state.tab = 'Hub'
+  state.subTab = 'Chat'
+  await hub.enterHub()
+  const root = new FakeNode('div')
+  hub.drawHub(root)
+  assert.ok(html(root).includes('Your hub account is gone'), html(root))
+  const join = buttons(root).find(node => node.textContent === 'Join again with the same key')
+  assert.equal(join?.dataset.hub, 'join')
+  // Delete stays possible from here (it forgets the key when the hub has no account).
+  assert.ok(buttons(root).some(node => node.dataset.hubAccount === 'delete'))
+  answers.hub_join = { ...joined }
+  await hub.joinHub()
+  assert.ok(sent.includes('hub_join'))
+  hub.drawHub(root)
+  assert.ok(!html(root).includes('Your hub account is gone'))
+})
+
+test('a failed join and a delete take the status from Rust instead of patching it', async () => {
+  const hub = await import('../src/pages/hub.ts')
+  const { deleteAccount } = await import('../src/hub/account.ts')
+  state.tab = 'Hub'
+  state.subTab = 'Chat'
+  // Offline: Rust kept the key and marked it unconfirmed; the page shows what Rust says.
+  reset({ hub_join: new Error(JSON.stringify({ kind: 'offline' })), hub_status: { ...joined, joinUnconfirmed: true } })
+  state.hub = { ...joined, joined: 'no' }
+  await hub.joinHub()
+  assert.deepEqual(sent.slice(0, 2), ['hub_join', 'hub_status'])
+  assert.equal(state.hub.joined, 'yes')
+  assert.equal(state.hub.joinUnconfirmed, true)
+  // Delete: the fresh status (sharing reset too), not a hand-made one.
+  reset({ hub_delete_account: undefined, hub_status: { ...joined, joined: 'no', name: undefined, sharing: off } })
+  mine({ sharing: { hardware: true, playtime: true, runs: true } })
+  confirmAnswer = true
+  await deleteAccount()
+  assert.deepEqual(sent, ['hub_delete_account', 'hub_status'])
+  assert.equal(state.hub.joined, 'no')
+  assert.deepEqual(state.hub.sharing, off)
+})
+
+test('chat closed because the account is gone offers Join again, which rejoins and reconnects', async () => {
+  const chat = await import('../src/pages/hub-chat.ts')
+  reset({ hub_chat_open: undefined, hub_chat_close: undefined })
+  mine()
+  state.tab = 'Hub'
+  state.subTab = 'Chat'
+  document.hidden = false
+  state.starting = false
+  const root = new FakeNode('div')
+  chat.drawChat(root)
+  chat.onChatState({ state: 'closed', error: { kind: 'gone' } })
+  const rejoin = buttons(root).find(node => node.textContent === 'Join again with the same key')
+  assert.ok(rejoin, labelsOf(root).join())
+  assert.ok(!labelsOf(root).includes('Sign in again'))
+  answers.hub_join = { ...joined }
+  await chat.chatClick(rejoin)
+  assert.ok(sent.includes('hub_join'))
+  assert.equal(sent.at(-1), 'hub_chat_open')
+  chat.onChatState({ state: 'connecting' })
+  assert.ok(!labelsOf(root).includes('Join again with the same key'))
+})
+
+test('Restore asks first when this PC already has a key, and not before joining', async () => {
+  const { restoreKey } = await import('../src/hub/account.ts')
+  reset({ hub_import_key: { ...joined } })
+  mine()
+  confirmAnswer = false
+  await restoreKey()
+  assert.equal(dialogs.length, 1)
+  assert.ok(String(dialogs[0].innerHTML).includes('This replaces the hub key on this PC. Back up the current one first.'), dialogs[0].innerHTML)
+  assert.deepEqual(plugins, [], 'no file dialog after Cancel')
+  assert.deepEqual(sent, [])
+  // Confirmed: the file dialog opens, and the pick is imported.
+  confirmAnswer = true
+  answers['plugin:dialog|open'] = 'C:/backup.json'
+  await restoreKey()
+  assert.ok(plugins.includes('plugin:dialog|open'))
+  assert.deepEqual(sent, ['hub_import_key'])
+  // Not joined: nothing to lose, no question.
+  reset({ hub_import_key: { ...joined } })
+  state.hub = { ...joined, joined: 'no' }
+  await restoreKey()
+  assert.equal(dialogs.length, 0)
+  assert.ok(plugins.includes('plugin:dialog|open'))
+})
+
+test('Ban asks first, and moderators can unban by hub ID', async () => {
+  const chat = await import('../src/pages/hub-chat.ts')
+  reset({ hub_chat_mod: undefined })
+  const ban = new FakeNode('button')
+  Object.assign(ban.dataset, { hubChat: 'ban', key: 'KBAD', name: 'BadFox-666' })
+  confirmAnswer = false
+  await chat.chatClick(ban)
+  assert.equal(dialogs.length, 1)
+  assert.ok(String(dialogs[0].innerHTML).includes('BadFox-666'))
+  assert.deepEqual(sent, [], 'cancelled: nothing sent')
+  confirmAnswer = true
+  await chat.chatClick(ban)
+  assert.deepEqual(sentArgs.map(c => c.args.frame), [{ type: 'mod', action: 'ban', key: 'KBAD' }])
+  // The moderator bar has an Unban control.
+  chat.onChatFrame({ type: 'history', messages: [], slow: 0, locked: false, you: { name: 'ModFox-001', mod: true, key: 'KMOD' } })
+  const root = new FakeNode('div')
+  chat.drawChat(root)
+  const unban = buttons(root).find(node => node.textContent === 'Unban')
+  assert.equal(unban?.dataset.hubChat, 'unban')
+  const field = new FakeNode('input')
+  field.value = '  KBAD  '
+  byId.set('hub-unban', field)
+  await chat.chatClick(unban)
+  assert.deepEqual(sentArgs.at(-1).args.frame, { type: 'mod', action: 'unban', key: 'KBAD' })
+  assert.equal(dialogs.length, 2, 'unban needs no question')
+})
+
+test('own messages stay own after a rename, by key for moderators and by the new name for players', async () => {
+  const { drawMessages } = await import('../src/pages/hub-chat.ts')
+  const reportButtons = list => buttons(list).filter(node => node.dataset.hubChat === 'report').map(node => node.dataset.id)
+  // A player: the room sends no keys, and tells the renamed player's own socket it is them.
+  let chat = applyFrame(emptyChat(), { type: 'history', messages: [{ id: 'a1', name: 'QuietFalcon-417', minute: 'm', text: 'mine' }, { id: 'b2', name: 'BoldOtter-100', minute: 'm', text: 'theirs' }], you: { name: 'QuietFalcon-417', mod: false } })
+  chat = applyFrame(chat, { type: 'renamed', ids: ['a1'], name: 'NewName-123', you: true })
+  assert.equal(chat.you, 'NewName-123')
+  assert.deepEqual(chat.messages.map(m => m.name), ['NewName-123', 'BoldOtter-100'])
+  const list = new FakeNode('div')
+  drawMessages(list, chat.messages, { mod: false, reported: [], you: chat.you })
+  assert.deepEqual(reportButtons(list), ['b2'])
+  // Someone else's rename changes their messages, not who you are.
+  chat = applyFrame(chat, { type: 'renamed', ids: ['b2'], name: 'CalmHeron-512' })
+  assert.deepEqual([chat.you, chat.messages[1].name], ['NewName-123', 'CalmHeron-512'])
+  // A moderator compares by key, whatever the name says.
+  let modChat = applyFrame(emptyChat(), { type: 'history', messages: [{ id: 'c3', from: 'KMOD', name: 'OldModName-001', minute: 'm', text: 'x' }], you: { name: 'ModFox-001', mod: true, key: 'KMOD' } })
+  assert.equal(modChat.youKey, 'KMOD')
+  const modList = new FakeNode('div')
+  drawMessages(modList, modChat.messages, { mod: true, reported: [], you: modChat.you, youKey: modChat.youKey })
+  assert.deepEqual(reportButtons(modList), [])
+  // A deleted player's messages lose the key in the moderator's view too; Delete still works on them, mute and ban do not.
+  modChat = applyFrame(applyFrame(modChat, { type: 'message', message: { id: 'd4', from: 'KGONE', name: 'Gone-404', minute: 'm', text: 'y' } }), { type: 'renamed', ids: ['d4'], name: 'deleted player' })
+  assert.deepEqual(modChat.messages.at(-1), { id: 'd4', from: undefined, name: 'deleted player', minute: 'm', text: 'y' })
+  drawMessages(modList, modChat.messages, { mod: true, reported: [], you: modChat.you, youKey: modChat.youKey })
+  const actions = buttons(modList).filter(node => node.dataset.id === 'd4' || node.dataset.key === 'KGONE').map(node => node.dataset.hubChat)
+  assert.deepEqual(actions, ['report', 'delete'])
+})
+
+test('the Results sort starts on frame rate, the same as the dropdown shows', async () => {
+  const hub = await import('../src/pages/hub.ts')
+  assert.equal(hub.hubUi.query.sort, 'fps')
+  reset({ hub_runs: { runs: [], more: false } })
+  mine()
+  state.tab = 'Hub'
+  state.subTab = 'Results'
+  hub.hubUi.loaded = ''
+  await hub.loadSub()
+  assert.equal(sentArgs.find(c => c.command === 'hub_runs').args.query.sort, 'fps')
+})
+
+test('board groups are shown as words, and Results can filter by VIrage version', async () => {
+  const hub = await import('../src/pages/hub.ts')
+  const { boardGroupText } = await import('../src/hub/board-group.ts')
+  const group = 'atlantic-day-night|0.7.3|series-s|2560x1440|dlss|quality|high|on|off'
+  const text = boardGroupText(group)
+  assert.ok(!text.includes('|'), text)
+  for (const part of ['Atlantic Day Night', 'VIrage 0.7.3', 'Series S', '2560×1440', 'DLSS', 'Quality']) assert.ok(text.includes(part), part + ' in ' + text)
+  // Something not shaped like a board group is shown as it came (still as text).
+  assert.equal(boardGroupText('odd'), 'odd')
+  const runs = new FakeNode('div')
+  hub.drawRunRows(runs, [{ id: 1, name: 'AnnFox-101', day: '2026-12-28', boardGroup: group, gpu: 'RTX 5070', fpsMean: 60, capped: false, unusual: false, profileLinked: false, body: {} }])
+  assert.ok(html(runs).includes(text) && !html(runs).includes(group))
+  // The VIrage filter is drawn and sent.
+  mine()
+  state.tab = 'Hub'
+  state.subTab = 'Results'
+  const root = new FakeNode('div')
+  hub.drawHub(root)
+  assert.ok(elements(root).some(node => node.attributes.id === 'hub-f-virage' || node.id === 'hub-f-virage'), html(root))
+  assert.ok(html(root).includes('VIrage version'))
+  reset({ hub_runs: { runs: [], more: false } })
+  const virage = new FakeNode('input')
+  virage.value = '0.7.3'
+  byId.set('hub-f-virage', virage)
+  await hub.searchRuns()
+  assert.equal(sentArgs.find(c => c.command === 'hub_runs').args.query.virage, '0.7.3')
+  // The leaderboard picker shows the words too.
+  hub.hubUi.groups = [{ boardGroup: group, runs: 3 }]
+  hub.hubUi.group = group
+  state.subTab = 'Leaderboards'
+  hub.drawHub(root)
+  const option = elements(root).find(node => node.tagName === 'option')
+  assert.equal(option.textContent, text)
+  assert.equal(option.attributes.value, group)
+})
+
+test('known local failures read as themselves, and a profile shows no driver or thread count', async () => {
+  const hub = await import('../src/pages/hub.ts')
+  assert.equal(hubErrorText(parseHubError('{"kind":"local","reason":"notBackup"}')), 'That file is not a hub key backup.')
+  assert.match(hubErrorText(parseHubError('{"kind":"local","reason":"unpostable"}')), /can't be posted/)
+  assert.equal(hubErrorText(parseHubError('{"kind":"local","reason":"C:\\\\secret"}')), 'Something went wrong on this PC.')
+  mine()
+  state.tab = 'Hub'
+  state.subTab = 'Results'
+  hub.hubUi.profile = { name: 'AnnFox-101', runsPosted: 0, hardware: { gpu: 'RTX 5070', cpu: 'Ryzen', logicalCores: 32, driver: '576.80', ramGb: 64 } }
+  const root = new FakeNode('div')
+  hub.drawHub(root)
+  hub.hubUi.profile = undefined
+  const out = html(root)
+  assert.ok(out.includes('RTX 5070') && out.includes('64'), out)
+  assert.ok(!out.includes('Threads') && !out.includes('576.80') && !out.includes('>32<'), out)
+})
+
+test('the Me tab says when a sharing change has not reached the hub yet', async () => {
+  const hub = await import('../src/pages/hub.ts')
+  mine({ sharingPending: true })
+  state.subTab = 'Me'
+  const root = new FakeNode('div')
+  hub.drawHub(root)
+  assert.ok(html(root).includes('have not reached the hub yet'), html(root))
+  mine({ sharingPending: false })
+  hub.drawHub(root)
+  assert.ok(!html(root).includes('have not reached the hub yet'))
 })

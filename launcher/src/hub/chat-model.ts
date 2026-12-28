@@ -11,10 +11,14 @@ export type Chat = {
   locked: boolean
   mod: boolean
   you: string
+  /** A moderator's own key (the room sends keys to moderators only). */
+  youKey?: string
   conn: ChatConn
   retryIn?: number
   closedReason?: string
   signedOut: boolean
+  /** The hub has no account for this key any more: offer Join again. */
+  gone: boolean
   /** The last `{type:'error'}` code, shown as text. */
   error?: string
   /** Message ids this player has reported. */
@@ -25,7 +29,7 @@ export type Chat = {
 export const KEEP = 500
 
 export function emptyChat(): Chat {
-  return { messages: [], slow: 0, locked: false, mod: false, you: '', conn: 'idle', signedOut: false, reported: [] }
+  return { messages: [], slow: 0, locked: false, mod: false, you: '', conn: 'idle', signedOut: false, gone: false, reported: [] }
 }
 
 const text = (value: unknown): value is string => typeof value === 'string'
@@ -52,6 +56,7 @@ export function applyFrame(chat: Chat, frame: unknown): Chat {
         locked: f.locked === true,
         mod: you.mod === true,
         you: text(you.name) ? you.name : chat.you,
+        youKey: you.mod === true && text(you.key) ? you.key : undefined,
         error: undefined,
       }
     }
@@ -68,10 +73,21 @@ export function applyFrame(chat: Chat, frame: unknown): Chat {
       return text(f.code) ? { ...chat, error: f.code } : chat
     case 'reported':
       return text(f.id) && !chat.reported.includes(f.id) ? { ...chat, reported: [...chat.reported, f.id], error: undefined } : chat
-    case 'renamed':
-      return text(f.from) && text(f.name)
-        ? { ...chat, messages: chat.messages.map(m => (m.from === f.from ? { ...m, name: f.name as string } : m)) }
-        : chat
+    case 'renamed': {
+      // `ids` names the renamed messages; `from` comes to moderators only (and not at all for a deleted player,
+      // whose messages lose it); `you` means it is this player's own rename.
+      if (!text(f.name)) return chat
+      const name = f.name
+      const ids = Array.isArray(f.ids) ? f.ids.filter(text) : undefined
+      const from = text(f.from) ? f.from : undefined
+      if (!ids && !from) return chat
+      const hit = (m: ChatMessage): boolean => (ids ? ids.includes(m.id) : m.from === from)
+      return {
+        ...chat,
+        messages: chat.messages.map(m => (hit(m) ? { ...m, name, from: ids ? from : m.from } : m)),
+        you: f.you === true ? name : chat.you,
+      }
+    }
     default:
       return chat
   }
@@ -82,7 +98,7 @@ export function applyConn(chat: Chat, event: unknown): Chat {
   if (!event || typeof event !== 'object') return chat
   const e = event as Record<string, unknown>
   switch (e.state) {
-    case 'connecting': return { ...chat, conn: 'connecting', signedOut: false, closedReason: undefined, retryIn: undefined }
+    case 'connecting': return { ...chat, conn: 'connecting', signedOut: false, gone: false, closedReason: undefined, retryIn: undefined }
     case 'open': return { ...chat, conn: 'open', retryIn: undefined }
     case 'retrying': return { ...chat, conn: 'retrying', retryIn: typeof e.retryIn === 'number' ? e.retryIn : undefined }
     case 'busy': return { ...chat, conn: 'busy' }
@@ -92,6 +108,7 @@ export function applyConn(chat: Chat, event: unknown): Chat {
         ...chat,
         conn: 'closed',
         signedOut: error.kind === 'refused' && error.status === 401,
+        gone: error.kind === 'gone',
         closedReason: text(e.reason) ? e.reason : undefined,
       }
     }

@@ -4,11 +4,11 @@
 
 import { t } from '../i18n'
 
-export type HubErrorKind = 'busy' | 'offline' | 'notJoined' | 'unreadable' | 'unavailable' | 'refused' | 'local'
+export type HubErrorKind = 'busy' | 'offline' | 'notJoined' | 'unreadable' | 'gone' | 'unavailable' | 'refused' | 'local'
 
 export type HubError = { kind: HubErrorKind; status?: number; reason?: string; nextDay?: string }
 
-const KINDS: readonly string[] = ['busy', 'offline', 'notJoined', 'unreadable', 'unavailable', 'refused', 'local']
+const KINDS: readonly string[] = ['busy', 'offline', 'notJoined', 'unreadable', 'gone', 'unavailable', 'refused', 'local']
 
 export function parseHubError(raw: unknown): HubError {
   let value: unknown = raw
@@ -48,9 +48,19 @@ export function hubErrorText(error: HubError): string {
     case 'offline': return t("Can't reach the hub. Check your connection and try again.")
     case 'notJoined': return t('You have not joined the hub.')
     case 'unreadable': return t("The hub key on this PC can't be read. Restore it from a backup.")
+    case 'gone': return t('The hub no longer has an account for this key. It may have been deleted on another PC, or the hub was reset.')
     case 'unavailable': return t('The hub is not built into this launcher.')
     case 'refused': return refusedText(error)
-    case 'local': return t('Something went wrong on this PC.')
+    case 'local': return localText(error.reason)
+  }
+}
+
+/** Rust's known local failures come as codes; any other reason (English, maybe a path) is never shown. */
+function localText(reason: string | undefined): string {
+  switch (reason) {
+    case 'notBackup': return t('That file is not a hub key backup.')
+    case 'unpostable': return t("This run can't be posted. Only a finished, warmed-up run with its hardware saved can be posted.")
+    default: return t('Something went wrong on this PC.')
   }
 }
 

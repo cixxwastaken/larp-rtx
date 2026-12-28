@@ -16,6 +16,7 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
 
 export type RunsQuery = {
   track?: string
+  virage?: string
   vendor?: string
   gpu?: string
   launcher?: string

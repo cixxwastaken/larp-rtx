@@ -7,10 +7,19 @@ import { t } from '../i18n'
 import { state } from '../state'
 import { esc } from '../ui'
 import { views } from '../views'
-import { hubCopyId, hubDeleteAccount, hubExportKey, hubImportKey, hubStartOver } from './api'
+import { hubCopyId, hubDeleteAccount, hubExportKey, hubImportKey, hubStartOver, hubStatus } from './api'
 import { hubErrorText, parseHubError } from './errors'
 
 const filters = () => [{ name: t('Hub key'), extensions: ['json'] }]
+
+/** The local status (no network call). Runs at start-up and after an account change: Rust's word, never patched by hand. */
+export async function refreshHubStatus(): Promise<void> {
+  try {
+    state.hub = await hubStatus()
+  } catch {
+    // Without a bridge the Hub stays hidden.
+  }
+}
 
 function showFailure(error: unknown): void {
   setNotice(hubErrorText(parseHubError(error)), true)
@@ -28,6 +37,13 @@ export async function backupKey(): Promise<void> {
 }
 
 export async function restoreKey(): Promise<void> {
+  // A readable key here may be the only copy of an account: one mis-pick in the file dialog would lose it for good.
+  if (state.hub.joined === 'yes') {
+    const confirmed = await confirmAction(t('Replace the hub key on this PC?'),
+      `<p>${esc(t('This replaces the hub key on this PC. Back up the current one first.'))}</p>`,
+      t('Replace the key'))
+    if (!confirmed) return
+  }
   try {
     const path = await open({ title: t('Restore a hub key'), filters: filters() })
     if (typeof path !== 'string') return
@@ -55,7 +71,7 @@ export async function deleteAccount(): Promise<void> {
   if (!confirmed) return
   try {
     await hubDeleteAccount()
-    state.hub = { ...state.hub, joined: 'no', name: undefined, moderator: false, banned: false }
+    await refreshHubStatus()
     setNotice(t('Your hub account is deleted.'))
     views?.renderPane()
   } catch (error) {

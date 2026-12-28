@@ -3,15 +3,17 @@
 // closes it, shows what the room sends, and sends what the player types.
 
 import {
-  hubChatClose, hubChatMod, hubChatOpen, hubChatReport, hubChatSend, hubModCloseReport, hubModReports, hubOpen, listenChat,
+  hubChatClose, hubChatMod, hubChatOpen, hubChatReport, hubChatSend, hubJoin, hubModCloseReport, hubModReports, hubOpen, listenChat,
   type Report,
 } from '../hub/api'
+import { confirmAction } from '../confirm'
 import { applyConn, applyFrame, emptyChat, type Chat, type ChatMessage } from '../hub/chat-model'
 import { button, fill, h } from '../hub/dom'
 import { chatErrorText, hubErrorText, parseHubError, type HubError } from '../hub/errors'
 import { joinedConfirmed, shouldConnectChat } from '../hub/gate'
 import { t } from '../i18n'
 import { state } from '../state'
+import { esc } from '../ui'
 
 const MAX_CHARS = 300
 const MUTES: [number, string][] = [[10, '10 min'], [60, '1 h'], [1440, '1 day']]
@@ -24,6 +26,8 @@ let queue: Promise<void> = Promise.resolve()
 let initialised = false
 let reports: Report[] | undefined
 let reportsError: HubError | undefined
+/** What the last moderator Unban did, shown in the moderator bar. */
+let unbanNote = ''
 
 type View = { status: HTMLElement; actions: HTMLElement; list: HTMLElement; error: HTMLElement; mod: HTMLElement; box: HTMLElement; send(): void }
 let view: View | undefined
@@ -105,23 +109,27 @@ function minuteText(minute: string): string {
   return minute.slice(0, 16).replace('T', ' ')
 }
 
-type Shown = { mod: boolean; reported: string[]; you: string }
+type Shown = { mod: boolean; reported: string[]; you: string; youKey?: string }
 
 /** Names and text arrive from other players: text nodes only, and links stay plain text. */
 export function drawMessages(list: HTMLElement, messages: ChatMessage[], shown: Shown): void {
   const rows = messages.map(message => {
-    const own = shown.you !== '' && message.name === shown.you
+    // By key where the room sent one (moderators), else by name, which follows this player's own renames.
+    const own = shown.youKey && message.from ? message.from === shown.youKey : shown.you !== '' && message.name === shown.you
     const done = shown.reported.includes(message.id)
     const actions: HTMLElement[] = []
     if (!own) {
       actions.push(button(done ? t('Reported') : t('Report'), { hubChat: 'report', id: message.id }, { class: 'btn sm ghost', disabled: done }))
     }
-    if (shown.mod && message.from && !own) {
+    if (shown.mod && !own) {
       actions.push(button(t('Delete'), { hubChat: 'delete', id: message.id }, { class: 'btn sm ghost' }))
+    }
+    // A deleted player's messages carry no key: nobody left to mute or ban.
+    if (shown.mod && message.from && !own) {
       for (const [minutes, label] of MUTES) {
         actions.push(button(t('Mute {0}', t(label)), { hubChat: 'mute', key: message.from, minutes: String(minutes) }, { class: 'btn sm ghost' }))
       }
-      actions.push(button(t('Ban'), { hubChat: 'ban', key: message.from }, { class: 'btn sm ghost' }))
+      actions.push(button(t('Ban'), { hubChat: 'ban', key: message.from, name: message.name }, { class: 'btn sm ghost' }))
     }
     return h('div', { class: 'hub-msg', data: { id: message.id } },
       h('span', { class: 'hub-msg-time' }, minuteText(message.minute)),
@@ -134,6 +142,7 @@ export function drawMessages(list: HTMLElement, messages: ChatMessage[], shown: 
 
 function connectionText(): string {
   if (openError) return hubErrorText(openError)
+  if (chat.gone) return hubErrorText({ kind: 'gone' })
   if (chat.signedOut) return t('You were signed out of the hub.')
   switch (chat.conn) {
     case 'connecting': return t('Connecting…')
@@ -153,6 +162,7 @@ function stillShown(): View | undefined {
 /** Sign in again / Try again follow the connection, so they appear without a full redraw. */
 function drawActions(host: HTMLElement): void {
   fill(host,
+    chat.gone ? button(t('Join again with the same key'), { hubChat: 'rejoin' }, { class: 'btn sm primary' }) : null,
     chat.signedOut ? button(t('Sign in again'), { hubChat: 'relogin' }, { class: 'btn sm primary' }) : null,
     openError || chat.conn === 'busy' ? button(t('Try again'), { hubChat: 'retry' }) : null)
 }
@@ -165,7 +175,7 @@ function refreshChat(): void {
   drawActions(v.actions)
   v.error.textContent = chat.error ? chatErrorText(chat.error) : ''
   v.error.hidden = !chat.error
-  drawMessages(v.list, chat.messages, { mod: chat.mod, reported: chat.reported, you: chat.you || state.hub.name || '' })
+  drawMessages(v.list, chat.messages, { mod: chat.mod, reported: chat.reported, you: chat.you || state.hub.name || '', youKey: chat.youKey })
   v.list.scrollTop = v.list.scrollHeight
   drawMod(v.mod)
 }
@@ -180,12 +190,16 @@ function drawMod(host: HTMLElement): void {
   }
   const slow = h('input', { type: 'number', id: 'hub-slow', class: 'hub-input', attrs: { min: '0', 'aria-label': t('Slow mode (seconds)') } })
   ;(slow as HTMLInputElement).value = String(chat.slow)
+  // Rebuilt on every chat frame: keep what the moderator has typed or pasted so far.
+  const typed = (document.getElementById('hub-unban') as HTMLInputElement | null)?.value ?? ''
+  const unban = h('input', { type: 'text', id: 'hub-unban', class: 'hub-input', attrs: { autocomplete: 'off', 'aria-label': t('Hub ID to unban') } }) as HTMLInputElement
+  unban.value = typed
   const queueRows = (reports ?? []).map(report => h('div', { class: 'hub-report' },
     h('span', { class: 'hub-msg-time' }, minuteText(report.minute)),
     h('span', { class: 'hub-msg-name' }, report.messageName),
     h('span', { class: 'hub-msg-text' }, report.text),
-    button(t('Mute {0}', t(MUTES[0][1])), { hubChat: 'mute', key: report.messageFrom, minutes: '10' }, { class: 'btn sm ghost' }),
-    button(t('Ban'), { hubChat: 'ban', key: report.messageFrom }, { class: 'btn sm ghost' }),
+    report.messageFrom ? button(t('Mute {0}', t(MUTES[0][1])), { hubChat: 'mute', key: report.messageFrom, minutes: '10' }, { class: 'btn sm ghost' }) : null,
+    report.messageFrom ? button(t('Ban'), { hubChat: 'ban', key: report.messageFrom, name: report.messageName }, { class: 'btn sm ghost' }) : null,
     button(t('Close report'), { hubChat: 'close-report', id: String(report.id) }, { class: 'btn sm' })))
   fill(host,
     h('div', { class: 'hub-mod-bar' },
@@ -194,6 +208,11 @@ function drawMod(host: HTMLElement): void {
       button(t('Set'), { hubChat: 'slow' }),
       button(chat.locked ? t('Open to new accounts') : t('Lock new accounts'), { hubChat: 'lock', on: chat.locked ? 'false' : 'true' }),
       button(t('Reports'), { hubChat: 'reports' })),
+    h('div', { class: 'hub-mod-bar' },
+      h('label', { class: 'hub-label', attrs: { for: 'hub-unban' } }, t('Hub ID to unban')),
+      unban,
+      button(t('Unban'), { hubChat: 'unban' }),
+      unbanNote ? h('span', { attrs: { role: 'status' } }, unbanNote) : null),
     reportsError ? h('p', { class: 'hub-error', attrs: { role: 'alert' } }, hubErrorText(reportsError)) : null,
     reports ? (queueRows.length ? h('div', { class: 'hub-reports' }, ...queueRows) : h('p', { class: 'setting-desc' }, t('No open reports.'))) : null)
 }
@@ -229,7 +248,7 @@ export function drawChat(root: HTMLElement): void {
 
 /** A click on a `data-hub-chat` button. */
 export async function chatClick(target: HTMLElement): Promise<void> {
-  const { hubChat, id, key, minutes, on } = target.dataset
+  const { hubChat, id, key, minutes, on, name } = target.dataset
   const fail = (error: unknown): void => {
     const v = stillShown()
     if (v) {
@@ -245,7 +264,25 @@ export async function chatClick(target: HTMLElement): Promise<void> {
       case 'report': if (id) await hubChatReport(id); break
       case 'delete': if (id) await hubChatMod({ action: 'delete', id }); break
       case 'mute': if (key) await hubChatMod({ action: 'mute', key, minutes: Number(minutes) }); break
-      case 'ban': if (key) await hubChatMod({ action: 'ban', key }); break
+      case 'ban': {
+        if (!key) break
+        // Next to "Mute 1 day": a slip would ban, so it asks first.
+        const confirmed = await confirmAction(t('Ban {0}?', name ?? ''),
+          `<p>${esc(t('They can no longer chat or post runs, and their profile and runs are hidden until a moderator unbans them.'))}</p>`,
+          t('Ban'))
+        if (confirmed) await hubChatMod({ action: 'ban', key })
+        break
+      }
+      case 'unban': {
+        const field = document.getElementById('hub-unban') as HTMLInputElement | null
+        const typed = field?.value.trim() ?? ''
+        if (!typed) break
+        await hubChatMod({ action: 'unban', key: typed })
+        if (field) field.value = ''
+        unbanNote = t('Unban sent.')
+        refreshChat()
+        break
+      }
       case 'slow': {
         const seconds = Number((document.getElementById('hub-slow') as HTMLInputElement | null)?.value)
         if (Number.isInteger(seconds)) await hubChatMod({ action: 'slow', seconds })
@@ -270,6 +307,12 @@ export async function chatClick(target: HTMLElement): Promise<void> {
         break
       case 'relogin':
         state.hub = await hubOpen()
+        await restart()
+        refreshChat()
+        break
+      case 'rejoin':
+        // The hub has no account for this key: join again with it, then reconnect.
+        state.hub = await hubJoin()
         await restart()
         refreshChat()
         break

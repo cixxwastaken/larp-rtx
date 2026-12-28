@@ -5,10 +5,11 @@
 // text node, never as markup.
 
 import {
-  hubDeleteRun, hubJoin, hubLeaderboard, hubModHideRun, hubOpen, hubProfile, hubRename, hubRuns, hubSetSharing, hubStatus,
+  hubDeleteRun, hubJoin, hubLeaderboard, hubModHideRun, hubOpen, hubProfile, hubRename, hubRuns, hubSetSharing,
   type BoardRow, type HubRun, type Profile, type RunsQuery,
 } from '../hub/api'
-import { backupKey, copyId, deleteAccount, restoreKey, startOver } from '../hub/account'
+import { backupKey, copyId, deleteAccount, refreshHubStatus, restoreKey, startOver } from '../hub/account'
+import { boardGroupText, trackName } from '../hub/board-group'
 import { button, fill, h } from '../hub/dom'
 import { hubErrorText, parseHubError, type HubError } from '../hub/errors'
 import { joinedConfirmed } from '../hub/gate'
@@ -28,7 +29,8 @@ export const hubUi = {
   message: '',
   /** The sub-tab whose data was asked for. */
   loaded: '',
-  query: {} as RunsQuery,
+  /** Frame rate first, as the Sort by dropdown shows. */
+  query: { sort: 'fps' } as RunsQuery,
   runs: undefined as HubRun[] | undefined,
   more: false,
   profile: undefined as Profile | undefined,
@@ -48,14 +50,7 @@ function redrawHub(): void {
   if (root && state.tab === 'Hub') drawHub(root)
 }
 
-/** The local status (no network call). Runs at start-up and after an account change. */
-export async function refreshHubStatus(): Promise<void> {
-  try {
-    state.hub = await hubStatus()
-  } catch {
-    // Without a bridge the Hub stays hidden.
-  }
-}
+export { refreshHubStatus }
 
 function failWith(error: unknown): void {
   hubUi.error = parseHubError(error)
@@ -92,6 +87,8 @@ export async function joinHub(): Promise<void> {
     state.hub = await hubJoin()
   } catch (error) {
     failWith(error)
+    // Rust may have kept the key (an offline join): show what it says, not a guess.
+    await refreshHubStatus()
   }
   hubUi.busy = false
   hubUi.loaded = ''
@@ -142,8 +139,6 @@ export async function loadSub(): Promise<void> {
 
 // ---- drawing ----
 
-const trackName = (track: string): string => track.split('-').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ')
-
 function hubNotice(error: HubError): HTMLElement {
   return h('div', { class: 'notice error hub-notice', attrs: { role: 'alert' } },
     h('div', { class: 'notice-body' }, h('span', {}, hubErrorText(error)), error.kind === 'busy' || error.kind === 'offline'
@@ -165,6 +160,17 @@ function joinScreen(): HTMLElement {
     h('div', { class: 'hub-actions' },
       button(t('Join the hub'), { hub: 'join' }, { class: 'btn primary', disabled: hubUi.busy }),
       button(t('Restore a hub key'), { hub: 'restore' }, { class: 'btn ghost' })))
+}
+
+/** The key signs in but the hub has no account for it (deleted on another PC, or the hub was reset). */
+function goneScreen(): HTMLElement {
+  return h('section', { class: 'card hub-join' },
+    h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, t('Your hub account is gone'))),
+    h('p', {}, t('The hub no longer has an account for this key. It may have been deleted on another PC, or the hub was reset.')),
+    h('p', { class: 'setting-desc' }, t('Joining again gives this key a new name.')),
+    h('div', { class: 'hub-actions' },
+      button(t('Join again with the same key'), { hub: 'join' }, { class: 'btn primary', disabled: hubUi.busy }),
+      h('button', { type: 'button', class: 'btn ghost', data: { hubAccount: 'delete' } }, t('Delete my hub account'))))
 }
 
 function unreadableScreen(): HTMLElement {
@@ -208,7 +214,7 @@ export function drawRunRows(host: HTMLElement, runs: HubRun[]): void {
         ? h('button', { type: 'button', class: 'hub-link', data: { hub: 'profile', name: run.name } }, run.name)
         : h('span', {}, run.name)),
       h('td', {}, run.gpu ?? '—'),
-      h('td', {}, run.boardGroup),
+      h('td', {}, boardGroupText(run.boardGroup)),
       h('td', {}, fps(run.fpsMean),
         run.capped ? h('span', { class: 'hub-tag' }, t('capped')) : null,
         run.unusual ? h('span', { class: 'hub-tag warn' }, t('unusual')) : null),
@@ -216,7 +222,8 @@ export function drawRunRows(host: HTMLElement, runs: HubRun[]): void {
       h('td', {}, state.hub.moderator ? button(t('Hide'), { hub: 'hide-run', id: String(run.id) }, { class: 'btn sm ghost' }) : null))))))
 }
 
-const HARDWARE: [string, string][] = [['gpu', 'Graphics card'], ['cpu', 'Processor'], ['vramMb', 'Video memory (MB)'], ['ramGb', 'Memory (GB)'], ['logicalCores', 'Threads'], ['os', 'Windows']]
+// "Show my hardware": GPU, VRAM, CPU, RAM and Windows build. Anything else in the answer is not shown.
+const HARDWARE: [string, string][] = [['gpu', 'Graphics card'], ['cpu', 'Processor'], ['vramMb', 'Video memory (MB)'], ['ramGb', 'Memory (GB)'], ['os', 'Windows']]
 
 function profileCard(profile: Profile): HTMLElement {
   const hardware = profile.hardware ?? {}
@@ -233,7 +240,7 @@ function profileCard(profile: Profile): HTMLElement {
     ])),
     profile.runs?.length ? h('table', { class: 'bench-table hub-table' },
       h('tbody', {}, ...profile.runs.map(run => h('tr', {},
-        h('td', {}, run.boardGroup), h('td', {}, run.gpu ?? '—'), h('td', {}, fps(run.fpsMean)), h('td', {}, run.day))))) : null)
+        h('td', {}, boardGroupText(run.boardGroup)), h('td', {}, run.gpu ?? '—'), h('td', {}, fps(run.fpsMean)), h('td', {}, run.day))))) : null)
 }
 
 function drawResults(host: HTMLElement): void {
@@ -244,6 +251,8 @@ function drawResults(host: HTMLElement): void {
   fill(host,
     h('section', { class: 'card hub-filters' },
       labelled(t('Track'), selectField('hub-f-track', [['', t('Any')], ...['virage-reference', 'atlantic', 'atlantic-day-night'].map((v): [string, string] => [v, trackName(v)])], q.track ?? '')),
+      // Each VIrage update starts new board groups; the old ones stay browsable under their version.
+      labelled(t('VIrage version'), textField('hub-f-virage', q.virage ?? '', t('VIrage version'))),
       labelled(t('Graphics vendor'), selectField('hub-f-vendor', [['', t('Any')], ['nvidia', 'NVIDIA'], ['amd', 'AMD'], ['intel', 'Intel'], ['other', t('Other')]], q.vendor ?? '')),
       labelled(t('Graphics card'), textField('hub-f-gpu', q.gpu ?? '', t('Graphics card'))),
       labelled(t('Launcher version'), textField('hub-f-launcher', q.launcher ?? '', t('Launcher version'))),
@@ -264,7 +273,7 @@ function boardCard(title: string, rows: BoardRow[], value: (row: BoardRow) => st
 }
 
 function drawBoards(host: HTMLElement): void {
-  const picker = selectField('hub-group', hubUi.groups.map((g): [string, string] => [g.boardGroup, g.boardGroup]), hubUi.group)
+  const picker = selectField('hub-group', hubUi.groups.map((g): [string, string] => [g.boardGroup, boardGroupText(g.boardGroup)]), hubUi.group)
   host.replaceChildren(
     h('section', { class: 'card' },
       h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, t('Fastest')),
@@ -295,6 +304,9 @@ function drawMe(host: HTMLElement): void {
     h('section', { class: 'card' },
       h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, t('What you share'))),
       h('p', { class: 'setting-desc' }, t('Your name is always shown on the runs you post. These are off until you turn them on.')),
+      state.hub.sharingPending
+        ? h('p', { class: 'setting-desc', attrs: { role: 'status' } }, t('Your latest sharing choices have not reached the hub yet. They are sent the next time you open the Hub.'))
+        : null,
       shareSwitch('hardware', t('Share my PC hardware on my profile')),
       shareSwitch('playtime', t('Share my total playtime')),
       shareSwitch('runs', t('Show my runs on my profile'))),
@@ -302,7 +314,7 @@ function drawMe(host: HTMLElement): void {
       h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, t('My runs'))),
       runs?.length
         ? h('table', { class: 'bench-table hub-table' }, h('tbody', {}, ...runs.map(run => h('tr', {},
-          h('td', {}, run.boardGroup), h('td', {}, run.gpu ?? '—'), h('td', {}, fps(run.fpsMean)), h('td', {}, run.day),
+          h('td', {}, boardGroupText(run.boardGroup)), h('td', {}, run.gpu ?? '—'), h('td', {}, fps(run.fpsMean)), h('td', {}, run.day),
           h('td', {}, button(t('Delete'), { hub: 'delete-run', id: String(run.id) }, { class: 'btn sm ghost' }))))))
         : h('p', { class: 'setting-desc' }, t('No runs posted yet.'))))
 }
@@ -316,6 +328,10 @@ export function drawHub(root: HTMLElement): void {
   }
   if (joined === 'no' || unconfirmed) {
     fill(root, hubUi.error ? hubNotice(hubUi.error) : null, joinScreen())
+    return
+  }
+  if (hubUi.error?.kind === 'gone') {
+    root.replaceChildren(goneScreen())
     return
   }
   const body = h('div', { class: 'hub-body' })
@@ -335,9 +351,10 @@ function fieldValue(id: string): string {
   return (document.getElementById(id) as HTMLInputElement | null)?.value.trim() ?? ''
 }
 
-async function searchRuns(more = false): Promise<void> {
+export async function searchRuns(more = false): Promise<void> {
   const query: RunsQuery = more ? hubUi.query : {
     track: fieldValue('hub-f-track') || undefined,
+    virage: fieldValue('hub-f-virage') || undefined,
     vendor: fieldValue('hub-f-vendor') || undefined,
     gpu: fieldValue('hub-f-gpu') || undefined,
     launcher: fieldValue('hub-f-launcher') || undefined,
@@ -445,7 +462,14 @@ async function accountAction(action: string): Promise<void> {
   if (action === 'backup') await backupKey()
   else if (action === 'restore') await restoreKey()
   else if (action === 'copy') await copyId()
-  else if (action === 'delete') await deleteAccount()
+  else if (action === 'delete') {
+    await deleteAccount()
+    // A gone account deleted from its own screen: the join screen follows, without the old notice.
+    if (state.hub.joined !== 'yes' && hubUi.error?.kind === 'gone') {
+      hubUi.error = undefined
+      redrawHub()
+    }
+  }
 }
 
 export const hubPage: Page = {

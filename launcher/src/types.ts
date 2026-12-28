@@ -31,6 +31,8 @@ export interface HubStatus {
   sharing: { hardware: boolean; playtime: boolean; runs: boolean }
   /** A join went out and its answer was never seen: offer Join again. */
   joinUnconfirmed: boolean
+  /** A sharing change the hub has not been told yet (sent on the next open). */
+  sharingPending: boolean
 }
 
 export type SettingsTab = 'graphics' | 'display' | 'controls' | 'game' | 'launcher' | 'advanced' | 'experimental' | 'keybinds' | 'buttons' | 'version'
