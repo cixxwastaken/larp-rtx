@@ -60,8 +60,8 @@ test('long words wrap instead of widening the window', () => {
 })
 
 test('message text reaches the page only through formatText or esc', () => {
-  const allowed = /^(esc|formatText|tx|renderSwitch)\(|^icons\.\w+$|Markup\(/
-  // rules.ts is formatText itself: it builds from escaped text (live-rules.test.mjs).
+  const allowed = /^(esc|formatText|formatArticle|tx|renderSwitch)\(|^icons\.\w+$|Markup\(/
+  // rules.ts is formatText and formatArticle itself: they build from escaped text (live-rules.test.mjs).
   for (const file of liveFiles().filter(file => file.fileName !== 'live/rules.ts')) {
     const visit = node => {
       if (ts.isTemplateExpression(node) && node.getText().includes('<')) {
@@ -103,4 +103,8 @@ test('the popup close button shows the message close label, or Close', () => {
   const text = source('live/messages.ts')
   const markup = text.slice(text.indexOf('function livePopupMarkup'), text.indexOf('function drawLivePopup'))
   assert.match(markup, /esc\(text\.dismiss \?\? t\('Close'\)\)/)
+})
+
+test('the lead news story drops the spaces of its markup (notices keep them)', () => {
+  assert.match(source('live/live.css'), /\.notice\.news-post\.news-lead \{[^}]*white-space: normal/)
 })

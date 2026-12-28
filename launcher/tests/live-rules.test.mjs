@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  approvedUrl, canShowPopup, formatText, localized, matches, newsOrder, parseFeed, versionMatches,
+  approvedUrl, canShowPopup, formatArticle, formatText, localized, matches, newsOrder, parseFeed, relativeDay, versionMatches,
 } from '../src/live/rules.ts'
 
 const LINKS = ['releases', 'fluxer']
@@ -188,4 +188,53 @@ test('a popup can name its close button, translated, and only a popup', () => {
   const banner = one({ ...good, dismiss: 'Maybe later' })
   assert.equal(banner.messages[0].dismiss, undefined)
   assert.match(banner.errors.join('\n'), /only a popup has a close label/)
+})
+
+test('a news post keeps its tag and summary, translated, within their limits', () => {
+  const post = { ...good, kind: 'news', tag: 'Hub', summary: 'Share runs and chat.' }
+  const m = msg(post)
+  assert.equal(m.tag, 'Hub')
+  assert.equal(m.summary, 'Share runs and chat.')
+  const de = msg({ ...post, translations: { de: { tag: 'Treffpunkt', summary: 'Läufe teilen.' } } })
+  assert.deepEqual(localized(de, 'de'), { title: good.title, text: 'Sharper picture.', tag: 'Treffpunkt', summary: 'Läufe teilen.' })
+  assert.deepEqual(localized(de, 'fr'), { title: good.title, text: 'Sharper picture.', tag: 'Hub', summary: 'Share runs and chat.' })
+  for (const bad of [{ tag: '' }, { tag: 'x'.repeat(25) }, { summary: '' }, { summary: 'y'.repeat(201) }, { tag: 3 }]) {
+    const { messages, errors } = one({ ...good, kind: 'news', ...bad })
+    assert.equal(messages.length, 1, JSON.stringify(bad))
+    assert.equal(messages[0].tag, undefined, JSON.stringify(bad))
+    assert.equal(messages[0].summary, undefined, JSON.stringify(bad))
+    assert.equal(errors.length, 1, JSON.stringify(bad))
+  }
+  assert.equal(msg({ ...good, kind: 'news', tag: 'x'.repeat(24), summary: 'y'.repeat(200) }).summary.length, 200)
+})
+
+test('only a news post has a tag or summary', () => {
+  const { messages, errors } = one({ ...good, tag: 'Hub', summary: 'No.' })
+  assert.equal(messages[0].tag, undefined)
+  assert.equal(messages[0].summary, undefined)
+  assert.equal(errors.length, 2)
+  assert.match(errors.join('\n'), /only a news post/)
+})
+
+test('a button can open the Hub tab', () => {
+  assert.deepEqual(msg({ button: { label: 'Open the Hub', go: 'tab', target: 'Hub' } }).button.action, { go: 'tab', target: 'Hub' })
+})
+
+test('an article gets paragraphs and lists, escaped like formatText', () => {
+  assert.equal(formatArticle('First **one**.\nSame paragraph.\n\n- a <b>\n- **b**\n\nLast [GitHub](https://github.com/cixxwastaken/larp-rtx) [bad](https://evil.example)'),
+    '<p>First <strong>one</strong>.<br>Same paragraph.</p><ul><li>a &lt;b&gt;</li><li><strong>b</strong></li></ul>' +
+    '<p>Last <a href="#" data-live-link="https://github.com/cixxwastaken/larp-rtx">GitHub</a> bad</p>')
+  assert.equal(formatArticle('Intro:\n- one\n- two'), '<p>Intro:</p><ul><li>one</li><li>two</li></ul>')
+  assert.equal(formatArticle('a\r\n\r\n\r\nb'), '<p>a</p><p>b</p>')
+  assert.equal(formatArticle('  '), '')
+})
+
+test('relativeDay names today and yesterday only', () => {
+  assert.equal(relativeDay('2026-12-28', '2026-12-28'), 'today')
+  assert.equal(relativeDay('2026-12-27', '2026-12-28'), 'yesterday')
+  assert.equal(relativeDay('2026-12-31', '2027-01-01'), 'yesterday')
+  assert.equal(relativeDay('2026-02-28', '2026-03-01'), 'yesterday')
+  assert.equal(relativeDay('2026-12-26', '2026-12-28'), undefined)
+  assert.equal(relativeDay('2026-12-29', '2026-12-28'), undefined)
+  assert.equal(relativeDay('bad', '2026-12-28'), undefined)
 })

@@ -4,14 +4,14 @@
 
 export type Kind = 'banner' | 'toast' | 'popup' | 'news'
 export type Tone = 'info' | 'warning'
-export type TabTarget = 'Settings' | 'Saves' | 'Mods' | 'System' | 'News'
+export type TabTarget = 'Settings' | 'Saves' | 'Mods' | 'System' | 'News' | 'Hub'
 export type Action =
   | { go: 'tab'; target: TabTarget }
   | { go: 'setting'; target: string }
   | { go: 'link'; target: string }
   | { go: 'updates' }
 
-export interface Translation { title?: string; text?: string; button?: string; dismiss?: string }
+export interface Translation { title?: string; text?: string; button?: string; dismiss?: string; tag?: string; summary?: string }
 
 export interface LiveMessage {
   id: string
@@ -20,12 +20,18 @@ export interface LiveMessage {
   title: string
   text: string
   date?: string
+  /** A news post's label, such as "Hub"; "Known issue" or "News" when unset. */
+  tag?: string
+  /** A news post's one-line summary, shown under its headline. */
+  summary?: string
   button?: { label: string; action: Action }
   /** A popup's close button, such as "Maybe later"; "Close" when unset. */
   dismiss?: string
   when: Record<string, unknown>
   translations: Record<string, Translation>
 }
+
+export interface Localized { title: string; text: string; button?: string; dismiss?: string; tag?: string; summary?: string }
 
 export interface LiveContext {
   launcherVersion: string
@@ -47,7 +53,7 @@ export interface PopupBusy {
 }
 
 export const MAX_MESSAGES = 50
-export const LIMITS = { id: 64, title: 120, shortText: 280, longText: 2000, label: 32 } as const
+export const LIMITS = { id: 64, title: 120, shortText: 280, longText: 2000, label: 32, tag: 24, summary: 200 } as const
 export const APPROVED_PREFIXES: readonly string[] = [
   'https://github.com/cixxwastaken/',
   'https://fluxer.gg/',
@@ -57,7 +63,7 @@ export const APPROVED_PREFIXES: readonly string[] = [
 ]
 
 const KINDS: readonly Kind[] = ['banner', 'toast', 'popup', 'news']
-const TABS: readonly TabTarget[] = ['Settings', 'Saves', 'Mods', 'System', 'News']
+const TABS: readonly TabTarget[] = ['Settings', 'Saves', 'Mods', 'System', 'News', 'Hub']
 const ID = /^[a-z0-9._-]{1,64}$/
 const SETTING_KEY = /^[A-Za-z0-9_-]{1,64}$/
 const DATE = /^\d{4}-\d{2}-\d{2}$/
@@ -119,6 +125,8 @@ function parseTranslations(raw: unknown, kind: Kind): Record<string, Translation
     if (fits(value.text, textLimit(kind))) entry.text = value.text
     if (fits(value.button, LIMITS.label, 1)) entry.button = value.button
     if (kind === 'popup' && fits(value.dismiss, LIMITS.label, 1)) entry.dismiss = value.dismiss
+    if (kind === 'news' && fits(value.tag, LIMITS.tag, 1)) entry.tag = value.tag
+    if (kind === 'news' && fits(value.summary, LIMITS.summary, 1)) entry.summary = value.summary
     out[code] = entry
   }
   return out
@@ -168,6 +176,13 @@ export function parseFeed(feed: unknown, linkNames: readonly string[]): { messag
       translations: parseTranslations(raw.translations, kind),
     }
     if (typeof raw.date === 'string') message.date = raw.date
+    for (const [field, limit] of [['tag', LIMITS.tag], ['summary', LIMITS.summary]] as const) {
+      const value = raw[field]
+      if (value === undefined) continue
+      if (kind !== 'news') errors.push(`${named}: only a news post has a ${field}; it is left out`)
+      else if (!fits(value, limit, 1)) errors.push(`${named}: ${field} must be 1 to ${limit} characters; it is left out`)
+      else message[field] = value
+    }
     if (raw.button !== undefined) {
       const button = parseButton(raw.button, linkNames)
       if (typeof button === 'string') errors.push(`${named}: ${button}; the button is left out`)
@@ -309,15 +324,44 @@ export function formatText(text: string): string {
 export function localized(
   message: LiveMessage,
   language: string,
-): { title: string; text: string; button?: string; dismiss?: string } {
+): Localized {
   const t = message.translations[language] ?? message.translations[language.split('-')[0]] ?? {}
-  const out: { title: string; text: string; button?: string; dismiss?: string } = {
+  const out: Localized = {
     title: t.title ?? message.title,
     text: t.text ?? message.text,
   }
   if (message.button) out.button = t.button ?? message.button.label
   if (message.dismiss) out.dismiss = t.dismiss ?? message.dismiss
+  if (message.tag) out.tag = t.tag ?? message.tag
+  if (message.summary) out.summary = t.summary ?? message.summary
   return out
+}
+
+/**
+ * A news post's text as an article: blank lines start a paragraph, a run of
+ * lines that all start with "- " is a list, and each line is built as
+ * `formatText` builds it (escaped; bold, line breaks and approved links).
+ * A paragraph whose last lines are a list keeps its first lines as a paragraph.
+ */
+export function formatArticle(text: string): string {
+  return text.trim().split(/(?:\r?\n)[ \t]*(?:\r?\n)+/).map(block => {
+    const lines = block.split(/\r?\n/)
+    const first = lines.findIndex(line => line.startsWith('- '))
+    const listed = first >= 0 && lines.slice(first).every(line => line.startsWith('- '))
+    const words = listed ? lines.slice(0, first) : lines
+    const paragraph = words.length && words.join('').trim() ? `<p>${formatText(words.join('\n'))}</p>` : ''
+    const list = listed ? `<ul>${lines.slice(first).map(line => `<li>${formatText(line.slice(2))}</li>`).join('')}</ul>` : ''
+    return paragraph + list
+  }).join('')
+}
+
+/** 'today' or 'yesterday' for a YYYY-MM-DD day seen on `today`, otherwise nothing. */
+export function relativeDay(day: string, today: string): 'today' | 'yesterday' | undefined {
+  if (!DATE.test(day) || !DATE.test(today)) return undefined
+  if (day === today) return 'today'
+  const [y, m, d] = today.split('-').map(Number)
+  const before = new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10)
+  return day === before ? 'yesterday' : undefined
 }
 
 /** Newest first: by `date`, then `when.from`, then the day first seen; file order breaks ties. */
