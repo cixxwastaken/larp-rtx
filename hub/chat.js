@@ -28,6 +28,12 @@ const UNWANTED = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u
 const messageKey = n => 'msg:' + String(n).padStart(12, '0')
 const randomId = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, '0')).join('')
 const minuteOf = ms => new Date(ms).toISOString().slice(0, 16)
+// `from` (the poster's key) is for moderators only: players have no need to follow a key across renames.
+const shownTo = (sender, message) => {
+  if (sender?.mod === true) return message
+  const { from: _key, ...shown } = message
+  return shown
+}
 
 // The one gate every message passes through; the rules run in this order. `room` is { storage, now, rates }:
 // rates is the room's in-memory { last, stamps } per key (it resets when the room wakes, which is accepted).
@@ -103,15 +109,16 @@ export class ChatRoom {
     const [client, server] = [pair[0], pair[1]]
     const sender = { key, name, mod: request.headers.get('x-hub-mod') === '1', banned: request.headers.get('x-hub-banned') === '1' }
     const storage = this.ctx.storage
-    if (sender.banned) await storage.put('ban:' + key, this.now())
+    if (sender.banned) await storage.put('ban:' + key, 1)
     const recent = await storage.list({ prefix: 'msg:', reverse: true, limit: SEND_ON_CONNECT })
     // Built before the socket is accepted, so a failure here can't leave an accepted socket behind.
     const history = JSON.stringify({
       type: 'history',
-      messages: [...recent.values()].reverse(),
+      messages: [...recent.values()].reverse().map(message => shownTo(sender, message)),
       slow: (await storage.get('slow')) ?? 0,
       locked: (await storage.get('lockedAt')) !== undefined,
-      you: { name, mod: sender.mod },
+      // A moderator gets its own key too, to tell its own messages by key.
+      you: sender.mod ? { name, mod: true, key } : { name, mod: false },
     })
     this.ctx.acceptWebSocket(server)
     server.serializeAttachment(sender)
@@ -121,10 +128,15 @@ export class ChatRoom {
   }
 
   broadcast(frame) {
-    const text = JSON.stringify(frame)
+    this.sendEach(() => frame)
+  }
+
+  // Sends each socket the frame `build` makes for its sender (null sends nothing).
+  sendEach(build) {
     for (const ws of this.ctx.getWebSockets()) {
       try {
-        ws.send(text)
+        const frame = build(ws.deserializeAttachment())
+        if (frame) ws.send(JSON.stringify(frame))
       } catch {
         // A socket that is already gone is dropped by its own close event.
       }
@@ -138,9 +150,18 @@ export class ChatRoom {
     } catch {
       return
     }
-    if (frame?.type === 'send') await this.send(ws, frame)
-    else if (frame?.type === 'report') await this.report(ws, frame)
-    else if (frame?.type === 'mod') await this.moderate(ws, frame)
+    try {
+      if (frame?.type === 'send') await this.send(ws, frame)
+      else if (frame?.type === 'report') await this.report(ws, frame)
+      else if (frame?.type === 'mod') await this.moderate(ws, frame)
+    } catch {
+      // Room storage refused (a free-plan limit, most likely): say so rather than drop the message without a word.
+      try {
+        ws.send(JSON.stringify({ type: 'error', code: 'busy' }))
+      } catch {
+        // The socket is gone too.
+      }
+    }
   }
 
   async send(ws, frame) {
@@ -162,7 +183,7 @@ export class ChatRoom {
       await storage.delete(messageKey(at - KEEP))
       if (old) await storage.delete('id:' + old.id)
     }
-    this.broadcast({ type: 'message', message })
+    this.sendEach(viewer => ({ type: 'message', message: shownTo(viewer, message) }))
   }
 
   // Moderator frames. Only a socket the Worker marked mod (from MOD_KEYS) is heard; anyone else gets no reply.
@@ -194,7 +215,7 @@ export class ChatRoom {
           return
         case 'ban':
           if (!key) return fail('bad')
-          await storage.put('ban:' + key, this.now())
+          await storage.put('ban:' + key, 1)
           this.closeSockets(key, 'banned')
           await d1(() => this.env.DB.prepare('UPDATE accounts SET banned = ? WHERE key = ?').bind(1, key).run())
           await log('ban', key)
@@ -274,8 +295,7 @@ export class ChatRoom {
     const at = typeof frame.id === 'string' ? await storage.get('id:' + frame.id) : undefined
     const message = at === undefined ? undefined : await storage.get(at)
     if (!message) return fail('gone')
-    const minute = minuteOf(this.now())
-    const counter = `reports:${sender.key}:${minute.slice(0, 10)}`
+    const counter = `reports:${sender.key}:${minuteOf(this.now()).slice(0, 10)}`
     // Reserved before the insert, and under the lock, so parallel reports can't pass the limit together.
     const reserved = await this.exclusive(async () => {
       const used = (await storage.get(counter)) ?? 0
@@ -286,8 +306,9 @@ export class ChatRoom {
     if (!reserved) return fail('reports')
     await this.armAlarm()
     try {
+      // The message's own minute (already public), never the time it was reported. A deleted player's message has no key.
       await d1(() => this.env.DB.prepare('INSERT INTO queue (day, minute, reporter, message_id, message_from, message_name, text) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .bind(minute.slice(0, 10), minute, sender.key, message.id, message.from, message.name, message.text).run())
+        .bind(message.minute.slice(0, 10), message.minute, sender.key, message.id, message.from ?? '', message.name, message.text).run())
     } catch (error) {
       if (!(error instanceof DatabaseError)) throw error
       await storage.put(counter, Math.max(0, ((await storage.get(counter)) ?? 1) - 1))
@@ -321,7 +342,7 @@ export class ChatRoom {
       if (typeof body.name !== 'string' || !body.name) return reply(400, { ok: false })
       await this.rename(body.key, body.name)
     } else {
-      await this.rename(body.key, DELETED_NAME)
+      await this.rename(body.key, DELETED_NAME, { forget: true })
       await this.ctx.storage.delete('joined:' + body.key)
       await this.ctx.storage.delete('held:' + body.key)
       // Refuses any message from this key even if a socket survives; the alarm forgets the marker with the join records.
@@ -336,10 +357,16 @@ export class ChatRoom {
     if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(this.now() + ALARM_EVERY_MS)
   }
 
-  async rename(key, name) {
+  // Renames the key's stored messages. `forget` (a deleted account) also drops the key from them, so nothing links back.
+  // Players are told which messages changed (ids), moderators also whose key, and the key's own sockets that it is them.
+  async rename(key, name, { forget = false } = {}) {
     const storage = this.ctx.storage
+    const ids = []
     for (const [at, message] of await storage.list({ prefix: 'msg:' })) {
-      if (message.from === key && message.name !== name) await storage.put(at, { ...message, name })
+      if (message.from !== key) continue
+      ids.push(message.id)
+      const { from: _key, ...rest } = message
+      await storage.put(at, forget ? { ...rest, name } : { ...message, name })
     }
     for (const ws of this.ctx.getWebSockets()) {
       try {
@@ -349,7 +376,12 @@ export class ChatRoom {
         // A socket that is going away keeps its old attachment.
       }
     }
-    this.broadcast({ type: 'renamed', from: key, name })
+    this.sendEach(viewer => {
+      const frame = { type: 'renamed', ids, name }
+      if (viewer?.mod === true && !forget) frame.from = key
+      if (viewer?.key === key && !forget) frame.you = true
+      return frame
+    })
   }
 
   async alarm() {
@@ -361,6 +393,11 @@ export class ChatRoom {
         if (since < cutoff) await storage.delete(at)
         else left += 1
       }
+    }
+    // Mutes that have ended are done with; one still running keeps the alarm going.
+    for (const [at, until] of await storage.list({ prefix: 'mute:' })) {
+      if (typeof until !== 'number' || until <= this.now()) await storage.delete(at)
+      else left += 1
     }
     // Report counters are per day; the ones from earlier days are done with.
     const today = minuteOf(this.now()).slice(0, 10)

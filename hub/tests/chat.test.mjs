@@ -49,7 +49,8 @@ test('connecting sends history of at most 100 messages, the slow and locked stat
   assert.equal(history.messages[99].text, 'm150')
   assert.equal(history.slow, 5)
   assert.equal(history.locked, true)
-  assert.deepEqual(history.you, { name: 'QuietFalcon-417', mod: true })
+  // A moderator is told its own key, so its own messages are known by key; players are not sent keys at all.
+  assert.deepEqual(history.you, { name: 'QuietFalcon-417', mod: true, key: 'K1' })
   assert.deepEqual(socket.deserializeAttachment(), { key: 'K1', name: 'QuietFalcon-417', mod: true, banned: false })
 })
 
@@ -63,17 +64,35 @@ test('a sent message is broadcast to every socket with the minute-precision time
   const rig = roomNamespace(ChatRoom)
   rig.clock.now = Date.UTC(2026, 11, 28, 9, 5, 42, 123)
   const one = await open(rig, 'K1', 'QuietFalcon-417')
-  const two = await open(rig, 'K2', 'BoldOtter-208')
+  const two = await open(rig, 'K2', 'BoldOtter-208', { mod: '1' })
   await say(rig, one, 'hello there')
   for (const socket of [one, two]) {
     const { type, message } = socket.frames().at(-1)
     assert.equal(type, 'message')
     assert.equal(message.text, 'hello there')
-    assert.equal(message.from, 'K1')
     assert.equal(message.name, 'QuietFalcon-417')
     assert.equal(message.minute, '2026-12-28T09:05')
     assert.match(message.id, /^[0-9a-f]{16}$/)
   }
+  // The key goes to moderator sockets only.
+  assert.equal(two.frames().at(-1).message.from, 'K1')
+  assert.equal('from' in one.frames().at(-1).message, false)
+})
+
+test('players never get a key: history and messages carry from only for moderators', async () => {
+  const rig = roomNamespace(ChatRoom)
+  rig.ctx.storage.data.set('msg:000000000001', { id: 'a', from: 'K9', name: 'OldOwl-100', minute: '2026-12-28T10:00', text: 'x' })
+  rig.ctx.storage.data.set('seq', 1)
+  const mod = await open(rig, 'KM', 'ModFox-001', { mod: '1' })
+  const player = await open(rig, 'KP', 'PlainEel-002')
+  assert.equal(mod.frames()[0].messages[0].from, 'K9')
+  assert.deepEqual(player.frames()[0].messages[0], { id: 'a', name: 'OldOwl-100', minute: '2026-12-28T10:00', text: 'x' })
+  assert.deepEqual(player.frames()[0].you, { name: 'PlainEel-002', mod: false })
+  await say(rig, player, 'hi')
+  assert.equal(mod.frames().at(-1).message.from, 'KP')
+  assert.equal('from' in player.frames().at(-1).message, false)
+  // Stored messages keep the key, so moderators can still mute and ban.
+  assert.equal((await rig.ctx.storage.get('msg:000000000002')).from, 'KP')
 })
 
 test('empty text is refused with an error to the sender only', async () => {
@@ -91,6 +110,7 @@ test('empty text is refused with an error to the sender only', async () => {
 test('a banned account cannot send', async () => {
   const rig = roomNamespace(ChatRoom)
   const socket = await open(rig, 'K1', 'A-111', { banned: '1' })
+  assert.equal(rig.ctx.storage.data.get('ban:K1'), 1, 'a ban holds no time')
   await say(rig, socket, 'hi')
   assert.deepEqual(socket.frames().at(-1), { type: 'error', code: 'banned' })
 })
@@ -165,21 +185,33 @@ test('renamed and deleted rewrite stored names, and deleted closes the key\'s so
   const one = await open(rig, 'K1', 'QuietFalcon-417')
   const one2 = await open(rig, 'K1', 'QuietFalcon-417')
   const two = await open(rig, 'K2', 'BoldOtter-208')
+  const mod = await open(rig, 'KM', 'ModFox-001', { mod: '1' })
   await say(rig, one, 'a')
+  const a = one.frames().at(-1).message.id
   await say(rig, two, 'b')
   const event = (path, body) => rig.room.fetch(new Request('https://room/' + path, { method: 'POST', body: JSON.stringify(body) }))
-  const names = async () => [...(await rig.ctx.storage.list({ prefix: 'msg:' })).values()].map(m => m.name)
+  const stored = async () => [...(await rig.ctx.storage.list({ prefix: 'msg:' })).values()]
+  const names = async () => (await stored()).map(m => m.name)
 
   assert.equal((await event('renamed', { key: 'K1', name: 'NewName-999' })).status, 200)
   assert.deepEqual(await names(), ['NewName-999', 'BoldOtter-208'])
-  assert.deepEqual(two.frames().at(-1), { type: 'renamed', from: 'K1', name: 'NewName-999' })
+  // Players learn which messages changed, not whose key; the renamed player's own sockets are told it is them.
+  assert.deepEqual(two.frames().at(-1), { type: 'renamed', ids: [a], name: 'NewName-999' })
+  assert.deepEqual(mod.frames().at(-1), { type: 'renamed', ids: [a], name: 'NewName-999', from: 'K1' })
+  assert.deepEqual(one.frames().at(-1), { type: 'renamed', ids: [a], name: 'NewName-999', you: true })
   assert.equal(one.deserializeAttachment().name, 'NewName-999')
   await say(rig, one, 'c')
+  const c = one.frames().at(-1).message.id
   assert.equal(two.frames().at(-1).message.name, 'NewName-999')
 
   assert.equal((await event('deleted', { key: 'K1' })).status, 200)
   assert.deepEqual(await names(), ['deleted player', 'BoldOtter-208', 'deleted player'])
-  assert.deepEqual(two.frames().at(-1), { type: 'renamed', from: 'K1', name: 'deleted player' })
+  // No link back: the stored messages lose the key, and not even moderators are told it.
+  assert.deepEqual((await stored()).map(m => 'from' in m), [false, true, false])
+  assert.deepEqual(two.frames().at(-1), { type: 'renamed', ids: [a, c], name: 'deleted player' })
+  assert.deepEqual(mod.frames().at(-1), { type: 'renamed', ids: [a, c], name: 'deleted player' })
+  const late = await open(rig, 'KM2', 'ModEel-002', { mod: '1' })
+  assert.deepEqual(late.frames()[0].messages.map(m => m.from), [undefined, 'K2', undefined])
   assert.notEqual(one.closed, null)
   assert.notEqual(one2.closed, null)
   assert.equal(two.closed, null)
@@ -231,4 +263,12 @@ test('deleted still closes the key\'s other sockets when one is already closing,
   await say(rig, survivor, 'still here')
   assert.deepEqual(survivor.frames().at(-1), { type: 'error', code: 'banned' })
   assert.equal((await rig.ctx.storage.list({ prefix: 'msg:' })).size, 0)
+})
+
+test('a storage failure (a free-plan limit) on send answers busy instead of losing the message silently', async () => {
+  const rig = roomNamespace(ChatRoom)
+  const socket = await open(rig, 'K1', 'A-111')
+  rig.ctx.storage.put = async () => { throw new Error('storage limit exceeded') }
+  await say(rig, socket, 'hello')
+  assert.deepEqual(socket.frames().at(-1), { type: 'error', code: 'busy' })
 })

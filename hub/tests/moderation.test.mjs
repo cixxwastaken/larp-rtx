@@ -3,6 +3,7 @@ import test from 'node:test'
 import worker from '../worker.js'
 import { ChatRoom } from '../chat.js'
 import { makeToken } from '../auth.js'
+import { browseRuns } from '../runs.js'
 import { environment, deviceKey, roomNamespace } from './fakes.mjs'
 
 const SECOND = 1000
@@ -103,6 +104,24 @@ test('mute stops the account for the chosen time, and only 10, 60 or 1440 minute
   assert.equal(r.env.DB.modlog[0].detail, '60')
 })
 
+test('the alarm forgets mutes that have ended and keeps the ones still running', async () => {
+  const r = await rig()
+  const mod = await open(r, r.mod, 'Mod-001', { mod: true })
+  await frame(r, mod, { type: 'mod', action: 'mute', key: 'KSHORT', minutes: 10 })
+  await frame(r, mod, { type: 'mod', action: 'mute', key: 'KLONG', minutes: 1440 })
+  assert.equal(await r.ctx.storage.getAlarm(), r.clock.now + HOUR)
+  r.clock.now += HOUR
+  await r.ctx.storage.setAlarm(null)
+  await r.room.alarm()
+  assert.deepEqual([...(await r.ctx.storage.list({ prefix: 'mute:' })).keys()], ['mute:KLONG'])
+  assert.equal(await r.ctx.storage.getAlarm(), r.clock.now + HOUR, 'a running mute keeps the alarm going')
+  r.clock.now += 24 * HOUR
+  await r.ctx.storage.setAlarm(null)
+  await r.room.alarm()
+  assert.equal((await r.ctx.storage.list({ prefix: 'mute:' })).size, 0)
+  assert.equal(await r.ctx.storage.getAlarm(), null)
+})
+
 test("ban closes the key's sockets, sets banned in D1, and hides their profile and runs", async () => {
   const r = await rig()
   const viewer = await deviceKey()
@@ -113,7 +132,8 @@ test("ban closes the key's sockets, sets banned in D1, and hides their profile a
   const look = async () => {
     const { token } = await makeToken(r.env, viewer.publicKey, Date.now())
     const profile = await worker.fetch(new Request('https://hub.test/v1/profile/BadFox-666', { headers: { authorization: 'Bearer ' + token } }), r.env)
-    const runs = await (await worker.fetch(new Request('https://hub.test/v1/runs'), r.env)).json()
+    // The handler itself: the Worker's route caches browse answers for a minute.
+    const runs = await (await browseRuns(new Request('https://hub.test/v1/runs'), r.env)).json()
     return { profile: profile.status, runs: runs.runs.length }
   }
   assert.deepEqual(await look(), { profile: 200, runs: 1 })
@@ -123,7 +143,8 @@ test("ban closes the key's sockets, sets banned in D1, and hides their profile a
   const second = await open(r, badKey, 'BadFox-666')
   const innocent = await open(r, 'KOK', 'Fine-555')
   await frame(r, mod, { type: 'mod', action: 'ban', key: badKey })
-  assert.equal(r.ctx.storage.data.has('ban:' + badKey), true)
+  // A ban holds no time.
+  assert.equal(r.ctx.storage.data.get('ban:' + badKey), 1)
   assert.equal(r.env.DB.accounts.find(a => a.key === badKey).banned, 1)
   assert.ok(first.closed && second.closed)
   assert.equal(innocent.closed, null)

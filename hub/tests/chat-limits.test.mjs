@@ -282,3 +282,28 @@ test('two reports fired together at 9 of 10 used make one queue row and one repo
   assert.deepEqual(reporter.frames().filter(f => f.type === 'error'), [{ type: 'error', code: 'reports' }])
   assert.equal(room.ctx.storage.data.get('reports:REPORTER:2026-12-28'), 10)
 })
+
+test('a report keeps the message\'s own minute, not the time it was reported', async () => {
+  const room = rig()
+  const author = await open(room, 'AUTHOR', 'BoldOtter-208')
+  const reporter = await open(room, 'REPORTER')
+  const { id, minute } = await speak(room, author, 'hi')
+  room.clock.now += 2 * HOUR + 17 * MINUTE
+  await report(room, reporter, id)
+  assert.equal(reporter.frames().at(-1).type, 'reported')
+  assert.equal(minute, '2026-12-28T12:00')
+  assert.deepEqual([room.room.env.DB.queue[0].day, room.room.env.DB.queue[0].minute], ['2026-12-28', minute])
+})
+
+test('storage failures on a report or a mod action answer busy', async () => {
+  const room = rig()
+  const author = await open(room, 'AUTHOR', 'BoldOtter-208')
+  const reporter = await open(room, 'REPORTER')
+  const mod = await open(room, 'MOD', 'ModFox-001', { mod: '1' })
+  const { id } = await speak(room, author, 'hi')
+  room.ctx.storage.put = async () => { throw new Error('storage limit exceeded') }
+  await report(room, reporter, id)
+  assert.deepEqual(reporter.frames().at(-1), { type: 'error', code: 'busy' })
+  await room.room.webSocketMessage(mod, JSON.stringify({ type: 'mod', action: 'mute', key: 'AUTHOR', minutes: 10 }))
+  assert.deepEqual(mod.frames().at(-1), { type: 'error', code: 'busy' })
+})
