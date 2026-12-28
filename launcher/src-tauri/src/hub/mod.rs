@@ -321,10 +321,20 @@ impl Hub {
     }
 
     /// Starts the chat thread (replacing a running one). It needs a key on this PC; the outcome comes as events.
-    pub(crate) fn chat_open(&self, sink: std::sync::Arc<dyn chat::Sink>) -> Outcome<()> {
+    /// `ticket` comes from `chat_ticket`, taken when the command arrived: a close since then cancels this open.
+    pub(crate) fn chat_open(&self, ticket: u64, sink: std::sync::Arc<dyn chat::Sink>) -> Outcome<()> {
         self.ensure_joined()?;
         let url = self.url.as_deref().ok_or(HubError::Unavailable)?;
-        self.chat.open(url, self.client.clone(), sink)
+        self.chat.open_ticketed(ticket, url, self.client.clone(), sink)
+    }
+
+    pub(crate) fn chat_ticket(&self) -> u64 {
+        self.chat.ticket()
+    }
+
+    /// Cancels opens still on their way. Instant, so it can run before the work is queued.
+    pub(crate) fn chat_cancel(&self) {
+        self.chat.cancel();
     }
 
     pub(crate) fn chat_close(&self) -> Outcome<()> {
@@ -495,11 +505,14 @@ impl chat::Sink for WebView {
 
 #[tauri::command]
 pub(crate) async fn hub_chat_open(app: tauri::AppHandle, state: State<'_, Launcher>) -> Reply<()> {
-    run(state.hub.clone(), move |hub| hub.chat_open(std::sync::Arc::new(WebView(app)))).await
+    // The ticket is taken here, in arrival order, before the work waits for a worker thread.
+    let ticket = state.hub.chat_ticket();
+    run(state.hub.clone(), move |hub| hub.chat_open(ticket, std::sync::Arc::new(WebView(app)))).await
 }
 
 #[tauri::command]
 pub(crate) async fn hub_chat_close(state: State<'_, Launcher>) -> Reply<()> {
+    state.hub.chat_cancel();
     run(state.hub.clone(), Hub::chat_close).await
 }
 
@@ -1109,9 +1122,28 @@ mod tests {
             fn frame(&self, _: Value) {}
             fn state(&self, _: Value) {}
         }
-        assert_eq!(err(hub.chat_open(std::sync::Arc::new(Quiet))), HubError::NotJoined);
+        assert_eq!(err(hub.chat_open(hub.chat_ticket(), std::sync::Arc::new(Quiet))), HubError::NotJoined);
         assert!(!hub.chat.is_running());
         assert!(stub.requests().is_empty());
         assert_eq!(hub.chat_send("hi"), Err(HubError::Offline));
+    }
+
+    #[test]
+    fn a_close_that_arrives_during_the_open_leaves_no_connection() {
+        struct Quiet;
+        impl chat::Sink for Quiet {
+            fn frame(&self, _: Value) {}
+            fn state(&self, _: Value) {}
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let stub = Stub::start(answer);
+        let hub = joined(temp.path(), &stub);
+        let before = stub.requests().len();
+        let ticket = hub.chat_ticket(); // the open command arrives...
+        hub.chat_cancel(); // ...the close arrives before the open's key read finishes
+        hub.chat_open(ticket, std::sync::Arc::new(Quiet)).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!hub.chat.is_running());
+        assert_eq!(stub.requests().len(), before, "nothing reached the server");
     }
 }

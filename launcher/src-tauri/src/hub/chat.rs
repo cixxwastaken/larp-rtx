@@ -10,7 +10,7 @@
 
 use std::io::ErrorKind;
 use std::net::{TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -55,9 +55,14 @@ impl Tokens for Client {
 pub(crate) struct Timing {
     pub(crate) steps: &'static [u64],
     pub(crate) unit: Duration,
+    /// How long a read waits before the thread looks at commands and deadlines.
+    pub(crate) poll: Duration,
+    /// A Ping goes out every this many seconds while open; nothing heard for
+    /// twice as long means the socket is half-open and counts as dropped.
+    pub(crate) ping_seconds: u32,
 }
 
-pub(crate) const BACKOFF: Timing = Timing { steps: &[2, 5, 15, 30, 60], unit: Duration::from_secs(1) };
+pub(crate) const BACKOFF: Timing = Timing { steps: &[2, 5, 15, 30, 60], unit: Duration::from_secs(1), poll: POLL, ping_seconds: 30 };
 
 /// How long to wait on the network before looking at commands and the stop flag.
 const POLL: Duration = Duration::from_millis(200);
@@ -86,6 +91,9 @@ struct Running {
 #[derive(Default)]
 pub(crate) struct Chat {
     running: Mutex<Option<Running>>,
+    /// Counts opens and closes in the order the commands arrived. An open only
+    /// starts a socket if no later open or close happened since its ticket.
+    generation: AtomicU64,
 }
 
 /// `https://host` becomes `wss://host/v1/chat`. Plain `http://` (to `ws://`)
@@ -115,15 +123,41 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Chat {
+    #[cfg(test)]
     pub(crate) fn open(&self, base: &str, tokens: Arc<dyn Tokens>, sink: Arc<dyn Sink>) -> Result<(), HubError> {
         self.open_with(base, tokens, sink, BACKOFF, cfg!(test))
     }
 
+    /// Takes a place in line for an open. Called as the command arrives,
+    /// before any slow work, so a close that arrives later cancels it.
+    pub(crate) fn ticket(&self) -> u64 {
+        self.generation.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// An open that holds `ticket`: starts the thread only if nothing newer happened.
+    pub(crate) fn open_ticketed(&self, ticket: u64, base: &str, tokens: Arc<dyn Tokens>, sink: Arc<dyn Sink>) -> Result<(), HubError> {
+        self.launch(Some(ticket), base, tokens, sink, BACKOFF, cfg!(test))
+    }
+
     /// Starts the thread, replacing any earlier one. It returns at once; the
     /// outcome comes as states.
+    #[cfg(test)]
     pub(crate) fn open_with(&self, base: &str, tokens: Arc<dyn Tokens>, sink: Arc<dyn Sink>, timing: Timing, allow_plain: bool) -> Result<(), HubError> {
+        self.launch(None, base, tokens, sink, timing, allow_plain)
+    }
+
+    fn launch(&self, ticket: Option<u64>, base: &str, tokens: Arc<dyn Tokens>, sink: Arc<dyn Sink>, timing: Timing, allow_plain: bool) -> Result<(), HubError> {
         let url = socket_url(base, allow_plain).ok_or(HubError::Unavailable)?;
         let mut running = lock(&self.running);
+        // Checked under the lock, right before the thread starts: a close that
+        // came after this open was asked for wins.
+        match ticket {
+            Some(ticket) if self.generation.load(Ordering::SeqCst) != ticket => return Ok(()),
+            Some(_) => {}
+            None => {
+                self.generation.fetch_add(1, Ordering::SeqCst);
+            }
+        }
         if let Some(old) = running.take() {
             old.stop();
         }
@@ -140,9 +174,15 @@ impl Chat {
 
     /// Stops the thread and waits for it. Harmless when nothing runs.
     pub(crate) fn close(&self) {
+        self.cancel();
         if let Some(running) = lock(&self.running).take() {
             running.stop();
         }
+    }
+
+    /// Cancels opens that are still on their way, without waiting for anything.
+    pub(crate) fn cancel(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
     }
 
     #[cfg(test)]
@@ -333,8 +373,8 @@ impl Worker {
             Ok((mut socket, _)) => {
                 // Set on the socket itself: a cloned handle does not carry the timeout on Windows.
                 let _ = match socket.get_mut() {
-                    MaybeTlsStream::Plain(stream) => stream.set_read_timeout(Some(POLL)),
-                    MaybeTlsStream::Rustls(stream) => stream.get_ref().set_read_timeout(Some(POLL)),
+                    MaybeTlsStream::Plain(stream) => stream.set_read_timeout(Some(self.timing.poll)),
+                    MaybeTlsStream::Rustls(stream) => stream.get_ref().set_read_timeout(Some(self.timing.poll)),
                     _ => Ok(()),
                 };
                 Ok(socket)
@@ -347,7 +387,19 @@ impl Worker {
 
     /// Forwards frames in, sends commands out, until the socket ends.
     fn pump(&self, socket: &mut Socket) -> Ended {
+        let every = self.timing.unit * self.timing.ping_seconds;
+        let (mut heard, mut next_ping) = (Instant::now(), Instant::now() + every);
         loop {
+            // A socket can die without a word (sleep, a Wi-Fi change): ping, and give up when nothing comes back.
+            if Instant::now() >= next_ping {
+                if socket.send(Message::Ping(Vec::new().into())).is_err() {
+                    return self.ended();
+                }
+                next_ping += every;
+            }
+            if heard.elapsed() > every * 2 {
+                return self.ended();
+            }
             loop {
                 match self.inbox.try_recv() {
                     Ok(Msg::Frame(frame)) => {
@@ -363,7 +415,11 @@ impl Worker {
                     Err(TryRecvError::Empty) => break,
                 }
             }
-            match socket.read() {
+            let read = socket.read();
+            if read.is_ok() {
+                heard = Instant::now();
+            }
+            match read {
                 Ok(Message::Text(text)) => {
                     if let Ok(frame) = serde_json::from_str::<Value>(text.as_str()) {
                         self.sink.frame(frame);
@@ -535,7 +591,9 @@ mod tests {
         }
     }
 
-    const FAST: Timing = Timing { steps: &[2, 5], unit: Duration::from_millis(5) };
+    const FAST: Timing = Timing { steps: &[2, 5], unit: Duration::from_millis(5), poll: Duration::from_millis(5), ping_seconds: 1000 };
+    /// Pings every 10 ms, gives up after 20 ms of silence.
+    const HALF_OPEN: Timing = Timing { steps: &[2], unit: Duration::from_millis(5), poll: Duration::from_millis(5), ping_seconds: 2 };
 
     #[test]
     fn open_sends_authorization_and_emits_frames() {
@@ -792,5 +850,47 @@ mod tests {
             assert_eq!(chat.open_with(url, FakeTokens::new(), Arc::new(Events::default()), FAST, false), Err(HubError::Unavailable));
         }
         assert!(!chat.is_running());
+    }
+
+    #[test]
+    fn a_silent_half_open_socket_is_dropped_and_retried() {
+        // The server holds the connection open and never reads or answers.
+        let server = Server::start(|_, _| None, |_, _| std::thread::sleep(Duration::from_secs(2)));
+        let (chat, events) = (Chat::default(), Arc::new(Events::default()));
+        chat.open_with(&server.url, FakeTokens::new(), events.clone(), HALF_OPEN, true).unwrap();
+        events.wait_state("retrying");
+        assert_eq!(&events.names()[..3], ["connecting", "open", "retrying"]);
+        chat.close();
+    }
+
+    #[test]
+    fn a_server_that_answers_pings_keeps_the_socket_open() {
+        let server = Server::start(|_, _| None, |_, socket| listen(socket, &Mutex::default()));
+        let (chat, events) = (Chat::default(), Arc::new(Events::default()));
+        chat.open_with(&server.url, FakeTokens::new(), events.clone(), HALF_OPEN, true).unwrap();
+        events.wait_state("open");
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(events.names(), ["connecting", "open"], "pongs keep it alive well past the 20 ms deadline");
+        chat.close();
+    }
+
+    #[test]
+    fn a_close_that_overtakes_an_open_leaves_no_socket() {
+        let server = Server::start(|_, _| None, |_, socket| listen(socket, &Mutex::default()));
+        let (chat, events) = (Chat::default(), Arc::new(Events::default()));
+        let ticket = chat.ticket();
+        chat.close(); // arrives while the open is still reading the key file
+        chat.open_ticketed(ticket, &server.url, FakeTokens::new(), events.clone()).unwrap();
+        assert!(!chat.is_running());
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(server.upgrades().is_empty());
+        assert!(events.states().is_empty());
+        // A newer open wins over an older one, and a current ticket starts.
+        let (old, new) = (chat.ticket(), chat.ticket());
+        chat.open_ticketed(old, &server.url, FakeTokens::new(), events.clone()).unwrap();
+        assert!(!chat.is_running());
+        chat.open_ticketed(new, &server.url, FakeTokens::new(), events.clone()).unwrap();
+        events.wait_state("open");
+        chat.close();
     }
 }
