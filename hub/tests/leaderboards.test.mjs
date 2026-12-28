@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import worker from '../worker.js'
 import { environment, database } from './fakes.mjs'
-import { clearBoardMemory } from '../leaderboards.js'
+import { clearBoardMemory, boardMemorySize, leaderboard } from '../leaderboards.js'
 
 test.beforeEach(() => clearBoardMemory())
 
@@ -185,4 +185,19 @@ test('boards are public GETs, refuse an Origin header, and unknown boards are 40
   assert.equal((await get(env, '/v1/leaderboards/other')).status, 404)
   const post = await worker.fetch(new Request('https://hub.test/v1/leaderboards/runs', { method: 'POST' }), env)
   assert.equal(post.status, 404)
+})
+
+test('the memory cache is capped at 500 entries and evicts the oldest first', async () => {
+  const env = environment()
+  env.CACHE = { match: async () => undefined, put: async () => {} }
+  const ask = group => leaderboard(new Request('https://hub.test/v1/leaderboards/fastest?group=g' + group), env, 1_000)
+  for (let i = 0; i < 500; i++) await ask(i)
+  assert.equal(boardMemorySize(), 500)
+  const queries = env.DB.statements.length
+  await ask(500)
+  assert.equal(boardMemorySize(), 500)
+  await ask(1)
+  assert.equal(env.DB.statements.length, queries + 1, 'the newest entries are still cached')
+  await ask(0)
+  assert.equal(env.DB.statements.length, queries + 2, 'the oldest was evicted, so it queries again')
 })
