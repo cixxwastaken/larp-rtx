@@ -13,6 +13,23 @@ const MEDIAN_ROWS =
   "AND EXISTS (SELECT 1 FROM json_each(?) j WHERE json_extract(j.value, '$[0]') = r.board_group AND json_extract(j.value, '$[1]') IS r.gpu)" +
   ') WHERE rn IN ((n + 1) / 2, (n + 2) / 2)'
 
+// Must stay identical to leaderboards.js's statements (SQL there): the fake answers only these exact texts.
+const FASTEST =
+  'SELECT name, gpu, fps_mean, day FROM (' +
+  'SELECT a.name AS name, r.gpu AS gpu, r.fps_mean AS fps_mean, r.day AS day, ' +
+  'ROW_NUMBER() OVER (PARTITION BY r.key, r.gpu ORDER BY r.fps_mean DESC, r.id DESC) AS rn ' +
+  'FROM runs r JOIN accounts a ON a.key = r.key ' +
+  'WHERE r.board_group = ? AND r.capped = 0 AND r.hidden = 0 AND a.banned = 0' +
+  ') WHERE rn = 1 ORDER BY fps_mean DESC, name ASC LIMIT 100'
+const GROUPS =
+  'SELECT r.board_group AS board_group, COUNT(*) AS n FROM runs r JOIN accounts a ON a.key = r.key ' +
+  'WHERE r.hidden = 0 AND a.banned = 0 GROUP BY r.board_group ORDER BY n DESC, r.board_group ASC'
+const PLAYTIME =
+  'SELECT name, playtime_hours FROM accounts WHERE playtime_hours IS NOT NULL AND banned = 0 ORDER BY playtime_hours DESC, name ASC LIMIT 100'
+const RUNS =
+  'SELECT a.name AS name, COUNT(*) AS runs_posted FROM runs r JOIN accounts a ON a.key = r.key ' +
+  'WHERE r.hidden = 0 AND a.banned = 0 GROUP BY a.key ORDER BY runs_posted DESC, a.name ASC LIMIT 100'
+
 export function database({ failAll = false, clashNames = 0 } = {}) {
   const accounts = []
   const runs = []
@@ -72,6 +89,32 @@ export function database({ failAll = false, clashNames = 0 } = {}) {
         : y.r.id - x.r.id)
       return { results: listed.slice(offset, offset + limit).map(({ r, a }) => ({ ...r, name: a.name, show_runs: a.show_runs })) }
     }
+    if (kind === 'all' && sql === FASTEST) {
+      const best = new Map()
+      for (const r of runs) {
+        const a = accounts.find(x => x.key === r.key)
+        if (r.board_group !== args[0] || r.capped || r.hidden || !a || a.banned) continue
+        const id = JSON.stringify([r.key, r.gpu ?? null])
+        const top = best.get(id)
+        if (!top || r.fps_mean > top.fps_mean || (r.fps_mean === top.fps_mean && r.id > top.id)) best.set(id, r)
+      }
+      const rows = [...best.values()].map(r => ({ name: accounts.find(a => a.key === r.key).name, gpu: r.gpu ?? null, fps_mean: r.fps_mean, day: r.day }))
+      rows.sort((x, y) => y.fps_mean - x.fps_mean || x.name.localeCompare(y.name))
+      return { results: rows.slice(0, 100) }
+    }
+    if (kind === 'all' && (sql === GROUPS || sql === RUNS)) {
+      const counts = new Map()
+      for (const r of runs) {
+        const a = accounts.find(x => x.key === r.key)
+        if (r.hidden || !a || a.banned) continue
+        const id = sql === GROUPS ? r.board_group : r.key
+        counts.set(id, (counts.get(id) ?? 0) + 1)
+      }
+      if (sql === GROUPS) return { results: [...counts].map(([board_group, n]) => ({ board_group, n })).sort((x, y) => y.n - x.n || x.board_group.localeCompare(y.board_group)) }
+      return { results: [...counts].map(([key, n]) => ({ name: accounts.find(a => a.key === key).name, runs_posted: n })).sort((x, y) => y.runs_posted - x.runs_posted || x.name.localeCompare(y.name)).slice(0, 100) }
+    }
+    if (kind === 'all' && sql === PLAYTIME)
+      return { results: accounts.filter(a => a.playtime_hours !== null && !a.banned).map(a => ({ name: a.name, playtime_hours: a.playtime_hours })).sort((x, y) => y.playtime_hours - x.playtime_hours || x.name.localeCompare(y.name)).slice(0, 100) }
     if (kind === 'all' && sql === MEDIAN_ROWS) {
       // Re-implements the window-function statement: counted runs, partitioned by (board group, gpu), middle row(s) by fps.
       const pairs = JSON.parse(args[0])
@@ -169,10 +212,29 @@ export function chatNamespace({ fails = false } = {}) {
   }
 }
 
+// A stand-in for caches.default: records every match and put, keyed by the full request URL.
+export function cacheFake() {
+  const stored = new Map()
+  const calls = []
+  return {
+    calls,
+    stored,
+    match: async request => {
+      calls.push({ op: 'match', url: request.url })
+      const hit = stored.get(request.url)
+      return hit ? hit.clone() : undefined
+    },
+    put: async (request, response) => {
+      calls.push({ op: 'put', url: request.url, cacheControl: response.headers.get('cache-control'), status: response.status })
+      stored.set(request.url, response)
+    },
+  }
+}
+
 export const TOKEN_SECRET = 'test-secret-test-secret-test-secret-0123'
 
 export function environment(extra = {}) {
-  return { DB: database(), CHAT: chatNamespace(), TOKEN_SECRET, MOD_KEYS: '', ...extra }
+  return { DB: database(), CHAT: chatNamespace(), CACHE: cacheFake(), TOKEN_SECRET, MOD_KEYS: '', ...extra }
 }
 
 const base64url = bytes => {
