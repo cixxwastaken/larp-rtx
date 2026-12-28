@@ -65,14 +65,14 @@ struct Stored {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     protected: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    seed: Option<String>,
+    seed: Option<Zeroizing<String>>,
 }
 
 /// The unencrypted backup the player keeps themselves.
 #[derive(Serialize, Deserialize)]
 struct Backup {
     version: u64,
-    key: String,
+    key: Zeroizing<String>,
 }
 
 fn seed_from(bytes: Vec<u8>) -> Option<Seed> {
@@ -170,19 +170,34 @@ mod seal {
         Ok(Stored {
             version: VERSION,
             protected: None,
-            seed: Some(STANDARD.encode(seed.as_slice())),
+            seed: Some(Zeroizing::new(STANDARD.encode(seed.as_slice()))),
         })
     }
 
     pub(super) fn unprotect(stored: &Stored) -> Option<Seed> {
-        seed_from(STANDARD.decode(stored.seed.as_deref()?).ok()?)
+        seed_from(STANDARD.decode(stored.seed.as_ref()?.as_bytes()).ok()?)
     }
 }
 
-fn write(base: &Path, seed: &Seed) -> Result<()> {
+/// Writes the key file. Without `replace` the write never overwrites:
+/// the staged file is renamed into place only if nothing is there, so
+/// two racing `create` calls cannot replace each other's key.
+fn write(base: &Path, seed: &Seed, replace: bool) -> Result<()> {
     let stored = seal::protect(seed)?;
-    // The staged file is created private (mode 0600 on Linux).
-    crate::settings::atomic_write(&base.join(FILE), &serde_json::to_vec_pretty(&stored)?)
+    let bytes = Zeroizing::new(serde_json::to_vec_pretty(&stored)?);
+    let path = base.join(FILE);
+    if replace {
+        // The staged file is created private (mode 0600 on Linux).
+        return crate::settings::atomic_write(&path, &bytes);
+    }
+    let staged = crate::settings::stage_write(&path, &bytes)?;
+    match staged.persist_noclobber(&path) {
+        Ok(_) => Ok(()),
+        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+            bail!("A hub key already exists")
+        }
+        Err(error) => Err(error.error).context("Saving the hub key"),
+    }
 }
 
 fn random_seed() -> Result<Seed> {
@@ -195,21 +210,21 @@ fn random_seed() -> Result<Seed> {
 /// Makes a new key. It refuses when any file is already there, readable
 /// or not, so a key is never replaced by accident.
 pub(crate) fn create(base: &Path) -> Result<Identity> {
-    if base.join(FILE).exists() {
+    if base.join(FILE).try_exists().unwrap_or(true) {
         bail!("A hub key already exists");
     }
     let seed = random_seed()?;
-    write(base, &seed)?;
+    write(base, &seed, false)?;
     Ok(Identity::from_seed(&seed))
 }
 
 pub(crate) fn load(base: &Path) -> Loaded {
     let bytes = match std::fs::read(base.join(FILE)) {
-        Ok(bytes) => bytes,
+        Ok(bytes) => Zeroizing::new(bytes),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Loaded::Missing,
         Err(_) => return Loaded::Unreadable,
     };
-    let seed = serde_json::from_slice::<Stored>(&bytes)
+    let seed = serde_json::from_slice::<Stored>(bytes.as_slice())
         .ok()
         .filter(|stored| stored.version == VERSION)
         .and_then(|stored| seal::unprotect(&stored));
@@ -226,24 +241,25 @@ pub(crate) fn export(base: &Path, to: &Path) -> Result<()> {
     };
     let backup = Backup {
         version: VERSION,
-        key: URL_SAFE_NO_PAD.encode(identity.seed().as_slice()),
+        key: Zeroizing::new(URL_SAFE_NO_PAD.encode(identity.seed().as_slice())),
     };
-    crate::settings::atomic_write(to, &serde_json::to_vec_pretty(&backup)?)
+    let bytes = Zeroizing::new(serde_json::to_vec_pretty(&backup)?);
+    crate::settings::atomic_write(to, &bytes)
 }
 
 /// Replaces the current key with the one in a backup.
 pub(crate) fn import(base: &Path, from: &Path) -> Result<Identity> {
-    let backup: Backup = serde_json::from_slice(&std::fs::read(from).context("Reading the backup")?)
+    let backup: Backup = serde_json::from_slice(&Zeroizing::new(std::fs::read(from).context("Reading the backup")?))
         .context("That is not a hub key backup")?;
     if backup.version != VERSION {
         bail!("That is not a hub key backup");
     }
     let seed = URL_SAFE_NO_PAD
-        .decode(&backup.key)
+        .decode(backup.key.as_bytes())
         .ok()
         .and_then(seed_from)
         .context("That is not a hub key backup")?;
-    write(base, &seed)?;
+    write(base, &seed, true)?;
     Ok(Identity::from_seed(&seed))
 }
 
@@ -293,6 +309,30 @@ mod tests {
         let signature = Signature::from_bytes(&decode(&signature).try_into().unwrap());
         key.verify(message, &signature).unwrap();
         assert!(key.verify(b"another message", &signature).is_err());
+    }
+
+    #[test]
+    fn racing_creates_make_exactly_one_key() {
+        for _ in 0..20 {
+            let temp = tempfile::tempdir().unwrap();
+            let base = temp.path().to_path_buf();
+            let gate = std::sync::Arc::new(std::sync::Barrier::new(8));
+            let threads: Vec<_> = (0..8)
+                .map(|_| {
+                    let (base, gate) = (base.clone(), gate.clone());
+                    std::thread::spawn(move || {
+                        gate.wait();
+                        create(&base).ok().map(|identity| identity.public_key_b64())
+                    })
+                })
+                .collect();
+            let made: Vec<String> = threads
+                .into_iter()
+                .filter_map(|t| t.join().unwrap())
+                .collect();
+            assert_eq!(made.len(), 1, "{made:?}");
+            assert_eq!(ready(&base).public_key_b64(), made[0]);
+        }
     }
 
     #[test]
