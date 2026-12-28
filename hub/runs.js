@@ -161,7 +161,7 @@ const BROWSE_BY_FPS = BROWSE_SELECT + 'ORDER BY r.board_group ASC, r.capped ASC,
 const BROWSE_BY_NEW = BROWSE_SELECT + 'ORDER BY r.id DESC LIMIT ? OFFSET ?'
 // The middle row (or two) of each (board group, GPU) pair on the page, over runs that count: uncapped, not hidden, poster not banned.
 // ?1 is a JSON array of [board_group, gpu] pairs; a missing GPU is null and matches null.
-const MEDIAN_ROWS =
+export const MEDIAN_ROWS =
   'SELECT board_group, gpu, fps_mean FROM (' +
   'SELECT r.board_group AS board_group, r.gpu AS gpu, r.fps_mean AS fps_mean, ' +
   'ROW_NUMBER() OVER (PARTITION BY r.board_group, r.gpu ORDER BY r.fps_mean) AS rn, ' +

@@ -15,7 +15,7 @@ const FASTEST =
   ') WHERE rn = 1 ORDER BY fps_mean DESC, name ASC LIMIT 100'
 const GROUPS =
   'SELECT r.board_group AS board_group, COUNT(*) AS n FROM runs r JOIN accounts a ON a.key = r.key ' +
-  'WHERE r.hidden = 0 AND a.banned = 0 GROUP BY r.board_group ORDER BY n DESC, r.board_group ASC'
+  'WHERE r.hidden = 0 AND a.banned = 0 GROUP BY r.board_group ORDER BY n DESC, r.board_group ASC LIMIT 200'
 const PLAYTIME =
   'SELECT name, playtime_hours FROM accounts WHERE playtime_hours IS NOT NULL AND banned = 0 ORDER BY playtime_hours DESC, name ASC LIMIT 100'
 const RUNS =
@@ -49,17 +49,41 @@ async function runsPosted(_request, env) {
 
 const BOARDS = { '/v1/leaderboards/fastest': fastest, '/v1/leaderboards/groups': groups, '/v1/leaderboards/playtime': playtime, '/v1/leaderboards/runs': runsPosted }
 
-// env.CACHE is for tests; in the Worker it is the default cache. Only 200 responses are stored, keyed by the full URL.
-export async function leaderboard(request, env) {
+// caches.default does nothing on *.workers.dev, so each isolate also keeps answers in memory for the same 300 s.
+const memory = new Map()
+export const clearBoardMemory = () => memory.clear()
+
+// Only the path and the group matter, so an extra query parameter cannot bypass the cache.
+function cacheKey(request) {
+  const url = new URL(request.url)
+  const key = new URL(url.origin + url.pathname)
+  const group = url.searchParams.get('group')
+  if (url.pathname.endsWith('/fastest') && group !== null) key.searchParams.set('group', group)
+  return key.href
+}
+
+const answer = (status, text) => new Response(text, { status, headers: { 'content-type': 'application/json', 'cache-control': `max-age=${CACHE_SECONDS}` } })
+
+// env.CACHE is for tests; in the Worker it is the default cache. Only 200 responses are stored.
+export async function leaderboard(request, env, now = Date.now()) {
   const board = BOARDS[new URL(request.url).pathname]
   if (!board) return reply(404, { ok: false })
+  const key = cacheKey(request)
+  for (const [at, entry] of memory) if (entry.expires <= now) memory.delete(at)
+  const remembered = memory.get(key)
+  if (remembered) return answer(200, remembered.text)
   const cache = env.CACHE ?? caches.default
-  const hit = await cache.match(request)
-  if (hit) return hit
+  const keyed = new Request(key)
+  const hit = await cache.match(keyed)
+  if (hit) {
+    memory.set(key, { text: await hit.clone().text(), expires: now + CACHE_SECONDS * 1000 })
+    return hit
+  }
   const response = await board(request, env)
   if (response.status !== 200) return response
-  const stored = new Response(response.body, response)
-  stored.headers.set('cache-control', `max-age=${CACHE_SECONDS}`)
-  await cache.put(request, stored.clone())
+  const text = await response.text()
+  memory.set(key, { text, expires: now + CACHE_SECONDS * 1000 })
+  const stored = answer(200, text)
+  await cache.put(keyed, stored.clone())
   return stored
 }

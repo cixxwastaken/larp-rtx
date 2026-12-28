@@ -1,34 +1,12 @@
+import { SQL } from '../leaderboards.js'
+import { MEDIAN_ROWS } from '../runs.js'
+
 // In-memory stand-ins for the Worker's bindings. Later tasks add Durable Object storage, sockets and cache here.
 
 // A stand-in for D1. `accounts` rows live in memory and every statement is recorded.
 // Options: failAll makes every statement throw; clashNames makes that many inserts fail on a taken name.
-// Must stay identical to runs.js's statement: the fake answers only this exact text.
-const MEDIAN_ROWS =
-  'SELECT board_group, gpu, fps_mean FROM (' +
-  'SELECT r.board_group AS board_group, r.gpu AS gpu, r.fps_mean AS fps_mean, ' +
-  'ROW_NUMBER() OVER (PARTITION BY r.board_group, r.gpu ORDER BY r.fps_mean) AS rn, ' +
-  'COUNT(*) OVER (PARTITION BY r.board_group, r.gpu) AS n ' +
-  'FROM runs r JOIN accounts a ON a.key = r.key ' +
-  'WHERE r.capped = 0 AND r.hidden = 0 AND a.banned = 0 ' +
-  "AND EXISTS (SELECT 1 FROM json_each(?) j WHERE json_extract(j.value, '$[0]') = r.board_group AND json_extract(j.value, '$[1]') IS r.gpu)" +
-  ') WHERE rn IN ((n + 1) / 2, (n + 2) / 2)'
-
-// Must stay identical to leaderboards.js's statements (SQL there): the fake answers only these exact texts.
-const FASTEST =
-  'SELECT name, gpu, fps_mean, day FROM (' +
-  'SELECT a.name AS name, r.gpu AS gpu, r.fps_mean AS fps_mean, r.day AS day, ' +
-  'ROW_NUMBER() OVER (PARTITION BY r.key, r.gpu ORDER BY r.fps_mean DESC, r.id DESC) AS rn ' +
-  'FROM runs r JOIN accounts a ON a.key = r.key ' +
-  'WHERE r.board_group = ? AND r.capped = 0 AND r.hidden = 0 AND a.banned = 0' +
-  ') WHERE rn = 1 ORDER BY fps_mean DESC, name ASC LIMIT 100'
-const GROUPS =
-  'SELECT r.board_group AS board_group, COUNT(*) AS n FROM runs r JOIN accounts a ON a.key = r.key ' +
-  'WHERE r.hidden = 0 AND a.banned = 0 GROUP BY r.board_group ORDER BY n DESC, r.board_group ASC'
-const PLAYTIME =
-  'SELECT name, playtime_hours FROM accounts WHERE playtime_hours IS NOT NULL AND banned = 0 ORDER BY playtime_hours DESC, name ASC LIMIT 100'
-const RUNS =
-  'SELECT a.name AS name, COUNT(*) AS runs_posted FROM runs r JOIN accounts a ON a.key = r.key ' +
-  'WHERE r.hidden = 0 AND a.banned = 0 GROUP BY a.key ORDER BY runs_posted DESC, a.name ASC LIMIT 100'
+// The fake answers only the Worker's own statements; real SQL behaviour is checked in real-sql.test.mjs.
+const { FASTEST, GROUPS, PLAYTIME, RUNS } = SQL
 
 export function database({ failAll = false, clashNames = 0 } = {}) {
   const accounts = []
@@ -110,7 +88,7 @@ export function database({ failAll = false, clashNames = 0 } = {}) {
         const id = sql === GROUPS ? r.board_group : r.key
         counts.set(id, (counts.get(id) ?? 0) + 1)
       }
-      if (sql === GROUPS) return { results: [...counts].map(([board_group, n]) => ({ board_group, n })).sort((x, y) => y.n - x.n || x.board_group.localeCompare(y.board_group)) }
+      if (sql === GROUPS) return { results: [...counts].map(([board_group, n]) => ({ board_group, n })).sort((x, y) => y.n - x.n || x.board_group.localeCompare(y.board_group)).slice(0, 200) }
       return { results: [...counts].map(([key, n]) => ({ name: accounts.find(a => a.key === key).name, runs_posted: n })).sort((x, y) => y.runs_posted - x.runs_posted || x.name.localeCompare(y.name)).slice(0, 100) }
     }
     if (kind === 'all' && sql === PLAYTIME)

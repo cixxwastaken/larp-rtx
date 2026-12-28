@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import worker from '../worker.js'
-import { environment } from './fakes.mjs'
+import { environment, database } from './fakes.mjs'
+import { clearBoardMemory } from '../leaderboards.js'
+
+test.beforeEach(() => clearBoardMemory())
 
 const GROUP = 'atlantic|0.7.3|current|2560x1440|dlss|quality|high|on|off'
 const OTHER = 'atlantic|0.7.3|current|1920x1080|dlss|quality|high|on|off'
@@ -118,7 +121,7 @@ test('a second request within 300 s is served from cache without a D1 query', as
   assert.equal(env.CACHE.calls.filter(c => c.op === 'put').length, 1)
 })
 
-test('the cache is keyed by the full URL, so each group has its own entry', async () => {
+test('each group has its own cache entry', async () => {
   const env = environment()
   const ann = account(env, 'AnnFox-101')
   run(env, ann)
@@ -128,6 +131,40 @@ test('the cache is keyed by the full URL, so each group has its own entry', asyn
   assert.equal(b.rows.length, 0)
 })
 
+test('a repeat request is served from memory even when the injected cache never hits', async () => {
+  const env = environment()
+  env.CACHE = { match: async () => undefined, put: async () => {} }
+  account(env, 'AnnFox-101', { playtime_hours: 3 })
+  await get(env, '/v1/leaderboards/playtime')
+  const queries = env.DB.statements.length
+  const again = await get(env, '/v1/leaderboards/playtime')
+  assert.equal(again.status, 200)
+  assert.equal((await again.json()).rows.length, 1)
+  assert.equal(env.DB.statements.length, queries)
+})
+
+test('memory entries expire after 300 s', async () => {
+  const { leaderboard } = await import('../leaderboards.js')
+  const env = environment()
+  env.CACHE = { match: async () => undefined, put: async () => {} }
+  const ask = now => leaderboard(new Request('https://hub.test/v1/leaderboards/runs'), env, now)
+  await ask(1_000)
+  await ask(300_000)
+  assert.equal(env.DB.statements.length, 1)
+  await ask(301_001)
+  assert.equal(env.DB.statements.length, 2)
+})
+
+test('an extra query parameter hits the same entry', async () => {
+  const env = environment()
+  const path = '/v1/leaderboards/fastest?group=' + encodeURIComponent(GROUP)
+  await get(env, path)
+  await get(env, path + '&x=1')
+  await get(env, '/v1/leaderboards/groups')
+  await get(env, '/v1/leaderboards/groups?x=1&y=2')
+  assert.equal(env.DB.statements.length, 2)
+})
+
 test('errors are not cached', async () => {
   const env = environment()
   await get(env, '/v1/leaderboards/fastest')
@@ -135,7 +172,6 @@ test('errors are not cached', async () => {
 })
 
 test('a database failure is busy and is not cached', async () => {
-  const { database } = await import('./fakes.mjs')
   const env = environment({ DB: database({ failAll: true }) })
   const response = await get(env, '/v1/leaderboards/groups')
   assert.equal(response.status, 503)
