@@ -753,7 +753,6 @@ export default {
   "Async Compute Queue": "Hàng đợi Async Compute",
   "Asynchronous compute": "Tính toán bất đồng bộ",
   "Auto": "Tự động",
-  "Auto (0.2)": "Tự động (0.2)",
   "Auto (1.5s)": "Tự động (1.5s)",
   "Auto (2.40)": "Tự động (2.40)",
   "Auto (PC)": "Tự động (PC)",

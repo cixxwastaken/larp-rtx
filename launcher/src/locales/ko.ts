@@ -782,7 +782,6 @@ export default {
   "Async Compute Queue": "비동기 컴퓨트 큐 (Async Compute)",
   "Asynchronous compute": "비동기 연산",
   "Auto": "자동",
-  "Auto (0.2)": "자동 (0.2)",
   "Auto (1.5s)": "자동 (1.5초)",
   "Auto (2.40)": "자동 (2.40)",
   "Auto (Desktop)": "자동 (바탕 화면 해상도)",

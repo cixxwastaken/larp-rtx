@@ -386,7 +386,7 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
       return { disabled: true, offHint: t('Only when Upscaler is set to DLSS, FSR or Auto.') }
     }
     const sharp = settingValue('upscaler_sharpening')
-    if (sharp === 'off') {
+    if (sharp === 'off' || sharp === 'default') {
       return { disabled: true, offHint: t('Only when Upscaler Sharpening is on.') }
     }
   }
@@ -468,7 +468,7 @@ function formatSliderReadout(
   }
   if (key === 'upscaler_sharpening') {
     const steps = ['off', '0.1', '0.2', '0.3', '0.4', '0.5', '0.6', '0.7', '0.8', '0.9', '1']
-    if (val === 'default') return { text: t('Auto (0.2)'), isDefault: true, index: 2, min: 0, max: 10, pct: 20 }
+    if (val === 'default') return { text: t('Auto ({0})', t('Off')), isDefault: true, index: 0, min: 0, max: 10, pct: 0 }
     if (val === 'off') return { text: t('Off'), isDefault: false, index: 0, min: 0, max: 10, pct: 0 }
     const idx = Math.max(0, steps.indexOf(val))
     const numeric = Number.parseFloat(val)

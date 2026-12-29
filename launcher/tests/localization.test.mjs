@@ -316,8 +316,11 @@ test('FSR offers NIS on Radeon and RTX without changing the saved DLSS filter', 
   }
   values.upscaler = 'dlss'
   assert.match(context.renderSegmentedHtml('setting', key, 'cas', segmentedTitleControls[key]), /data-seg-value="cas"\s+aria-checked="true"/)
-  values.upscaler_sharpening = 'off'
-  assert.ok(context.getFieldDimState(key).disabled)
+  // Sharpening is off by default, so its filter does nothing then either.
+  for (const strength of ['off', 'default']) {
+    values.upscaler_sharpening = strength
+    assert.ok(context.getFieldDimState(key).disabled, strength)
+  }
 })
 
 test('Series S native mode matches supported DLSS output sizes', () => {

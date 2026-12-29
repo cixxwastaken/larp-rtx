@@ -167,7 +167,7 @@ impl Target {
             Target::Field { .. } | Target::OutputSize { .. } => None,
             Target::Upscaler => Some("DLSS where the card has it, else FSR"),
             Target::UpscalerScale => None,
-            Target::Sharpening => Some("0.2"),
+            Target::Sharpening => Some("off"),
             Target::RayReconstruction => Some("off"),
             Target::NeuralRendering => Some("off"),
             Target::NeuralRenderingScale => Some("100%"),
@@ -3002,6 +3002,14 @@ mod tests {
         assert!(mode.choices.iter().any(|c| c.text == "native" && c.value == 1.0));
         assert!(mode.choices.iter().any(|c| c.text == "quality" && c.value == 2.0 / 3.0));
         assert!(mode.choices.iter().any(|c| c.text == "performance" && c.value == 0.5));
+    }
+
+    #[test]
+    fn the_upscaled_picture_is_not_sharpened_by_default() {
+        let def = SETTINGS.iter().find(|s| s.key == "upscaler_sharpening").unwrap();
+        assert_eq!(def.target.layer_default(), Some("off"));
+        // The menus look the default up among the choices.
+        assert!(def.choices.contains(&c("off", 0.0)));
     }
 
     #[test]

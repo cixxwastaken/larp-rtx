@@ -779,7 +779,6 @@ export default {
   "Async Compute Queue": "Асинхронная очередь вычислений",
   "Asynchronous compute": "Асинхронные вычисления",
   "Auto": "Авто",
-  "Auto (0.2)": "Авто (0,2)",
   "Auto (1.5s)": "Авто (1,5 с)",
   "Auto (2.40)": "Авто (2,40)",
   "Auto (Desktop)": "Авто (рабочий стол)",

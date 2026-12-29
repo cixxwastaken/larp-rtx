@@ -758,7 +758,6 @@ export default {
   "Async Compute Queue": "非同期コンピュートキュー",
   "Asynchronous compute": "非同期コンピュート",
   "Auto": "自動",
-  "Auto (0.2)": "自動 (0.2)",
   "Auto (1.5s)": "自動 (1.5 秒)",
   "Auto (2.40)": "自動 (2.40)",
   "Auto (PC)": "自動 (PC)",
