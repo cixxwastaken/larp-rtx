@@ -798,6 +798,14 @@ impl Pending {
             || self.shaders.iter().any(|s| crate::draw::BAKE_PIXEL_SHADERS.contains(&s.hash.as_str()))
     }
 
+    /// Whether a draw or dispatch with it waits until it is made, with no
+    /// limit. All do with `graphics` ([`wait_all_graphics`]) and `quads`
+    /// ([`quad_variant_waits`]) on; a cull always does, or the indirect draws
+    /// behind it read another frame's counts.
+    fn waits_until_made(&self, graphics: bool, quads: bool) -> bool {
+        self.culls() || graphics && (quads || self.base.is_none() || self.lasting())
+    }
+
     /// Graphics state of this pipeline, following `base` for quad-mask
     /// variants whose state lives on the base pipeline.
     fn graphics_state(&self) -> Option<&GraphicsState> {
@@ -1102,18 +1110,32 @@ fn first_ready(p: &Arc<Pending>) -> Option<&Option<HostPipeline>> {
     result
 }
 
+/// Every draw and dispatch waits here until its pipeline is made, with no
+/// limit after which its work is left out: world geometry, shadows and quad
+/// mask variants too. An object left out for a few frames is seen, and what a
+/// dispatch or a bake would have written can stay wrong for the whole run.
+///
+/// No wait can be for a thread that waits in turn: the caller makes the
+/// pipeline itself ([`claim`]), or whoever took it from the queue is making it
+/// now, and neither asks anything of the title's threads. (Bedrock, by
+/// sanzaru-js, GPL-3.0-or-later, waits the same way.)
 fn wait_until_ready(p: &Arc<Pending>, frame: u64) {
-    if p.culls() {
-        wait_for(p, frame);
+    wait_until_ready_with(p, frame, wait_all_graphics(), quad_variant_waits());
+}
+
+/// [`wait_until_ready`] with its two switches given.
+fn wait_until_ready_with(p: &Arc<Pending>, frame: u64, graphics: bool, quads: bool) {
+    if p.waits_until_made(graphics, quads) {
+        wait_for(p, frame, true);
     } else if p.slow.load(Ordering::Relaxed) {
         wait(p, frame);
     } else if waits_for_all() {
-        // Non-lasting quad mask variants seamlessly fall back to their base
-        // pipeline (`draw::State::quad_pipeline`) while workers finish building
-        // them (#1640), eliminating multi-second title-thread stalls.
-        let skip_quad = p.base.is_some() && !p.lasting() && !quad_variant_waits();
-        if !skip_quad && (!p.is_async_geometry() || wait_all_graphics()) {
-            wait_for(p, frame);
+        // What the switches leave out: a quad mask variant falls back to its
+        // base pipeline (`draw::State::quad_pipeline`) and world geometry is
+        // not drawn, while workers make them.
+        let skip_quad = p.base.is_some() && !p.lasting() && !quads;
+        if !skip_quad && !p.is_async_geometry() {
+            wait_for(p, frame, false);
         }
     } else {
         wait(p, frame);
@@ -1123,29 +1145,52 @@ fn wait_until_ready(p: &Arc<Pending>, frame: u64) {
     }
 }
 
-/// `LARP_WAIT_PIPELINES=1` forces synchronous waits even on depth-tested world
-/// geometry and shadow PSOs (useful for deterministic benchmarks or debugging).
-fn wait_all_graphics() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_WAIT_PIPELINES").is_some_and(|v| v == "1"))
+/// Whether a wait switch is on: on unless it is set to an off value.
+fn on_unless_off(value: Option<&std::ffi::OsStr>) -> bool {
+    !value.and_then(|v| v.to_str()).map(str::trim).is_some_and(|v| {
+        v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false")
+    })
 }
 
-/// `LARP_QUAD_VARIANT_WAIT=1` restores synchronous waiting on non-lasting quad
-/// mask PSO variants (#1640). Off by default so draws fall back to the base PSO
-/// while background workers compile unseen variants.
-fn quad_variant_waits() -> bool {
+/// `LARP_WAIT_PIPELINES=0` (non-parity, opt-in only: no preset sets it) puts
+/// the limits back on the waits, and leaves draws of depth-tested world
+/// geometry out while their pipeline is being made.
+fn wait_all_graphics() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var_os("LARP_QUAD_VARIANT_WAIT").is_some_and(|v| v == "1");
+        let on = on_unless_off(std::env::var_os("LARP_WAIT_PIPELINES").as_deref());
         if on {
-            tracing::info!("pipelines: draws wait for their quad mask variant being made (LARP_QUAD_VARIANT_WAIT)");
+            // Not fed, the title's watchdog ends the run if one frame waits 30 s.
+            let watchdog_fed = HEARTBEAT.load(Ordering::Relaxed) != 0;
+            tracing::info!(watchdog_fed, "pipelines: every draw and dispatch waits until its pipeline is made, with no limit");
+        } else {
+            tracing::warn!("pipelines: non-parity: draws are left out while their pipeline is made (LARP_WAIT_PIPELINES=0)");
         }
         on
     })
 }
 
-/// Whether a draw or dispatch waits beyond the frame's budget, up to
-/// the in-world stall limit. On where the title's watchdog can be fed
+/// `LARP_QUAD_VARIANT_WAIT=0` (non-parity, opt-in only) waits for no
+/// non-lasting quad mask variant (#1640): its draws fall back to the base
+/// pipeline while workers make it. Unset, it follows [`wait_all_graphics`].
+fn quad_variant_waits() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let asked = std::env::var_os("LARP_QUAD_VARIANT_WAIT");
+        let on = quad_waits_for(asked.as_deref(), wait_all_graphics());
+        if !on {
+            tracing::warn!("pipelines: non-parity: draws do not wait for their quad mask variant (LARP_QUAD_VARIANT_WAIT, LARP_WAIT_PIPELINES)");
+        }
+        on
+    })
+}
+
+fn quad_waits_for(asked: Option<&std::ffi::OsStr>, graphics: bool) -> bool {
+    if asked.is_some() { on_unless_off(asked) } else { graphics }
+}
+
+/// With `LARP_WAIT_PIPELINES=0` only: whether a draw or dispatch waits beyond
+/// the frame's budget, up to the in-world stall limit. On where the title's watchdog can be fed
 /// ([`feed_watchdog_at`]: this build of the title); otherwise the frame's
 /// budget ([`wait`]) and the waits past it ([`wait_lasting`]).
 ///
@@ -1226,9 +1271,10 @@ fn made_so_far() -> u64 {
 /// "host pipelines: all made" line).
 static SHORT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
-/// Waits for `p` with the watchdog fed ([`feeder`]). While the adaptive
-/// cache trimmer is still cold, leave in-world compiles on workers: a driver call on
-/// this thread cannot be interrupted when the wait expires.
+/// Waits for `p` with the watchdog fed ([`feeder`]), until it is made with
+/// `until_made`. A wait with a limit leaves in-world compiles on workers while
+/// the adaptive cache trimmer is still cold: a driver call on this thread
+/// cannot be interrupted when the wait expires.
 ///
 /// A compute pipeline is made here too, not put at the front of the queue
 /// for a worker: in one cold run a thread that waited hid the title's next
@@ -1239,7 +1285,7 @@ static SHORT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// here, the title's next need is a compiler of its own beside the
 /// workers. (The budgeted waits leave compute to the workers: a compile
 /// can take many seconds, and those waits can end.)
-fn wait_for(p: &Arc<Pending>, frame: u64) {
+fn wait_for(p: &Arc<Pending>, frame: u64, until_made: bool) {
     let _zone = larp_tracy::zone!("pipeline: wait until made");
     feeder();
     if IN_WAIT.fetch_add(1, Ordering::Relaxed) == 0 {
@@ -1262,13 +1308,14 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
     }
     let started = Instant::now();
     let startup = recovering_preloads();
-    let made_here_flag = (startup || !drivercache::adaptive() || drivercache::warm_mapped()) && claim(p);
+    let made_here_flag =
+        (until_made || startup || !drivercache::adaptive() || drivercache::warm_mapped()) && claim(p);
     if made_here_flag {
         let _noted = crate::stall::doing(crate::stall::Doing::PipelineMake, frame);
         make_here(p);
     } else if p.made.get().is_none() {
         let _noted = crate::stall::doing(crate::stall::Doing::PipelineWait, frame);
-        wait_for_worker(p, frame, started, worker_wait_limit(p, startup));
+        wait_for_worker(p, frame, started, worker_wait_limit(p, startup || until_made));
     }
     let waited = started.elapsed();
     crate::host::note_hitch_us(crate::host::HITCH_PSO_WAIT, waited.as_micros() as u64);
@@ -1338,9 +1385,9 @@ fn warning_due(elapsed: Duration, next: &mut Duration) -> bool {
     true
 }
 
-fn worker_wait_limit(p: &Pending, startup: bool) -> Option<Duration> {
+fn worker_wait_limit(p: &Pending, until_made: bool) -> Option<Duration> {
     // Missing a cull leaves indirect draws reading another frame's counts.
-    if startup || p.culls() {
+    if until_made || p.culls() {
         return None;
     }
     Some(Duration::from_secs(if p.lasting() { 10 } else { 4 }))
@@ -4443,7 +4490,7 @@ mod tests {
         // A second request must leave the slow job for a worker, even if
         // it could otherwise be claimed for synchronous compilation.
         p.queue_state.store(REQUESTED, Ordering::Relaxed);
-        wait_until_ready(&p, 43);
+        wait_until_ready_with(&p, 43, false, false);
         assert_eq!(p.queue_state.load(Ordering::Relaxed), REQUESTED);
         assert!(p.made.get().is_none());
 
@@ -4451,6 +4498,39 @@ mod tests {
         assert_eq!(worker_wait_limit(&compute, false), Some(Duration::from_secs(10)));
         wait_for_worker(&compute, 44, Instant::now(), Some(Duration::ZERO));
         assert!(compute.slow.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn every_draw_and_dispatch_waits_until_made_by_default() {
+        let hash = "0123456789abcdef";
+        let draw = Arc::new(Pending::new(vec![test_shader("pixel", hash)], None));
+        let dispatch = Pending::new(vec![test_shader("compute", hash)], None);
+        let mut quad = Pending::new(vec![test_shader("pixel", hash)], None);
+        quad.base = Some(draw.clone());
+        for p in [&*draw, &dispatch, &quad] {
+            assert!(p.waits_until_made(true, true));
+            assert!(!p.waits_until_made(false, false));
+            // Nothing puts a limit back on such a wait.
+            assert_eq!(worker_wait_limit(p, true), None);
+        }
+        // The variants' own switch leaves out only them.
+        assert!(draw.waits_until_made(true, false));
+        assert!(!quad.waits_until_made(true, false));
+    }
+
+    #[test]
+    fn only_an_off_value_turns_the_waits_off() {
+        use std::ffi::OsStr;
+        for on in [None, Some(""), Some("1"), Some("on"), Some("invalid")] {
+            assert!(on_unless_off(on.map(OsStr::new)), "{on:?}");
+        }
+        for off in ["0", " 0 ", "off", "FALSE"] {
+            assert!(!on_unless_off(Some(OsStr::new(off))), "{off}");
+        }
+        assert!(quad_waits_for(None, true));
+        assert!(!quad_waits_for(None, false));
+        assert!(quad_waits_for(Some(OsStr::new("1")), false));
+        assert!(!quad_waits_for(Some(OsStr::new("0")), true));
     }
 
     #[test]
