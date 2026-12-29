@@ -2,6 +2,20 @@
   "version": 1,
   "messages": [
     {
+      "id": "2026-12-29-fluxer-invite",
+      "kind": "news",
+      "date": "2026-12-29",
+      "tag": "Community",
+      "summary": "The old Fluxer invite expired. Here's the new one, and it won't run out.",
+      "title": "New Fluxer invite link",
+      "text": "The Fluxer invite in the launcher's side rail has expired. Use the new permanent link instead: [fluxer.gg/at8ZSuGC](https://fluxer.gg/at8ZSuGC)\n\nThe side rail link gets fixed in the next launcher update.",
+      "button": {
+        "label": "Join on Fluxer",
+        "go": "link",
+        "target": "https://fluxer.gg/at8ZSuGC"
+      }
+    },
+    {
       "id": "2026-12-27-save-load-banner",
       "kind": "banner",
       "tone": "warning",
