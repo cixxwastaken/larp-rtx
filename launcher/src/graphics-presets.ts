@@ -161,20 +161,19 @@ export function smartFrameGeneration(enabled = true): GraphicsPreset {
   }
 }
 
+// Presets leave frame generation as the player set it: off by default, never switched on by a preset.
 export function graphicsPresets() {
   const nvidia = isNvidiaGpu()
-  const fg = smartFrameGeneration()
   const pins = presetOverrides()
   return profiles.map(profile => {
     const settings: Values = {
-      ...fg.settings,
       upscaler: nvidia ? 'dlss' : 'fsr', upscaler_mode: profile.mode,
       texture_detail: profile.id === 'max-fps' ? '1 level down' : 'full',
       draw_scale: profile.draw, lod_scale: 'default',
       crowd_density: profile.density, traffic_density: profile.density,
     }
     for (const key of pins) delete settings[key]
-    return { ...profile, launch: fg.launch, settings }
+    return { ...profile, launch: {}, settings }
   })
 }
 
@@ -260,16 +259,18 @@ export function customPreset(): GraphicsPreset | undefined {
   const key = mixKey()
   try {
     const saved = JSON.parse(sessionMixes.get(key) ?? localStorage.getItem(key) ?? 'null')
-    if (typeof saved?.launch?.useMfgUnlocker !== 'boolean' || !saved.settings) return
-    // Only restore keys still owned by a tier, excluding current Linux pins.
+    if (!saved?.settings || typeof saved.settings !== 'object') return
+    // Only restore keys still owned by a tier, excluding current Linux pins. Frame generation
+    // and the unlocker belong to the player, not to a tier: a mix saved by an older launcher
+    // keeps them, and they are left out here.
     const settings: Values = {}
     for (const name of Object.keys(graphicsPresets()[0].settings)) {
-      if (!Object.hasOwn(saved.settings, name) && ['upscaler', 'upscaler_mode', 'frame_generation'].includes(name)) continue
+      if (!Object.hasOwn(saved.settings, name) && ['upscaler', 'upscaler_mode'].includes(name)) continue
       const value = saved.settings[name]
       if (typeof value !== 'string' || !value || /[\r\n\0]/.test(value)) return
       settings[name] = value
     }
-    return { launch: { useMfgUnlocker: saved.launch.useMfgUnlocker }, settings }
+    return { launch: {}, settings }
   } catch {
     return undefined
   }

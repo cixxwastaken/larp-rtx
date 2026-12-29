@@ -301,6 +301,7 @@ test('changing console after a Pro trim discards all Pro detail Undo fields', as
     app.config = config({ resolution: '2560x1440' })
     app.applyConsoleProfile('ps5-pro')
     app.applyGraphicsPreset('quality')
+    Object.assign(app.values, app.smartFrameGeneration().settings) // The player chose 2x; presets never do.
     app.handleFitAction('trim-fit')
     assert.equal(app.activeConsoleProfile(), 'series-x')
     assert.match(app.renderFitHint(), /undo-fit/)
@@ -585,6 +586,7 @@ test('Series S at Max FPS still offers granular Trim and Undo when over budget',
   app.config.launch.cardBudget = 6100
   app.values = { neural_rendering: 'on', ray_reconstruction: 'on' }
   app.applyGraphicsPreset('max-fps')
+  Object.assign(app.values, app.smartFrameGeneration().settings) // The player chose 2x; presets never do.
   const original = { ...app.values }
   assert.equal(app.currentFit().verdict, 'over')
   assert.match(app.renderFitHint(), /trim-fit/)
@@ -605,6 +607,7 @@ test('tier Undo skips manual draw, LOD, crowd and traffic edits, including pendi
   app.config = config({ resolution: '3840x2160' })
   app.applyConsoleProfile('ps5-pro')
   app.applyGraphicsPreset('quality')
+  Object.assign(app.values, app.smartFrameGeneration().settings) // The player chose 2x; presets never do.
   app.handleFitAction('trim-fit')
   assert.equal(app.graphicsPresets().find(app.matchesPreset).id, 'max-fps')
   const edits = { lod_scale: '75%', crowd_density: '50%', traffic_density: '75%' }
@@ -627,6 +630,7 @@ test('Undo disappears after all actual trim changes are replaced, even if the ti
   app.values = {}
   app.config = config({ resolution: '3840x2160', cardBudget: 6900 })
   app.applyGraphicsPreset('quality')
+  Object.assign(app.values, app.smartFrameGeneration().settings) // The player chose 2x; presets never do.
   const original = { ...app.values }
   app.handleFitAction('trim-fit')
   assert.match(app.renderFitHint(), /undo-fit/)
@@ -648,6 +652,7 @@ test('Trim simulates whole profile and tier steps and restores both with one Und
     app.hardware = { ...ampere, vramBytes: 12 * 2 ** 30 }
     app.applyConsoleProfile('ps5-pro')
     app.applyGraphicsPreset('quality')
+    Object.assign(app.values, app.smartFrameGeneration().settings) // The player chose 2x; presets never do.
     app.hardware = { ...ampere, vramBytes: gb * 2 ** 30 }
     assert.equal(app.currentFit().verdict, 'over')
     app.handleFitAction('trim-fit')

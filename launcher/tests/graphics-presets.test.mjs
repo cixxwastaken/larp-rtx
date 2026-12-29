@@ -162,8 +162,8 @@ test('all four graphics tiers preserve the console profile and personal choices 
       assert.equal(batch.texture_detail, id === 'max-fps' ? '1 level down' : 'full')
       assert.equal(batch.upscaler_mode, mode)
       assert.equal(batch.upscaler, nvidia ? 'dlss' : 'fsr')
-      assert.equal(batch.frame_generator, batch.upscaler)
-      assert.equal(batch.frame_generation, '2x')
+      assert.ok(!('frame_generator' in batch))
+      assert.ok(!('frame_generation' in batch))
       assert.equal(app.activeConsoleProfile(), 'ps5-pro')
       assert.equal(app.config.launch.resolution, 'default')
       for (const [key, value] of Object.entries(personal)) assert.equal(app.values[key], value)
@@ -381,6 +381,26 @@ test('Recommended settings clear Pro when switching to Series S and preserve ord
   }
 })
 
+test('graphics presets leave frame generation off by default and as the player set it', () => {
+  for (const arch of ['turing', 'ampere', 'ada', 'blackwell', 'rdna3', 'unknown']) {
+    const app = fixture(arch)
+    app.packages = [{ id: 'streamline', status: 'Verified' }, { id: 'mfg', status: 'Verified' }]
+    for (const preset of app.graphicsPresets()) {
+      assert.ok(!('frame_generation' in preset.settings), arch + ' ' + preset.id)
+      assert.ok(!('frame_generator' in preset.settings), arch + ' ' + preset.id)
+      assert.equal(Object.keys(preset.launch).length, 0, arch + ' ' + preset.id)
+    }
+    for (const id of ['max-fps', 'performance', 'balanced', 'quality']) {
+      app.applyGraphicsPreset(id)
+      assert.equal(app.settingValue('frame_generation'), 'default', arch + ' ' + id)
+      assert.equal(app.config.launch.useMfgUnlocker, false, arch + ' ' + id)
+    }
+    app.values.frame_generation = '3x'
+    app.applyGraphicsPreset('balanced')
+    assert.equal(app.values.frame_generation, '3x', arch + ': a chosen multiplier stays')
+  }
+})
+
 test('smart 2x requires verified runtimes for older RTX, respects Linux pins and never unlocks Blackwell or AMD', () => {
   for (const arch of ['turing', 'ampere', 'ada', 'blackwell', 'rdna3']) {
     const app = fixture(arch)
@@ -403,7 +423,7 @@ test('smart 2x requires verified runtimes for older RTX, respects Linux pins and
   }
 })
 
-test('smart presets use Streamline and preserve neural rendering when choosing 2x', () => {
+test('smart 2x uses Streamline, and presets preserve neural rendering and the unlocker', () => {
   for (const arch of ['turing', 'ampere', 'ada', 'blackwell', 'rdna3', 'unknown']) {
     const app = fixture(arch)
     app.values.neural_rendering = 'on'
@@ -421,7 +441,7 @@ test('smart presets use Streamline and preserve neural rendering when choosing 2
       assert.equal(fg.settings.frame_generation, '2x')
       assert.equal(fg.launch.useMfgUnlocker, false)
       app.applyGraphicsPreset('balanced')
-      assert.equal(app.config.launch.useMfgUnlocker, false)
+      assert.equal(app.config.launch.useMfgUnlocker, true, 'a preset leaves the unlocker as the player set it')
       assert.equal(app.values.neural_rendering, 'on')
       assert.doesNotMatch(app.neuralRenderingWarning(), /openNR/)
     }
