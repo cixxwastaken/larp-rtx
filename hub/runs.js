@@ -2,7 +2,7 @@
 import { checkHardware } from './hardware.js'
 import { readJson, signedIn, liveAccount } from './accounts.js'
 import { reply, d1 } from './http.js'
-import { cached } from './cache.js'
+import { cached, bumpBoards } from './cache.js'
 
 const MAX_BODY = 8192
 const PER_DAY = 20
@@ -151,7 +151,9 @@ export async function deleteRun(request, env, now = Date.now()) {
   const id = new URL(request.url).pathname.slice('/v1/runs/'.length)
   if (!/^\d{1,15}$/.test(id)) return reply(404, { ok: false })
   const result = await d1(() => env.DB.prepare('DELETE FROM runs WHERE id = ? AND key = ?').bind(Number(id), key).run())
-  return result.meta.changes === 0 ? reply(404, { ok: false }) : reply(200, { ok: true })
+  if (result.meta.changes === 0) return reply(404, { ok: false })
+  await bumpBoards(env)
+  return reply(200, { ok: true })
 }
 
 // Both orders keep board groups in one block; uncapped runs rank above capped ones, which are never ranked.

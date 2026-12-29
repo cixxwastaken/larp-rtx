@@ -320,6 +320,7 @@ test('delete works only for the owner', async () => {
   assert.equal((await remove(owner, 'abc')).status, 404)
   assert.equal((await remove(owner, id)).status, 200)
   assert.equal(env.DB.runs.length, 0)
+  assert.equal(env.DB.stamp, 1, 'a deleted run leaves the boards at once')
   assert.equal((await remove(owner, id)).status, 404)
   assert.equal((await deleteRun(send('DELETE', '/v1/runs/' + id), env, NOW)).status, 401)
 })

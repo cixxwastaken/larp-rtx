@@ -2,12 +2,15 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import worker from '../worker.js'
 import { environment, database } from './fakes.mjs'
+import { BOARD_STAMP_SQL } from '../cache.js'
 import { clearBoardMemory, boardMemorySize, leaderboard } from '../leaderboards.js'
 
 test.beforeEach(() => clearBoardMemory())
 
 const GROUP = 'atlantic|0.7.3|current|2560x1440|dlss|quality|high|on|off'
 const OTHER = 'atlantic|0.7.3|current|1920x1080|dlss|quality|high|on|off'
+// D1 queries for the boards themselves; the board stamp read is counted apart.
+const boardQueries = env => env.DB.statements.filter(s => s.sql !== BOARD_STAMP_SQL.READ).length
 const get = (env, path, headers) => worker.fetch(new Request('https://hub.test' + path, { headers }), env)
 
 let next = 0
@@ -49,7 +52,7 @@ test('fastest refuses a missing, empty or overlong group', async () => {
   for (const query of ['', '?group=', '?group=' + 'x'.repeat(200)]) {
     assert.equal((await get(env, '/v1/leaderboards/fastest' + query)).status, 400, query)
   }
-  assert.equal(env.DB.statements.length, 0)
+  assert.equal(boardQueries(env), 0)
   assert.equal(env.CACHE.calls.filter(c => c.op === 'put').length, 0)
 })
 
@@ -104,12 +107,12 @@ test('banned accounts are left out of every board', async () => {
   assert.deepEqual((await (await get(env, '/v1/leaderboards/runs')).json()).rows.map(r => r.name), ['GoodOwl-777'])
 })
 
-test('a second request within 300 s is served from cache without a D1 query', async () => {
+test('a second request within 300 s is served from cache without a board query', async () => {
   const env = environment()
   account(env, 'AnnFox-101', { playtime_hours: 3 })
   const first = await get(env, '/v1/leaderboards/playtime')
   assert.equal(first.status, 200)
-  const queries = env.DB.statements.length
+  const queries = boardQueries(env)
   assert.equal(queries, 1)
   const puts = env.CACHE.calls.filter(c => c.op === 'put')
   assert.equal(puts.length, 1)
@@ -117,7 +120,7 @@ test('a second request within 300 s is served from cache without a D1 query', as
   assert.equal(puts[0].cacheControl, 'max-age=300')
   const second = await get(env, '/v1/leaderboards/playtime')
   assert.deepEqual(await second.json(), await first.json())
-  assert.equal(env.DB.statements.length, queries)
+  assert.equal(boardQueries(env), queries)
   assert.equal(env.CACHE.calls.filter(c => c.op === 'put').length, 1)
 })
 
@@ -136,11 +139,11 @@ test('a repeat request is served from memory even when the injected cache never 
   env.CACHE = { match: async () => undefined, put: async () => {} }
   account(env, 'AnnFox-101', { playtime_hours: 3 })
   await get(env, '/v1/leaderboards/playtime')
-  const queries = env.DB.statements.length
+  const queries = boardQueries(env)
   const again = await get(env, '/v1/leaderboards/playtime')
   assert.equal(again.status, 200)
   assert.equal((await again.json()).rows.length, 1)
-  assert.equal(env.DB.statements.length, queries)
+  assert.equal(boardQueries(env), queries)
 })
 
 test('memory entries expire after 300 s', async () => {
@@ -150,9 +153,9 @@ test('memory entries expire after 300 s', async () => {
   const ask = now => leaderboard(new Request('https://hub.test/v1/leaderboards/runs'), env, now)
   await ask(1_000)
   await ask(300_000)
-  assert.equal(env.DB.statements.length, 1)
+  assert.equal(boardQueries(env), 1)
   await ask(301_001)
-  assert.equal(env.DB.statements.length, 2)
+  assert.equal(boardQueries(env), 2)
 })
 
 test('an extra query parameter hits the same entry', async () => {
@@ -162,7 +165,7 @@ test('an extra query parameter hits the same entry', async () => {
   await get(env, path + '&x=1')
   await get(env, '/v1/leaderboards/groups')
   await get(env, '/v1/leaderboards/groups?x=1&y=2')
-  assert.equal(env.DB.statements.length, 2)
+  assert.equal(boardQueries(env), 2)
 })
 
 test('errors are not cached', async () => {
@@ -193,11 +196,26 @@ test('the memory cache is capped at 500 entries and evicts the oldest first', as
   const ask = group => leaderboard(new Request('https://hub.test/v1/leaderboards/fastest?group=g' + group), env, 1_000)
   for (let i = 0; i < 500; i++) await ask(i)
   assert.equal(boardMemorySize(), 500)
-  const queries = env.DB.statements.length
+  const queries = boardQueries(env)
   await ask(500)
   assert.equal(boardMemorySize(), 500)
   await ask(1)
-  assert.equal(env.DB.statements.length, queries + 1, 'the newest entries are still cached')
+  assert.equal(boardQueries(env), queries + 1, 'the newest entries are still cached')
   await ask(0)
-  assert.equal(env.DB.statements.length, queries + 2, 'the oldest was evicted, so it queries again')
+  assert.equal(boardQueries(env), queries + 2, 'the oldest was evicted, so it queries again')
+})
+
+test('a change on another server copy shows at once: a new board stamp skips the cached board', async () => {
+  const env = environment()
+  env.CACHE = { match: async () => undefined, put: async () => {} }
+  const key = account(env, 'AmberSparrow-322', { playtime_hours: 27 })
+  const names = async () => (await (await get(env, '/v1/leaderboards/playtime')).json()).rows.map(r => r.name)
+  assert.deepEqual(await names(), ['AmberSparrow-322'])
+  // What a rename handled by another copy leaves behind: the new name and a new stamp in D1, and this copy's memory untouched.
+  env.DB.accounts.find(a => a.key === key).name = 'cykeenon'
+  env.DB.stamp += 1
+  assert.deepEqual(await names(), ['cykeenon'])
+  assert.equal(boardQueries(env), 2)
+  assert.deepEqual(await names(), ['cykeenon'])
+  assert.equal(boardQueries(env), 2, 'the new board is cached under the new stamp')
 })

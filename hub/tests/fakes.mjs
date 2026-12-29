@@ -1,5 +1,6 @@
 import { SQL } from '../leaderboards.js'
 import { MEDIAN_ROWS } from '../runs.js'
+import { BOARD_STAMP_SQL } from '../cache.js'
 
 // In-memory stand-ins for the Worker's bindings. Later tasks add Durable Object storage, sockets and cache here.
 
@@ -16,10 +17,16 @@ export function database({ failAll = false, clashNames = 0 } = {}) {
   const retired = []
   const statements = []
   let clashes = clashNames
+  let stamp = 0
 
   function execute(sql, args, kind) {
     statements.push({ sql, args })
     if (failAll) throw new Error('D1 is unavailable')
+    if (kind === 'first' && sql === BOARD_STAMP_SQL.READ) return stamp ? { version: stamp } : null
+    if (kind === 'run' && sql === BOARD_STAMP_SQL.BUMP) {
+      stamp += 1
+      return { success: true, meta: { changes: 1 } }
+    }
     if (kind === 'first') {
       if (sql === 'SELECT COUNT(*) AS n FROM accounts WHERE joined = ?')
         return { n: accounts.filter(a => a.joined === args[0]).length }
@@ -213,6 +220,12 @@ export function database({ failAll = false, clashNames = 0 } = {}) {
     modlog,
     retired,
     statements,
+    get stamp() {
+      return stamp
+    },
+    set stamp(value) {
+      stamp = value
+    },
     prepare(sql) {
       return {
         bind: (...args) => ({

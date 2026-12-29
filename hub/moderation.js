@@ -4,6 +4,7 @@ import { isModerator, isPublicKey } from './auth.js'
 import { signedIn, readJson, nameTaken, applyName } from './accounts.js'
 import { nameProblem } from './names.js'
 import { reply, d1 } from './http.js'
+import { bumpBoards } from './cache.js'
 
 const MAX_BODY = 200
 const LIST_LIMIT = 200
@@ -62,6 +63,7 @@ export async function hideRun(request, env, now = Date.now()) {
   const hidden = read.value.hidden
   const result = await d1(() => env.DB.prepare('UPDATE runs SET hidden = ? WHERE id = ?').bind(hidden ? 1 : 0, id).run())
   if (result.meta.changes === 0) return reply(404, { ok: false })
+  await bumpBoards(env)
   await logAction(env, dayOf(now), who.key, hidden ? 'hide-run' : 'unhide-run', id)
   return reply(200, { ok: true })
 }

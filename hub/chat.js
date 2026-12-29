@@ -4,6 +4,7 @@ import { isModerator } from './auth.js'
 import { signedIn } from './accounts.js'
 import { reply, d1, DatabaseError } from './http.js'
 import { logAction, dayOf } from './moderation.js'
+import { bumpBoards } from './cache.js'
 
 const KEEP = 500
 const SEND_ON_CONNECT = 100
@@ -218,12 +219,14 @@ export class ChatRoom {
           await storage.put('ban:' + key, 1)
           this.closeSockets(key, 'banned')
           await d1(() => this.env.DB.prepare('UPDATE accounts SET banned = ? WHERE key = ?').bind(1, key).run())
+          await bumpBoards(this.env)
           await log('ban', key)
           return
         case 'unban':
           if (!key) return fail('bad')
           await storage.delete('ban:' + key)
           await d1(() => this.env.DB.prepare('UPDATE accounts SET banned = ? WHERE key = ?').bind(0, key).run())
+          await bumpBoards(this.env)
           await log('unban', key)
           return
         case 'slow':

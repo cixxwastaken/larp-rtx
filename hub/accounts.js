@@ -3,6 +3,7 @@ import { isPublicKey, makeChallenge, makeToken, verifySignIn, isModerator, check
 import { checkHardware, PROFILE_FIELDS } from './hardware.js'
 import { randomName, isRandomName, nameProblem } from './names.js'
 import { reply, readCapped, d1 } from './http.js'
+import { bumpBoards } from './cache.js'
 
 const MAX_BODY = 1024
 const HOUR_MS = 3_600_000
@@ -203,6 +204,7 @@ export async function rename(request, env, now = Date.now(), pick = randomInt) {
       throw error
     }
     if (result.meta.changes === 0) return (await wait()) ?? reply(401, { ok: false })
+    await bumpBoards(env)
     await tellRoom(env, 'renamed', { key, name })
     return reply(200, { name })
   }
@@ -222,6 +224,7 @@ export async function deleteAccount(request, env, now = Date.now()) {
   await d1(() => env.DB.prepare('UPDATE queue SET message_from = ?, message_name = ? WHERE message_from = ?').bind('', DELETED_NAME, key).run())
   await d1(() => env.DB.prepare('UPDATE queue SET reporter = ? WHERE reporter = ?').bind('', key).run())
   await d1(() => env.DB.prepare('DELETE FROM accounts WHERE key = ?').bind(key).run())
+  await bumpBoards(env)
   await tellRoom(env, 'deleted', { key })
   return reply(200, { ok: true })
 }
@@ -258,6 +261,7 @@ export async function applyName(env, key, name, day) {
   if (result.meta.changes === 0) return { taken: true }
   if (!isRandomName(row.name) && row.name.toLowerCase() !== lower) await retire(env, row.name, day)
   await d1(() => env.DB.prepare("UPDATE name_requests SET status = 'approved' WHERE key = ? AND status = 'open'").bind(key).run())
+  await bumpBoards(env)
   await tellRoom(env, 'renamed', { key, name })
   return { name }
 }
