@@ -99,7 +99,7 @@ These come with the new base:
 - **First-person view through the game's own prompt.** The game's first/third-person prompt (Y or Triangle on the perspective screen) now switches the view, using the game's own view modes and distance presets, without an extra blink. This replaces the base's older forced first-person mode, and the frame warp still follows the view.
 - **LarpRTX itself:** the name throughout the launcher, the in-game menu, the overlay and the logs; `larp-rtx.exe` and `larp-rtx-launcher.exe`; the RT logo; and the default **LarpRTX** colour scheme, now graphite black and NVIDIA green (#76b900) in the launcher, the window frame and the overlay.
 - **Updates and reports from this repository.** Update checks, downloads and issue reports go to [github.com/cixxwastaken/larp-rtx](https://github.com/cixxwastaken/larp-rtx). Downloads are accepted only from GitHub's release asset hosts, and only for the exact release file asked for.
-- **The LarpRTX community** on [Fluxer](https://fluxer.gg/pyn9buDF), linked from the launcher's side rail.
+- **The LarpRTX community** on [Fluxer](https://fluxer.gg/at8ZSuGC), linked from the launcher's side rail.
 - **VIrage support:** the benchmark page uses VIrage's official v0.7.3 package from GitHub, checked against its SHA-256, with the `virage-reference`, `atlantic` and `atlantic-day-night` tracks.
 - **Old core paths carried forward:** a saved core path to `larp.exe` (LarpCity, legacy LarpRTX) or to the discontinued project's core moves to the `larp-rtx.exe` that ships with the launcher.
 

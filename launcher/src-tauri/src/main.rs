@@ -799,7 +799,7 @@ const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ("releases", "https://github.com/cixxwastaken/larp-rtx/releases"),
     ("report-issue", diagnostics::ISSUE_URL),
     ("website", "https://github.com/cixxwastaken/larp-rtx"),
-    ("fluxer", "https://fluxer.gg/pyn9buDF"),
+    ("fluxer", "https://fluxer.gg/at8ZSuGC"),
     ("larpcity-releases", "https://github.com/larpcity/larp/releases"),
     ("nvidia-driver", "https://www.nvidia.com/en-us/geforce/drivers/"),
     ("virage", "https://github.com/VIrage-bench/VIrage"),

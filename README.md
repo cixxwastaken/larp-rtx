@@ -1,6 +1,6 @@
 # LarpRTX
 
-**[⬇ Download](https://github.com/cixxwastaken/larp-rtx/releases/latest)** · **[💬 Community on Fluxer](https://fluxer.gg/pyn9buDF)** · **[🐞 Report a problem](https://github.com/cixxwastaken/larp-rtx/issues)**
+**[⬇ Download](https://github.com/cixxwastaken/larp-rtx/releases/latest)** · **[💬 Community on Fluxer](https://fluxer.gg/at8ZSuGC)** · **[🐞 Report a problem](https://github.com/cixxwastaken/larp-rtx/issues)**
 
 > [!CAUTION]
 > **Download LarpRTX only from [its GitHub releases](https://github.com/cixxwastaken/larp-rtx/releases).** Check every download against `SHA256SUMS.txt` from the same release before running it.
@@ -37,7 +37,7 @@ Since 0.5.0, LarpRTX is built on the code base of a popular discontinued project
 ## Community & support
 
 - Releases and source code: [github.com/cixxwastaken/larp-rtx](https://github.com/cixxwastaken/larp-rtx)
-- Chat, help and news: [the LarpRTX community on Fluxer](https://fluxer.gg/pyn9buDF), and the **News** tab in the launcher
+- Chat, help and news: [the LarpRTX community on Fluxer](https://fluxer.gg/at8ZSuGC), and the **News** tab in the launcher
 - Bugs: [GitHub issues](https://github.com/cixxwastaken/larp-rtx/issues). After a crash, the launcher's **Report issue** button fills in the form for you.
 
 ## Requirements
