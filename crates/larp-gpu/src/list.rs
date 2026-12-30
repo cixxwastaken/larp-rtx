@@ -3254,6 +3254,19 @@ pub(crate) fn take_counts() -> (u64, u64) {
     (draws, dispatches)
 }
 
+/// Looks at a wait that had no value to compare, since the start
+/// ([`ValueWait::unread`]), by why.
+static UNREAD: [std::sync::atomic::AtomicU64; NO_VALUE.len()] = [const { std::sync::atomic::AtomicU64::new(0) }; NO_VALUE.len()];
+const NO_VALUE: [&str; 3] = ["at no address", "in memory that is not there", "with a comparison that is not known"];
+const AT_NO_ADDRESS: usize = 0;
+const NOT_THERE: usize = 1;
+const NOT_KNOWN: usize = 2;
+
+/// All of [`UNREAD`], for the log's line (expected: 0).
+pub(crate) fn waits_unread() -> u64 {
+    UNREAD.iter().map(|looks| looks.load(std::sync::atomic::Ordering::Relaxed)).sum()
+}
+
 /// A GPU wait for a memory value: the list's commands after it run when
 /// the value at `address` compares as asked with `reference`. Only
 /// 32-bit waits mask the observed word.
@@ -3274,7 +3287,8 @@ impl ValueWait {
     /// Whether the memory holds what is waited for now.
     /// shortcut: the comparison codes are taken to be the comparison
     /// functions' (1 never .. 8 always, value against reference); one not
-    /// known counts as met, and so does memory that is not mapped.
+    /// known counts as met, and so does memory that is not mapped. Both are
+    /// counted apart ([`Self::unread`]).
     ///
     /// The value is read through the kernel, which reports memory that is
     /// not there instead of faulting (as the copies of title memory are
@@ -3303,14 +3317,34 @@ impl ValueWait {
     fn holds(&self) -> bool {
         let (address, bytes) = self.place();
         if address == 0 {
-            return true;
+            return self.unread(AT_NO_ADDRESS);
         }
         // The low `bytes` bytes; the rest stays zero.
         let mut raw = [0u8; 8];
         if !crate::host::read_into(address as *const u8, &mut raw[..bytes]) {
-            return true;
+            return self.unread(NOT_THERE);
+        }
+        if !(1..=8).contains(&self.comparison) {
+            return self.unread(NOT_KNOWN);
         }
         self.holds_for(u64::from_le_bytes(raw))
+    }
+
+    /// A wait with no value to compare is let by: a queue that stood at it
+    /// would stand for good. It is counted ([`waits_unread`]) and said once for
+    /// each reason, for the queue's own count takes it as met. One that is
+    /// always met needs no value.
+    #[cold]
+    #[inline(never)]
+    fn unread(&self, why: usize) -> bool {
+        if self.comparison != 8 && UNREAD[why].fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+            tracing::warn!(
+                wait = ?self,
+                "memory waits: one {} is let by as if it was met (said once for this reason; the line on presents and held work counts them)",
+                NO_VALUE[why]
+            );
+        }
+        true
     }
 
     /// The raw value at the address now, if the memory is there: for the

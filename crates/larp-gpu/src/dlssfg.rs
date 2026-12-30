@@ -708,10 +708,90 @@ fn current_inputs<'a, T>(lock: &'a Mutex<T>, epoch: &AtomicU64, captured: u64) -
 
 /// The last submitted dispatch, until present. Some(None) is an explicit
 /// miss: a recovery before that same present cannot reuse pre-miss history.
-static SUBMITTED: Mutex<Option<Option<Inputs>>> = Mutex::new(None);
+static SUBMITTED: Mutex<Submitted<Inputs>> = Mutex::new(Submitted::new());
+
+/// Which present a submitted dispatch is of. The one the title makes next,
+/// and that is all there is to it unless a present waits its turn behind what
+/// its queue holds ([`HeldInputs`]): the title goes on submitting meanwhile,
+/// for the present after it.
+struct Submitted<T> {
+    /// Of the present being made, or the next one.
+    now: Option<Option<T>>,
+    /// Submitted behind the presents that wait.
+    behind: Option<Option<T>>,
+    /// How many wait, the one being made of them included.
+    waiting: usize,
+}
+
+impl<T> Submitted<T> {
+    const fn new() -> Self {
+        Submitted { now: None, behind: None, waiting: 0 }
+    }
+
+    /// `inputs` go to a present. A dispatch no present took: its reset still counts.
+    fn give(to: &mut Option<Option<T>>, mut inputs: Option<T>, reset: impl Fn(&mut T) -> &mut bool) {
+        carry_reset(to.as_mut(), &mut inputs, reset);
+        *to = Some(inputs);
+    }
+
+    fn submit(&mut self, inputs: Option<T>, reset: impl Fn(&mut T) -> &mut bool) {
+        Self::give(if self.waiting == 0 { &mut self.now } else { &mut self.behind }, inputs, reset);
+    }
+
+    /// The title makes a present that waits: what is its own.
+    fn hold(&mut self) -> Option<Option<T>> {
+        self.waiting += 1;
+        if self.waiting == 1 { self.now.take() } else { self.behind.take() }
+    }
+
+    /// It is made now.
+    fn show(&mut self, own: Option<Option<T>>, reset: impl Fn(&mut T) -> &mut bool) {
+        if let Some(inputs) = own {
+            Self::give(&mut self.now, inputs, reset);
+        }
+    }
+
+    /// It was made. Behind the last one that waits comes the title's next.
+    fn shown(&mut self, reset: impl Fn(&mut T) -> &mut bool) {
+        self.waiting -= 1;
+        if self.waiting == 0
+            && let Some(inputs) = self.behind.take()
+        {
+            Self::give(&mut self.now, inputs, reset);
+        }
+    }
+}
+
+/// The inputs of a present that waits its turn behind what its queue holds
+/// (`crate::queue`), from the title's call to the end of the present.
+pub(crate) struct HeldInputs {
+    own: Option<Option<Inputs>>,
+    epoch: u64,
+}
+
+impl HeldInputs {
+    pub(crate) fn take() -> Self {
+        // (Read first: what a generator switch drops in between is not kept.)
+        let epoch = INPUT_EPOCH.load(Acquire);
+        HeldInputs { own: held(&SUBMITTED).hold(), epoch }
+    }
+
+    /// The present is about to be made: its generator finds them as at once
+    /// after the title's call, unless a switch has invalidated them since.
+    pub(crate) fn give_back(&mut self) {
+        let own = self.own.take().filter(|_| INPUT_EPOCH.load(Acquire) == self.epoch);
+        held(&SUBMITTED).show(own, |i| &mut i.reset);
+    }
+}
+
+impl Drop for HeldInputs {
+    fn drop(&mut self) {
+        held(&SUBMITTED).shown(|i| &mut i.reset);
+    }
+}
 
 fn take_submitted() -> Option<Inputs> {
-    let submitted = held(&SUBMITTED).take();
+    let submitted = held(&SUBMITTED).now.take();
     if matches!(submitted, Some(None)) && crate::framewarp::active() {
         crate::framewarp::missed_present();
     }
@@ -1109,19 +1189,14 @@ fn record_pending<T>(pending: &mut Vec<(usize, Option<T>)>, key: usize, inputs: 
 }
 
 /// The title submits `lists`, in this order, on the thread that presents:
-/// on the card's queue now, or held by their queue and run by the next
-/// present at the latest (`crate::queue::release_held`).
+/// on the card's queue now, or held by their queue until what it waits for
+/// is there (`crate::queue::release_held`), with the present behind them.
 pub(crate) fn submitted(lists: &[This]) {
     if !PENDING_ANY.load(Relaxed) {
         return;
     }
     let mut pending = held(&PENDING);
-    submit_pending(&mut pending, lists, |mut inputs| {
-        let mut submitted = held(&SUBMITTED);
-        // A dispatch no present took: its reset still counts.
-        carry_reset(submitted.as_mut(), &mut inputs, |i| &mut i.reset);
-        *submitted = Some(inputs);
-    });
+    submit_pending(&mut pending, lists, |inputs| held(&SUBMITTED).submit(inputs, |i| &mut i.reset));
     PENDING_ANY.store(!pending.is_empty(), Relaxed);
 }
 
@@ -1176,7 +1251,7 @@ pub(crate) fn peek_for_nr(epoch: u64) -> Option<NrInputs> {
         || wanted().1 != 0
         || generated_each() != 0
         || crate::framewarp::active();
-    read_nr(&mut held(&SUBMITTED), taken_later, |i| {
+    read_nr(&mut held(&SUBMITTED).now, taken_later, |i| {
         if i.nr_epoch != epoch {
             return None;
         }
@@ -2049,7 +2124,10 @@ fn invalidate_inputs(boundary: bool) {
     INPUT_EPOCH.fetch_add(1, Release);
     let old = std::mem::take(&mut *pending);
     PENDING_ANY.store(false, Relaxed);
-    let submitted = held(&SUBMITTED).take();
+    let submitted = {
+        let mut submitted = held(&SUBMITTED);
+        (submitted.now.take(), submitted.behind.take())
+    };
     crate::framewarp::clear_view();
     TRIM.store(true, Release);
     drop(pending);
@@ -3798,6 +3876,53 @@ mod tests {
         record(&mut pending, a, None);
         record(&mut pending, b, Some(false));
         assert_eq!(present(&mut pending, &[b, a]), None);
+    }
+
+    /// Each present finds the dispatch submitted before the title's call, also one made later than the submissions
+    /// behind it, and what a present did not take still resets the next.
+    #[test]
+    fn a_present_that_waits_keeps_its_own_dispatch() {
+        use super::Submitted;
+
+        fn reset(input: &mut (u32, bool)) -> &mut bool {
+            &mut input.1
+        }
+        let mut submitted = Submitted::new();
+        // None waits: the next present's.
+        submitted.submit(Some((1, false)), reset);
+        assert_eq!(submitted.now.take(), Some(Some((1, false))));
+        assert_eq!(submitted.behind, None);
+
+        // The second and third present wait, and the title goes on.
+        submitted.submit(Some((2, false)), reset);
+        let second = submitted.hold();
+        submitted.submit(Some((3, false)), reset);
+        let third = submitted.hold();
+        submitted.submit(Some((4, true)), reset);
+        submitted.submit(Some((5, false)), reset);
+        assert_eq!(submitted.now, None);
+        submitted.show(second, reset);
+        assert_eq!(submitted.now.take(), Some(Some((2, false))));
+        submitted.shown(reset);
+        assert_eq!(submitted.now, None, "the third is still to come");
+        submitted.show(third, reset);
+        // (Nothing took it.)
+        assert_eq!(submitted.now, Some(Some((3, false))));
+        submitted.shown(reset);
+        assert_eq!(submitted.now, Some(Some((5, true))));
+        assert_eq!((submitted.behind, submitted.waiting), (None, 0));
+
+        // A miss stays one, and a present without a dispatch leaves what it finds.
+        submitted.submit(None, reset);
+        let missed = submitted.hold();
+        let without = submitted.hold();
+        submitted.show(missed, reset);
+        submitted.shown(reset);
+        submitted.show(without, reset);
+        assert_eq!(submitted.now, Some(None));
+        submitted.shown(reset);
+        submitted.submit(Some((6, false)), reset);
+        assert_eq!(submitted.now, Some(Some((6, true))));
     }
 
     #[test]

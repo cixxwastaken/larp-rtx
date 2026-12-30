@@ -203,6 +203,16 @@ impl Gate {
         }
     }
 
+    /// The present this gate paces waited behind what its queue held and is
+    /// made from `now` on. The time it waited is not the copy's work, and
+    /// counted as such it would raise the reserve of the frames after it. A
+    /// wait as long as a pause stays one ([`FrameClock::finish_gate`]).
+    pub(crate) fn turn_came(&mut self, now: Instant) {
+        if now.saturating_duration_since(self.released) <= GAP {
+            self.released = self.released.max(now);
+        }
+    }
+
     pub(crate) fn wait(self, order: &mut Option<MutexGuard<'_, ()>>) -> Option<Arrival> {
         if !clock().owns(&self) {
             return None;
@@ -444,6 +454,26 @@ mod tests {
             prev = present(&mut clock, late + MS(1), MS(1), Duration::ZERO);
             assert_eq!(prev - late, period);
         }
+    }
+
+    /// A present that waited behind what its queue held: the wait is no work of the copy's, and a long one is a pause.
+    #[test]
+    fn a_present_that_waited_its_turn_does_not_raise_the_reserve() {
+        let start = Instant::now();
+        let peak_after = |waited: Duration| {
+            let mut clock = at(start, 30);
+            let (wake, gate) = flip(&mut clock, start + MS(2), true);
+            let mut gate = gate.unwrap();
+            gate.turn_came(wake + waited);
+            let ready = wake + waited + MS(1);
+            clock.finish_gate(&gate, ready, ready);
+            let cadence = &clock.timer.as_ref().unwrap().cadence;
+            (cadence.peak, cadence.last)
+        };
+        let at_once = peak_after(Duration::ZERO);
+        assert!(at_once.1.is_some());
+        assert_eq!(peak_after(MS(20)).0, at_once.0);
+        assert_eq!(peak_after(GAP + MS(1)).1, None, "a pause starts the cadence anew");
     }
 
     #[test]

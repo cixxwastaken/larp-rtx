@@ -168,7 +168,7 @@ fn submit_wait32(queue: &GuestObject, newer: bool, words: &'static GuestWords, m
 }
 
 fn pump() {
-    release_held(false, Releaser::Queue);
+    release_held(Releaser::Queue);
 }
 
 fn check_runs_once(host: &Host, words: &GuestWords, case: &str) {
@@ -357,4 +357,28 @@ fn masks_the_observed_word_only() {
         ..zero_mask
     };
     assert!(zero_reference.holds_for(u64::MAX));
+}
+
+#[test]
+fn a_wait_with_no_value_to_compare_is_let_by_and_counted() {
+    use super::{ValueWait, waits_unread};
+
+    let word = 5_u64;
+    let wait = ValueWait {
+        address: std::ptr::from_ref(&word) as u64,
+        comparison: 3,
+        reference: 6,
+        mask: None,
+    };
+    assert!(!wait.met());
+    let at_no_address = ValueWait { address: 0, ..wait };
+    // (Nothing is ever mapped in the first page.)
+    let not_there = ValueWait { address: 8, ..wait };
+    let not_known = ValueWait { comparison: 9, ..wait };
+    for wait in [at_no_address, not_there, not_known] {
+        let before = waits_unread();
+        assert!(wait.met(), "{wait:?}");
+        assert!(waits_unread() > before, "{wait:?}");
+    }
+    assert!(ValueWait::always_met().met());
 }

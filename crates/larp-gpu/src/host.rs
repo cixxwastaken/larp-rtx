@@ -13071,7 +13071,7 @@ fn late_helper() {
             line.poke = false;
         }
         let _zone = larp_tracy::zone!("queues looked at after a landing");
-        crate::queue::release_held(false, crate::queue::Releaser::Helper);
+        crate::queue::release_held(crate::queue::Releaser::Helper);
     }
 }
 
@@ -23383,6 +23383,7 @@ impl Meter {
             self.logged = std::time::Instant::now();
             self.intervals_line();
             crate::submitahead::line(frames);
+            crate::queue::line();
             crate::reflex::line();
             #[cfg(feature = "diagnostics")]
             crate::descriptor::makings_line();
@@ -23557,7 +23558,9 @@ impl Host {
     /// on the host is the common layout (`crate::barriers`): the copy and
     /// the draws read them there, bracketed like any of the layer's own at
     /// a submission if they are not. `None` if nothing was shown; else, in
-    /// diagnostics builds, whether the frame was black.
+    /// diagnostics builds, whether the frame was black. `called`: the frame's
+    /// number as the title's call took it, for a present that waited its turn
+    /// (`crate::queue`).
     pub(crate) fn present(
         &self,
         shown: &crate::resource::HostTexture,
@@ -23565,6 +23568,7 @@ impl Host {
         frame: u64,
         mut gate: Option<crate::frame::Gate>,
         order: &mut Option<std::sync::MutexGuard<'_, ()>>,
+        called: Option<crate::reflex::Called>,
     ) -> Option<bool> {
         let _zone = larp_tracy::zone!("present: copy and Present");
         let texture = &shown.texture;
@@ -23608,7 +23612,7 @@ impl Host {
         let mut presenter = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
         // Guest order may end before DXGI. Keep Reflex ownership serialized
         // by the presenter itself through every early return.
-        let _reflex = crate::reflex::present_prepare();
+        let _reflex = called.map_or_else(crate::reflex::present_prepare, crate::reflex::present_begun);
         if WINDOW_LOST.load(Ordering::Acquire) {
             return None;
         }

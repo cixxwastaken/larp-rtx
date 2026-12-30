@@ -1474,9 +1474,16 @@ impl Frames {
         }
     }
 
+    /// A present made in the title's call: both halves at once.
     fn present_prepare(&mut self, number: impl FnOnce() -> u64, mark: &mut impl FnMut(u64, Kind)) -> u64 {
+        let called = self.present_called(number, mark);
+        self.present_begun(called)
+    }
+
+    /// The title's call: the submission is over, and the present has its number.
+    fn present_called(&mut self, number: impl FnOnce() -> u64, mark: &mut impl FnMut(u64, Kind)) -> Called {
         if !self.active {
-            return 0;
+            return Called::default();
         }
         let (frame, ticked) = if let Some(paced) = self.paced.take() {
             paced
@@ -1487,10 +1494,19 @@ impl Frames {
             (number(), false)
         };
         if ticked { &OF_A_TICK } else { &OF_THEIR_OWN }.fetch_add(1, Relaxed);
-        self.presenting = Some(frame);
+        Called { frame, activation: self.activation }
+    }
+
+    /// The picture of a present called before is about to be made: its number,
+    /// 0 if the mode changed since the call.
+    fn present_begun(&mut self, called: Called) -> u64 {
+        if !self.active || called.frame == 0 || called.activation != self.activation {
+            return 0;
+        }
+        self.presenting = Some(called.frame);
         self.present_marked = None;
         self.present_done = None;
-        frame
+        called.frame
     }
 
     fn present_call_begin(&mut self, frame: u64, mark: &mut impl FnMut(u64, Kind)) {
@@ -1521,6 +1537,14 @@ impl Frames {
             self.present_done = None;
         }
     }
+}
+
+/// A present the title has called: its frame's number (0: none), and the
+/// activation the number is of.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub(crate) struct Called {
+    frame: u64,
+    activation: u64,
 }
 
 /// The render thread ends a frame only when the submit thread has made the
@@ -1653,6 +1677,22 @@ pub(crate) fn present_prepare() -> PresentFrame {
     let Some(api) = api() else { return PresentFrame(0) };
     let mut frames = frames();
     let frame = frames.present_prepare(number, &mut |frame, kind| mark(api, frame, kind));
+    PRESENTING.store(frame, Relaxed);
+    PresentFrame(frame)
+}
+
+/// The title's call of a present that waits its turn behind what its queue
+/// holds (`crate::queue`). Its frame's submission ends here; [`present_begun`]
+/// comes with its turn, when the title may have begun the next frame.
+pub(crate) fn present_called() -> Called {
+    let Some(api) = api() else { return Called::default() };
+    frames().present_called(number, &mut |frame, kind| mark(api, frame, kind))
+}
+
+/// Its turn has come: what [`present_prepare`] does for a present made at once.
+pub(crate) fn present_begun(called: Called) -> PresentFrame {
+    let mut frames = frames();
+    let frame = frames.present_begun(called);
     PRESENTING.store(frame, Relaxed);
     PresentFrame(frame)
 }
@@ -2859,6 +2899,7 @@ mod tests {
         last: u64,
         marks: Vec<(u64, u64, Kind)>,
         sleeping: Option<(u64, u64)>,
+        called: Called,
         presenting: u64,
     }
 
@@ -2891,6 +2932,8 @@ mod tests {
                 "submit" => self.f.submit_begun(&mut number, &mut mark),
                 "pace_wait" => self.f.submit_end_before_pace(&mut mark),
                 "present_prepare" => self.presenting = self.f.present_prepare(&mut number, &mut mark),
+                "present_called" => self.called = self.f.present_called(&mut number, &mut mark),
+                "present_begun" => self.presenting = self.f.present_begun(self.called),
                 "present_call_begin" => self.f.present_call_begin(self.presenting, &mut mark),
                 "present_call_end" => self.f.present_call_end(self.presenting, &mut mark),
                 "present_finish" => {
@@ -3040,6 +3083,31 @@ mod tests {
         }
         assert!(!s.has(1, Kind::SubmitStart) && !s.has(1, Kind::PresentStart));
         consistent(&s.marks, "delayed post");
+    }
+
+    /// A present behind what its queue holds: the title submits the next frame before its turn comes. Each keeps its
+    /// own number, and one the mode was changed under marks nothing.
+    #[test]
+    fn a_present_that_waits_keeps_its_frame_and_ends_with_its_activation() {
+        let mut s = Script::run(&["submit", "present_called", "submit"]);
+        assert!(s.has(1, Kind::SubmitEnd) && s.has(2, Kind::SubmitStart) && !s.has(1, Kind::PresentStart));
+        assert_eq!((s.f.presenting, s.f.current), (None, Some((2, false))));
+        for step in ["present_begun", "present_call_begin", "present_call_end", "present_finish"] {
+            s.step(step);
+        }
+        assert!(s.has(1, Kind::PresentStart) && s.has(1, Kind::PresentEnd));
+        assert_eq!((s.f.presenting, s.f.current), (None, Some((2, false))));
+        for step in ["present_prepare", "present_call_begin", "present_call_end", "present_finish"] {
+            s.step(step);
+        }
+        assert!(s.has(2, Kind::PresentEnd));
+        for step in ["submit", "present_called", "off", "on", "present_begun", "present_call_begin", "present_call_end"] {
+            s.step(step);
+        }
+        assert_eq!((s.presenting, s.f.presenting), (0, None));
+        assert!(!s.has(3, Kind::PresentStart) && !s.has(3, Kind::PresentEnd));
+        consistent(&s.marks, "a present that waits");
+        assert_eq!(Script::default().f.present_called(|| unreachable!(), &mut |_, _| unreachable!()), Called::default());
     }
 
     #[test]
