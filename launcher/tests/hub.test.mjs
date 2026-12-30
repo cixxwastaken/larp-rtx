@@ -933,3 +933,67 @@ test('a profile opened on Results shows on Chat for moderators, never on Me or L
   }
   hub.hubUi.profile = undefined
 })
+
+// ---- the Dev tag: the hub sends badge: 'dev' next to a tagged player's name ----
+
+const devTags = root => elements(root).filter(node => node.className === 'hub-tag dev').map(node => node.textContent)
+
+test('the chat model keeps a dev badge and drops any other value', async () => {
+  const { applyFrame, emptyChat } = await import('../src/hub/chat-model.ts')
+  const chat = applyFrame(emptyChat(), { type: 'history', messages: [
+    { id: 'a1', name: 'cixx', minute: 'm', text: 'one', badge: 'dev' },
+    { id: 'b2', name: 'BoldOtter-100', minute: 'm', text: 'two', badge: 'owner' },
+  ], you: { name: 'QuietFalcon-417', mod: false } })
+  assert.deepEqual(chat.messages.map(m => m.badge), ['dev', undefined])
+  const live = applyFrame(chat, { type: 'message', message: { id: 'c3', name: 'cixx', minute: 'm', text: 'three', badge: 'dev' } })
+  assert.equal(live.messages.at(-1).badge, 'dev')
+})
+
+test('chat shows a Dev tag next to a tagged name only', async () => {
+  const { drawMessages } = await import('../src/pages/hub-chat.ts')
+  const list = new FakeNode('div')
+  drawMessages(list, [
+    { id: 'a1', name: 'cixx', minute: '2026-12-30T10:00', text: 'hi', badge: 'dev' },
+    { id: 'b2', name: 'BoldOtter-100', minute: '2026-12-30T10:01', text: 'yo' },
+  ], { mod: false, reported: [], you: '' })
+  assert.deepEqual(devTags(list), ['Dev'])
+  assert.ok(devTags(list.children[0]).length === 1 && devTags(list.children[1]).length === 0)
+})
+
+test('the run list, the boards and a profile show the Dev tag', async () => {
+  const hub = await import('../src/pages/hub.ts')
+  const runs = new FakeNode('div')
+  hub.drawRunRows(runs, [
+    { id: 1, name: 'cixx', badge: 'dev', day: '2026-12-30', boardGroup: 'g', gpu: 'RTX 5070', fpsMean: 60, capped: false, unusual: false, profileLinked: true, body: {} },
+    { id: 2, name: 'BoldOtter-100', day: '2026-12-30', boardGroup: 'g', gpu: 'RTX 5070', fpsMean: 50, capped: false, unusual: false, profileLinked: false, body: {} },
+  ])
+  assert.deepEqual(devTags(runs), ['Dev'])
+
+  mine()
+  state.subTab = 'Leaderboards'
+  hub.hubUi.profile = undefined
+  hub.hubUi.fastest = [{ name: 'cixx', badge: 'dev', gpu: 'RTX 5070', fpsMean: 60 }]
+  hub.hubUi.playtime = [{ name: 'cixx', badge: 'dev', playtimeHours: 40 }, { name: 'BoldOtter-100', playtimeHours: 30 }]
+  hub.hubUi.mostRuns = [{ name: 'cixx', badge: 'dev', runsPosted: 3 }]
+  const boards = new FakeNode('div')
+  hub.drawHub(boards)
+  assert.deepEqual(devTags(boards), ['Dev', 'Dev', 'Dev'])
+  hub.hubUi.fastest = []
+  hub.hubUi.playtime = []
+  hub.hubUi.mostRuns = []
+
+  const { root } = await meTab({ name: 'cixx', badge: 'dev', playtimeHours: 40 })
+  assert.deepEqual(devTags(root), ['Dev'])
+
+  // Someone else's profile, opened from a run.
+  state.subTab = 'Results'
+  hub.hubUi.profile = { name: 'cixx', badge: 'dev', moderator: true, runsPosted: 3 }
+  const results = new FakeNode('div')
+  hub.drawHub(results)
+  assert.deepEqual(devTags(results), ['Dev'])
+  hub.hubUi.profile = { name: 'BoldOtter-100', runsPosted: 1 }
+  const plain = new FakeNode('div')
+  hub.drawHub(plain)
+  assert.deepEqual(devTags(plain), [])
+  hub.hubUi.profile = undefined
+})

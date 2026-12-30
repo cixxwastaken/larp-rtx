@@ -11,6 +11,7 @@
 .hub-link { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
 .hub-tag { display: inline-block; margin-inline-start: 6px; padding: 0 6px; border: 1px solid currentColor; border-radius: 999px; font-size: 11px; opacity: 0.85; }
 .hub-tag.warn { color: var(--warn, #d9a441); }
+.hub-tag.dev { color: var(--accent); }
 .hub-table { width: 100%; }
 .hub-board { display: grid; gap: 4px; margin: 0; padding-inline-start: 22px; }
 .hub-board li span + span { margin-inline-start: 12px; }

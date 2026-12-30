@@ -9,6 +9,7 @@ import {
   type BoardRow, type HubRun, type Profile, type RunsQuery,
 } from '../hub/api'
 import { backupKey, copyId, deleteAccount, refreshHubStatus, restoreKey, startOver } from '../hub/account'
+import { badgeTag } from '../hub/badge-tag'
 import { boardGroupText, trackName } from '../hub/board-group'
 import { button, fill, h } from '../hub/dom'
 import { hubErrorText, nameErrorText, parseHubError, type HubError } from '../hub/errors'
@@ -237,7 +238,8 @@ export function drawRunRows(host: HTMLElement, runs: HubRun[]): void {
     h('tbody', {}, ...runs.map(run => h('tr', {},
       h('td', {}, run.profileLinked
         ? h('button', { type: 'button', class: 'hub-link', data: { hub: 'profile', name: run.name } }, run.name)
-        : h('span', {}, run.name)),
+        : h('span', {}, run.name),
+        badgeTag(run.badge)),
       h('td', {}, run.gpu ?? '—'),
       h('td', {}, boardGroupText(run.boardGroup)),
       h('td', {}, fps(run.fpsMean),
@@ -254,7 +256,7 @@ function profileCard(profile: Profile): HTMLElement {
   const hardware = profile.hardware ?? {}
   return h('section', { class: 'card hub-profile' },
     h('div', { class: 'card-head' },
-      h('h2', { class: 'card-title' }, profile.name),
+      h('h2', { class: 'card-title' }, profile.name, badgeTag(profile.badge)),
       button(t('Close'), { hub: 'close-profile' }, { class: 'btn sm ghost' })),
     profile.moderator ? h('p', { class: 'hub-tag' }, t('Moderator')) : null,
     profile.joinedMonth ? h('p', {}, t('Joined {0}', profile.joinedMonth)) : null,
@@ -293,7 +295,7 @@ function boardCard(title: string, rows: BoardRow[], value: (row: BoardRow) => st
   return h('section', { class: 'card' },
     h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, title)),
     rows.length
-      ? h('ol', { class: 'hub-board' }, ...rows.map(row => h('li', {}, h('span', { class: 'hub-msg-name' }, row.name), h('span', {}, value(row)))))
+      ? h('ol', { class: 'hub-board' }, ...rows.map(row => h('li', {}, h('span', { class: 'hub-msg-name' }, row.name, badgeTag(row.badge)), h('span', {}, value(row)))))
       : h('p', { class: 'setting-desc' }, t('Nothing here yet.')))
 }
 
@@ -305,7 +307,7 @@ function drawBoards(host: HTMLElement): void {
         hubUi.groups.length ? labelled(t('Board group'), picker) : null),
       hubUi.fastest.length
         ? h('ol', { class: 'hub-board' }, ...hubUi.fastest.map(row => h('li', {},
-          h('span', { class: 'hub-msg-name' }, row.name), h('span', {}, row.gpu ?? '—'), h('span', {}, fps(row.fpsMean ?? NaN)))))
+          h('span', { class: 'hub-msg-name' }, row.name, badgeTag(row.badge)), h('span', {}, row.gpu ?? '—'), h('span', {}, fps(row.fpsMean ?? NaN)))))
         : h('p', { class: 'setting-desc' }, t('Nothing here yet.'))),
     boardCard(t('Playtime, for fun'), hubUi.playtime, row => t('{0} h', row.playtimeHours ?? 0)),
     boardCard(t('Most runs posted'), hubUi.mostRuns, row => String(row.runsPosted ?? 0)))
@@ -341,7 +343,7 @@ function drawMe(host: HTMLElement): void {
   const name = state.hub.name ?? ''
   host.replaceChildren(
     h('section', { class: 'card' },
-      h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, name)),
+      h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, name, badgeTag(hubUi.mine?.badge))),
       hubUi.message ? h('p', { attrs: { role: 'status' } }, hubUi.message) : null,
       // A re-roll would throw a moderator-given name away, and the hub refuses it.
       isRandomName(name)

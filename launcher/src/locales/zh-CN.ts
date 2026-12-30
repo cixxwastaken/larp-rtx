@@ -2527,6 +2527,7 @@ export default {
   "capped": "已封顶",
   "unusual": "异常",
   "Moderator": "管理员",
+  "Dev": "开发",
   "Joined {0}": "{0} 加入",
   "Runs posted: {0}": "已发布的运行：{0}",
   "Playtime: {0} h": "游戏时长：{0} 小时",

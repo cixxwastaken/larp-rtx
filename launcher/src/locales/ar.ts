@@ -2338,6 +2338,7 @@ export default {
   "capped": "محدود",
   "unusual": "غير معتاد",
   "Moderator": "مشرف",
+  "Dev": "مطوّر",
   "Joined {0}": "انضم في {0}",
   "Runs posted: {0}": "التشغيلات المنشورة: {0}",
   "Playtime: {0} h": "وقت اللعب: {0} س",

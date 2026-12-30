@@ -1,7 +1,9 @@
 // What the chat view shows, built from the frames the room sends (forwarded
 // as they came) and the socket's own state events. Pure: the tests call it.
 
-export type ChatMessage = { id: string; from?: string; name: string; minute: string; text: string }
+import { knownBadge, type Badge } from './badge'
+
+export type ChatMessage = { id: string; from?: string; name: string; minute: string; text: string; badge?: Badge }
 
 export type ChatConn = 'idle' | 'connecting' | 'open' | 'retrying' | 'busy' | 'closed'
 
@@ -36,9 +38,12 @@ const text = (value: unknown): value is string => typeof value === 'string'
 
 function asMessage(value: unknown): ChatMessage | undefined {
   if (!value || typeof value !== 'object') return undefined
-  const { id, from, name, minute, text: body } = value as Record<string, unknown>
+  const { id, from, name, minute, text: body, badge } = value as Record<string, unknown>
   if (!text(id) || !text(name) || !text(minute) || !text(body)) return undefined
-  return { id, from: text(from) ? from : undefined, name, minute, text: body }
+  const message: ChatMessage = { id, from: text(from) ? from : undefined, name, minute, text: body }
+  const known = knownBadge(badge)
+  if (known) message.badge = known
+  return message
 }
 
 /** `history` is sent again on every reconnect: it replaces the list, never adds to it. */

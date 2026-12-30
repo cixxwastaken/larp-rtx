@@ -2338,6 +2338,7 @@ export default {
   "capped": "sınırlandı",
   "unusual": "olağandışı",
   "Moderator": "Moderatör",
+  "Dev": "Geliştirici",
   "Joined {0}": "Katılım: {0}",
   "Runs posted: {0}": "Paylaşılan çalıştırmalar: {0}",
   "Playtime: {0} h": "Oyun süresi: {0} sa",

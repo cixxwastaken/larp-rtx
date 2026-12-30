@@ -4,6 +4,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import type { HubStatus } from '../types'
+import type { Badge } from './badge'
 import { parseHubError } from './errors'
 
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
@@ -28,6 +29,7 @@ export type RunsQuery = {
 export type HubRun = {
   id: number
   name: string
+  badge?: Badge
   day: string
   boardGroup: string
   gpu: string | null
@@ -39,9 +41,10 @@ export type HubRun = {
 }
 
 export type RunList = { runs: HubRun[]; more: boolean }
-export type BoardRow = { name: string; gpu?: string | null; fpsMean?: number; day?: string; playtimeHours?: number; runsPosted?: number }
+export type BoardRow = { name: string; badge?: Badge; gpu?: string | null; fpsMean?: number; day?: string; playtimeHours?: number; runsPosted?: number }
 export type Profile = {
   name: string
+  badge?: Badge
   joinedMonth?: string
   moderator?: boolean
   runsPosted?: number

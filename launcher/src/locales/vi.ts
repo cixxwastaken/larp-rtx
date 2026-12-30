@@ -2516,6 +2516,7 @@ export default {
   "capped": "bị giới hạn",
   "unusual": "bất thường",
   "Moderator": "Người điều hành",
+  "Dev": "Dev",
   "Joined {0}": "Tham gia {0}",
   "Runs posted: {0}": "Số lần chạy đã đăng: {0}",
   "Playtime: {0} h": "Thời gian chơi: {0} giờ",
