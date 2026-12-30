@@ -1,6 +1,8 @@
 import { SQL } from '../leaderboards.js'
 import { MEDIAN_ROWS } from '../runs.js'
 import { BOARD_STAMP_SQL } from '../cache.js'
+import { PROFILE_ROW } from '../accounts.js'
+import { ROOM_ACCOUNT } from '../chat.js'
 
 // In-memory stand-ins for the Worker's bindings. Later tasks add Durable Object storage, sockets and cache here.
 
@@ -38,10 +40,17 @@ export function database({ failAll = false, clashNames = 0 } = {}) {
         const row = accounts.find(a => a.key === args[0])
         return row ? { name: row.name, banned: row.banned } : null
       }
+      // The fake keeps no badges; tests/badges.test.mjs covers them on real SQLite.
+      if (sql === ROOM_ACCOUNT) {
+        const row = accounts.find(a => a.key === args[0])
+        return row ? { name: row.name, banned: row.banned, badge: null } : null
+      }
     }
     if (kind === 'first') {
-      if (sql === 'SELECT key, name, joined, banned, hardware, playtime_hours, show_runs FROM accounts WHERE name = ?')
-        return accounts.find(a => a.name === args[0]) ?? null
+      if (sql === PROFILE_ROW) {
+        const row = accounts.find(a => a.name === args[0])
+        return row ? { ...row, badge: null } : null
+      }
       if (sql === 'SELECT rerolled_on, name FROM accounts WHERE key = ?') {
         const row = accounts.find(a => a.key === args[0])
         return row ? { rerolled_on: row.rerolled_on, name: row.name } : null
@@ -191,6 +200,7 @@ export function database({ failAll = false, clashNames = 0 } = {}) {
         return { success: true, meta: { changes: 1 } }
       }
       if (sql === 'DELETE FROM name_requests WHERE key = ?') return { success: true, meta: { changes: 0 } }
+      if (sql === 'DELETE FROM badges WHERE key = ?') return { success: true, meta: { changes: 0 } }
       if (sql === 'DELETE FROM accounts WHERE key = ?') {
         const at = accounts.findIndex(a => a.key === args[0])
         if (at >= 0) accounts.splice(at, 1)

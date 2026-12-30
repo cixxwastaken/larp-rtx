@@ -91,3 +91,9 @@ CREATE TABLE IF NOT EXISTS board_stamp (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   version INTEGER NOT NULL
 );
+
+-- Tags shown next to a name (badges.js). Added by hand: INSERT INTO badges (key, badge) VALUES ('<hub id>', 'dev').
+CREATE TABLE IF NOT EXISTS badges (
+  key TEXT PRIMARY KEY,
+  badge TEXT NOT NULL CHECK (badge IN ('dev'))
+);

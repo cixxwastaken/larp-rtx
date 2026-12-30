@@ -5,6 +5,7 @@ import { signedIn } from './accounts.js'
 import { reply, d1, DatabaseError } from './http.js'
 import { logAction, dayOf } from './moderation.js'
 import { bumpBoards } from './cache.js'
+import { knownBadge, withBadge } from './badges.js'
 
 const KEEP = 500
 const SEND_ON_CONNECT = 100
@@ -65,13 +66,16 @@ export async function check(message, sender, room) {
   return { ok: true, text }
 }
 
+export const ROOM_ACCOUNT = 'SELECT a.name AS name, a.banned AS banned, b.badge AS badge FROM accounts a LEFT JOIN badges b ON b.key = a.key WHERE a.key = ?'
+
 // GET /v1/chat: the Worker's side. It vouches for the caller by building a fresh request to the room.
 export async function connect(request, env, now = Date.now()) {
   if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') return reply(426, { ok: false })
   const key = await signedIn(request, env, now)
   if (!key) return reply(401, { ok: false })
-  const account = await d1(() => env.DB.prepare('SELECT name, banned FROM accounts WHERE key = ?').bind(key).first())
+  const account = await d1(() => env.DB.prepare(ROOM_ACCOUNT).bind(key).first())
   if (!account) return reply(401, { ok: false })
+  const badge = knownBadge(account.badge)
   const room = env.CHAT.get(env.CHAT.idFromName('global'))
   return room.fetch(new Request('https://room/connect', {
     headers: {
@@ -80,6 +84,7 @@ export async function connect(request, env, now = Date.now()) {
       'x-hub-name': account.name,
       'x-hub-mod': isModerator(env, key) ? '1' : '0',
       'x-hub-banned': account.banned === 1 ? '1' : '0',
+      ...(badge ? { 'x-hub-badge': badge } : {}),
     },
   }))
 }
@@ -109,6 +114,8 @@ export class ChatRoom {
     const pair = new Pair()
     const [client, server] = [pair[0], pair[1]]
     const sender = { key, name, mod: request.headers.get('x-hub-mod') === '1', banned: request.headers.get('x-hub-banned') === '1' }
+    const badge = knownBadge(request.headers.get('x-hub-badge'))
+    if (badge) sender.badge = badge
     const storage = this.ctx.storage
     if (sender.banned) await storage.put('ban:' + key, 1)
     const recent = await storage.list({ prefix: 'msg:', reverse: true, limit: SEND_ON_CONNECT })
@@ -175,7 +182,7 @@ export class ChatRoom {
     }
     // Only storage awaits from here to the last put, so the input gate keeps seq and the writes together.
     const at = ((await storage.get('seq')) ?? 0) + 1
-    const message = { id: randomId(), from: sender.key, name: sender.name, minute: minuteOf(this.now()), text: verdict.text }
+    const message = withBadge({ id: randomId(), from: sender.key, name: sender.name, minute: minuteOf(this.now()), text: verdict.text }, sender.badge)
     await storage.put(messageKey(at), message)
     await storage.put('id:' + message.id, messageKey(at))
     await storage.put('seq', at)
@@ -368,7 +375,8 @@ export class ChatRoom {
     for (const [at, message] of await storage.list({ prefix: 'msg:' })) {
       if (message.from !== key) continue
       ids.push(message.id)
-      const { from: _key, ...rest } = message
+      // A deleted player's messages lose the key and the badge with the name.
+      const { from: _key, badge: _badge, ...rest } = message
       await storage.put(at, forget ? { ...rest, name } : { ...message, name })
     }
     for (const ws of this.ctx.getWebSockets()) {
