@@ -991,6 +991,8 @@ pub(crate) extern "system" fn create(
         return E_INVALIDARG;
     };
     tracing::debug!(?desc, "queues: command queue made");
+    // Ahead of the title's first list, so that none traces before it is made.
+    crate::rt::prepare();
     let queue = Box::new(Queue {
         object: if crate::device::newer() {
             Object::new(&NEWER_FUNCTIONS)

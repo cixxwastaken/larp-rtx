@@ -199,7 +199,14 @@ pub(crate) struct HostPolicy {
     /// can still call vkSetDeviceMemoryPriorityEXT, and alias heaps keep their
     /// own priority. LARP_RESIDENCY_ALIAS_POOL overrides both paths.
     pub committed_target_priority: bool,
+    /// Dispatches that trace a top level before a build of it is known are dropped, on no card
+    /// by default: they are given its address (`crate::rt::structure`).
     pub drop_unbuilt_rt: bool,
+    /// Dispatches whose rays can find nothing of the title's are dropped, on Radeon by default,
+    /// where one may never end: those that would get the layer's empty top level in place of the
+    /// title's (`LARP_RT=off`, `LARP_RT_ORDER=0`), and those that walk the console's
+    /// structures in the title's memory, which nothing builds.
+    pub drop_lost_rays: bool,
     pub keep_blas_compaction: bool,
     pub full_tlas_builds: bool,
     pub compact_prebuilt_rt: bool,
@@ -292,7 +299,8 @@ impl HostPolicy {
                 Some(_) => true,
                 None => !nvidia_wine,
             },
-            drop_unbuilt_rt: drop_unbuilt_for(amd, setting("LARP_DROP_UNBUILT_RT").as_deref()),
+            drop_unbuilt_rt: drop_unbuilt_for(false, setting("LARP_DROP_UNBUILT_RT").as_deref()),
+            drop_lost_rays: drop_unbuilt_for(amd, setting("LARP_DROP_UNBUILT_RT").as_deref()),
             keep_blas_compaction: amd,
             full_tlas_builds: match setting("LARP_RT_FULL_TLAS").as_deref().map(str::trim) {
                 Some("0") => false,
@@ -378,6 +386,7 @@ impl HostPolicy {
             (self.limit_pager_budget, "pager-cap"),
             (!self.committed_target_priority, "default-target-residency"),
             (self.drop_unbuilt_rt, "drop-unbuilt-rt"),
+            (self.drop_lost_rays, "drop-lost-rays"),
             (self.keep_blas_compaction, "blas-compaction"),
             (self.full_tlas_builds, "full-tlas-builds"),
             (self.compact_prebuilt_rt, "compact-prebuilt-rt"),
@@ -650,11 +659,11 @@ fn compiler_guard(amd: bool, wine: bool, value: Option<&str>) -> bool {
     amd && !wine && !value.is_some_and(|v| ["0", "off", "false"].iter().any(|s| v.trim().eq_ignore_ascii_case(s)))
 }
 
-fn drop_unbuilt_for(amd: bool, asked: Option<&str>) -> bool {
+fn drop_unbuilt_for(default: bool, asked: Option<&str>) -> bool {
     match asked.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
         Some("1" | "on" | "true") => true,
         Some("0" | "off" | "false") => false,
-        _ => amd,
+        _ => default,
     }
 }
 
@@ -689,6 +698,12 @@ fn affected_shadow_driver(umd: Option<u64>) -> bool {
         let revision = (version & 0xffff) as u32;
         revision < 10_000 && (61600..62100).contains(&((build % 10) * 10_000 + revision))
     })
+}
+
+/// A Radeon's rules, in a test's own process.
+#[cfg(test)]
+pub(crate) fn radeon_for_test() -> &'static HostPolicy {
+    init(0x1002, 0x7550, "a test's Radeon", None, || None)
 }
 
 #[cfg(test)]
@@ -730,12 +745,23 @@ mod tests {
     }
 
     #[test]
-    fn unbuilt_rt_guard_defaults_to_radeon_only() {
-        assert!(drop_unbuilt_for(true, None));
-        assert!(!drop_unbuilt_for(false, None));
-        assert!(!drop_unbuilt_for(true, Some(" OFF ")));
-        assert!(drop_unbuilt_for(false, Some("1")));
-        assert!(!drop_unbuilt_for(false, Some("invalid")));
+    fn no_card_drops_a_dispatch_over_a_structure_not_built_yet_unless_asked() {
+        for (vendor, id) in [(Vendor::Amd, 0x7550), (Vendor::Amd, 0x73df), (Vendor::Nvidia, 0x2684), (Vendor::Intel, 0xe20b)] {
+            let of = |asked: Option<&'static str>| {
+                let p = HostPolicy::detect(vendor, id, "", false, || None, |key| match (key, asked) {
+                    ("LARP_DROP_UNBUILT_RT", Some(asked)) => Ok(asked.into()),
+                    _ => Err(VarError::NotPresent),
+                });
+                (p.drop_unbuilt_rt, p.drop_lost_rays)
+            };
+            // Rays that have nothing to find may never end on Radeon.
+            let radeon = vendor == Vendor::Amd;
+            for word in [None, Some(""), Some("invalid")] {
+                assert_eq!(of(word), (false, radeon));
+            }
+            assert_eq!(of(Some(" OFF ")), (false, false));
+            assert_eq!(of(Some("1")), (true, true));
+        }
     }
 
     #[test]
@@ -1034,11 +1060,12 @@ mod tests {
                 // AMD, Wine and unknown adapters keep the copy queue.
                 assert_eq!(p.copy_queue_parallel, !(nv && !wine));
                 assert!(!p.shadow_od);
+                assert!(!p.drop_unbuilt_rt);
                 for flag in [
                     p.bvh_fences,
                     p.radeon_descriptor_holds,
                     p.cbv_stride_word,
-                    p.drop_unbuilt_rt,
+                    p.drop_lost_rays,
                     p.keep_blas_compaction,
                     p.full_tlas_builds,
                     p.tiles_after_copies,
@@ -1121,7 +1148,7 @@ mod tests {
             },
         );
         assert!(p.tiles_after_copies && p.whole_buffers && p.probe_large_heap);
-        assert!(!p.drop_unbuilt_rt && !p.compiler_guard);
+        assert!(!p.drop_unbuilt_rt && !p.drop_lost_rays && !p.compiler_guard);
         let nv = HostPolicy::detect(
             Vendor::Nvidia,
             0,

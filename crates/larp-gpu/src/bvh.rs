@@ -32,6 +32,12 @@ pub(crate) fn hooked() -> bool {
     HOOKED.load(Ordering::Relaxed)
 }
 
+/// As if they were, in a test's own process.
+#[cfg(test)]
+pub(crate) fn hooked_for_test() {
+    HOOKED.store(true, Ordering::Release);
+}
+
 /// Reads a `T` of title memory at `at` (any title address); None if it is
 /// not readable. Uses VEH-protected in-place copy (`safecopy::copy_known`)
 /// first to avoid `ReadProcessMemory` kernel transitions on hot RT arena checks.

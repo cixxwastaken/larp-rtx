@@ -96,7 +96,14 @@
 //! reads them (a build, a structure copy, the passes that write a copy of positions or an
 //! instance array).
 
+pub(crate) mod fresh;
+mod late;
+mod missed;
+#[cfg(test)]
+mod order_tests;
 mod prebuild;
+
+pub(crate) use missed::line;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -172,11 +179,14 @@ struct Ready {
     /// and its cached GPU virtual address.
     empty: ID3D12Resource,
     empty_gpu: u64,
+    /// The bytes of an empty top level and scratch for building one, for the blocks' own
+    /// ([`fresh`]).
+    empty_len: u64,
+    empty_scratch: ID3D12Resource,
     /// The sites' counters (`larp_shader::emit::sites::RT_COUNTS` dwords), then the
     /// instance misses: written by shaders, read here, plus its cached GPU address.
     counts: ID3D12Resource,
     counts_gpu: u64,
-    #[cfg(feature = "diagnostics")]
     counts_data: usize,
     copies: Copies,
 }
@@ -301,6 +311,13 @@ fn made() -> Option<&'static Ready> {
     READY.get().and_then(Option::as_ref)
 }
 
+/// Makes [`Ready`] as the title makes a command queue, ahead of its first list: a dispatch that
+/// traces is not dropped for coming before the first call of the builder's. As [`ready`], from a
+/// title thread that holds no lock of the layer.
+pub(crate) fn prepare() {
+    ready();
+}
+
 fn raytracing_support(query: windows::core::Result<D3D12_RAYTRACING_TIER>) -> windows::core::Result<bool> {
     query.map(|tier| tier.0 >= D3D12_RAYTRACING_TIER_1_1.0)
 }
@@ -365,7 +382,7 @@ fn make_ready() -> Option<Ready> {
     crate::host::name(&counts, || "host ray tracing counts".into());
     // SAFETY: the mapping of a buffer of that many bytes.
     unsafe { std::ptr::write_bytes(data, 0, dwords as usize * 4) };
-    let empty = make_empty(host, &device)?;
+    let (empty, empty_len, empty_scratch) = make_empty(host, &device)?;
     // SAFETY: live buffers owned by `Ready` for the process lifetime.
     let empty_gpu = unsafe { empty.GetGPUVirtualAddress() };
     let counts_gpu = unsafe { counts.GetGPUVirtualAddress() };
@@ -377,9 +394,10 @@ fn make_ready() -> Option<Ready> {
         positions,
         empty,
         empty_gpu,
+        empty_len,
+        empty_scratch,
         counts,
         counts_gpu,
-        #[cfg(feature = "diagnostics")]
         counts_data: data as usize,
         copies,
     })
@@ -672,13 +690,10 @@ const X_WITHOUT: usize = 8;
 const X_ARRAYS_MOVED: usize = 9;
 static POS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
 
-/// The empty top level, built on a list of ours and run now.
-fn make_empty(host: &'static crate::host::Host, device: &ID3D12Device5) -> Option<ID3D12Resource> {
-    let inputs = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
-        Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
-        DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
-        ..Default::default()
-    };
+/// The empty top level, built on a list of ours and run now; its size, and the scratch it was
+/// built with, for others ([`fresh`]).
+fn make_empty(host: &'static crate::host::Host, device: &ID3D12Device5) -> Option<(ID3D12Resource, u64, ID3D12Resource)> {
+    let inputs = fresh::inputs();
     let mut info = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
     // SAFETY: plain inputs, no descriptions.
     unsafe { device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut info) };
@@ -687,8 +702,13 @@ fn make_empty(host: &'static crate::host::Host, device: &ID3D12Device5) -> Optio
         D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
         "ray tracing structure",
     )?;
-    let scratch = TransientUav::take(TransientKind::Scratch, info.ScratchDataSizeInBytes)?;
+    let scratch = buffer(
+        info.ScratchDataSizeInBytes.max(256),
+        D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+        "ray tracing scratch",
+    )?;
     crate::host::name(&structure, || "host ray tracing: the empty top level".into());
+    crate::host::name(&scratch, || "host ray tracing: the empty top levels' scratch".into());
     let list = host.new_list().ok()?;
     let l4 = list.list.cast::<ID3D12GraphicsCommandList4>().ok()?;
     // SAFETY: an open list of ours and live buffers.
@@ -697,15 +717,15 @@ fn make_empty(host: &'static crate::host::Host, device: &ID3D12Device5) -> Optio
             DestAccelerationStructureData: structure.GetGPUVirtualAddress(),
             Inputs: inputs,
             SourceAccelerationStructureData: 0,
-            ScratchAccelerationStructureData: scratch.resource().GetGPUVirtualAddress(),
+            ScratchAccelerationStructureData: scratch.GetGPUVirtualAddress(),
         };
         l4.BuildRaytracingAccelerationStructure(&desc, None);
     }
     list.note_gpu_work();
-    list.hold(Box::new(scratch));
+    list.keep(&scratch);
     list.close();
     host.execute(&[&list]);
-    Some(structure)
+    Some((structure, info.ResultDataMaxSizeInBytes, scratch))
 }
 
 /// A device-local buffer that shaders may write, starting in `state`; `what` it is for, as
@@ -1197,6 +1217,9 @@ struct Structure {
     geom_sig: u64,
     /// A top level: the bottom levels alive when it was built (what its instances may name).
     holds: Option<Arc<Holds>>,
+    /// Those its list found at its submission ([`late`]). Held, never read.
+    #[allow(dead_code)]
+    late: Option<Arc<late::Late>>,
     /// A bottom level's copy of its positions, a top level's instance
     /// array (none for a bottom level whose copy was refused, or with no triangles).
     range: Option<Arc<Range>>,
@@ -2244,8 +2267,11 @@ fn current(at: u64) -> Option<Arc<Generation>> {
 
 /// A placement or copy can fail after consulting the title or driver.
 /// Only invalidate the allocation we sized against, never a concurrent replacement.
+/// A top level goes on standing: the last one built at the address is what its rays find, and its
+/// record alone keeps the memory of its bytes ([`ahead_of_its_build`] gives rays the address of
+/// one that has none).
 fn discard_previous(at: u64, previous: Option<&Arc<Generation>>) {
-    let Some(previous) = previous else { return };
+    let Some(previous) = previous.filter(|p| !p.top) else { return };
     let old = {
         let mut guard = map();
         let Some(m) = guard.as_mut() else { return };
@@ -2257,8 +2283,9 @@ fn discard_previous(at: u64, previous: Option<&Arc<Generation>>) {
     ended(at, old);
 }
 
+/// As [`discard_previous`], whatever stands there.
 fn discard(at: u64) {
-    let old = map().as_mut().and_then(|m| gone(m, at));
+    let old = map().as_mut().filter(|m| m.get(&at).is_some_and(|s| !s.top)).and_then(|m| gone(m, at));
     ended(at, old);
 }
 
@@ -2323,6 +2350,9 @@ impl Recordings {
                 old.extend(previous);
                 if changed {
                     BOTTOMS.fetch_add(1, Ordering::Release);
+                    if !g.top {
+                        late::submitted(*dest);
+                    }
                 }
                 if g.top {
                     remakes.push(Remake { dest: *dest, generation: g.clone(), submission });
@@ -2487,6 +2517,8 @@ struct Live {
     ranges: Arc<Vec<Arc<Range>>>,
     awaited: Vec<Awaited>,
     settled: std::sync::Once,
+    /// Where the log of submitted bottom levels was ([`late::found`]).
+    logged: u64,
 }
 // SAFETY: D3D12 objects are free-threaded. Awaited entries belong to
 // just one list and are patched once, before its first execution.
@@ -2520,6 +2552,13 @@ fn hide_unbuilt(awaited: &[Awaited], mut submitted: impl FnMut(&Awaited) -> bool
 }
 
 impl Live {
+    /// Whether the card's table gives the bottom level at `name` as build `build` made it, once
+    /// it is submitted.
+    fn awaits(&self, name: u64, build: u64) -> bool {
+        self.gpu.is_some()
+            && self.awaited.binary_search_by_key(&name, |a| a.title).is_ok_and(|i| self.awaited[i].build == build)
+    }
+
     fn settle(&self) {
         let Some(gpu) = &self.gpu else { return };
         self.settled.call_once(|| {
@@ -2696,9 +2735,9 @@ fn live_with(
         return live;
     }
     let mut kept = cache.write().unwrap_or_else(|e| e.into_inner());
-    let (at, scoped, table, offsets, buffers, ranges, leases, spans, awaited, outside) = {
+    let (at, logged, scoped, table, offsets, buffers, ranges, leases, spans, awaited, outside) = {
         let m = map_read();
-        let at = BOTTOMS.load(Ordering::Acquire);
+        let (at, logged) = (BOTTOMS.load(Ordering::Acquire), late::logged());
         if let Some(live) = kept.get(at, list) {
             return live;
         }
@@ -2758,7 +2797,7 @@ fn live_with(
                 }
             }
         }
-        (at, scoped, table, offsets, buffers, ranges, leases, spans, awaited, outside)
+        (at, logged, scoped, table, offsets, buffers, ranges, leases, spans, awaited, outside)
     };
     let entries = (table.len() / 2) as u32;
     let gpu = upload(&table, &offsets);
@@ -2774,6 +2813,7 @@ fn live_with(
         holds: Arc::new(Holds { buffers, leases, spans }),
         awaited,
         settled: std::sync::Once::new(),
+        logged,
     });
     TABLES.fetch_add(1, Ordering::Relaxed);
     let old = kept.put(at, live.list, live.clone());
@@ -2786,18 +2826,18 @@ fn live_with(
 /// The instances in a build call can use one immutable upload until the
 /// BLAS map changes. Keep the snapshot alive so its identity cannot be
 /// reused for a different table.
-fn instance_table<T>(
-    cached: &mut Option<(Arc<T>, [u64; 2])>,
+fn instance_table<T, A: Clone>(
+    cached: &mut Option<(Arc<T>, A)>,
     snapshot: &Arc<T>,
-    upload: impl FnOnce(&T) -> Option<[u64; 2]>,
-) -> Option<[u64; 2]> {
+    upload: impl FnOnce(&T) -> Option<A>,
+) -> Option<A> {
     if let Some((old, addresses)) = cached
         && Arc::ptr_eq(old, snapshot)
     {
-        return Some(*addresses);
+        return Some(addresses.clone());
     }
     let addresses = upload(snapshot)?;
-    *cached = Some((snapshot.clone(), addresses));
+    *cached = Some((snapshot.clone(), addresses.clone()));
     Some(addresses)
 }
 
@@ -2982,10 +3022,12 @@ pub(crate) fn released(at: usize, len: usize) {
 }
 
 /// The host GPU address of the top level a structure view names, for a translated query
-/// (`draw.rs`): the mapped host structure, or our empty one unless an
-/// unbuilt dispatch is skipped ([`drop_unbuilt`]). The structure is kept alive with
-/// what it holds until `list` is reset. `None` before [`Ready`] is made: the dispatch is
-/// dropped. Counted for the program `hash` (as logs name it), whose structure view `view`
+/// (`draw.rs`): the mapped host structure; its address all the same while no build there is
+/// known to the list ([`ahead_of_its_build`]); our empty one for a view that names none, or an
+/// address in no block of ours. The structure is kept alive with what it holds until `list` is
+/// reset. `None`, and the dispatch is dropped, before [`Ready`] is made or by the card's rules
+/// (`HostPolicy::drop_unbuilt_rt`, `HostPolicy::drop_lost_rays`). Counted for the program
+/// `hash` (as logs name it), whose structure view `view`
 /// (its slot: `sites::view_slot` for a program of the table, the `k` a replacement's
 /// declaration gives otherwise) this is.
 ///
@@ -3000,13 +3042,15 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
     #[cfg(not(feature = "diagnostics"))]
     let _ = view;
     let ready = made();
+    missed::count(missed::TRACED, 1);
     let Some(ready) = ready else {
         count(hash, P_DROPPED);
+        missed::count(missed::DROPPED, 1);
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
             tracing::warn!(
                 "host ray tracing: a program translated with ray queries is dispatched before the host side is ready \
-                 (no builder call yet, the builder not hooked, or the tier refused): its dispatches are dropped until it is"
+                 (the builder not hooked, or the tier refused): its dispatches are dropped until it is"
             );
         });
         return None;
@@ -3024,25 +3068,88 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
             return Some(binding);
         }
     }
-    // A top level in the title's structure memory whose first build has not been recorded
-    // yet: the dispatch is dropped until it has been, not bound to the empty one (SousaTrashBin
-    // 747eec1). With a warm driver cache the title's first builds are recorded before the first
-    // dispatches that trace them. With a cold cache (the driver making pipelines as they are
-    // first used) the builds are recorded seconds later, and a program that traces the empty
-    // top level there never ends: 3592426e3e9142d8 (Primary_GatherVBuffer_WithFar), the first
-    // world frames after a driver cache rebuild, device removed 0x887A0006. A view of an
-    // address outside that memory still gets the empty one. `LARP_DROP_UNBUILT_RT=0` binds the
-    // empty one as before.
-    if drop_unbuilt()
-        && let Some(t) = title.filter(|&t| t != 0 && in_structure_memory(t))
-    {
-        count(hash, P_DROPPED);
-        dropped_unbuilt(hash, t, "a top level in the title's structure memory not built yet");
-        return None;
+    // No build of it is known to this list. It is given the title's all the same, for the card's
+    // order to decide what is there (dropped with `LARP_DROP_UNBUILT_RT=1`).
+    if let Some(title) = title.filter(|&t| t != 0) {
+        let policy = crate::vendor::policy();
+        if !policy.drop_unbuilt_rt
+            && let Some(binding) = ahead_of_its_build(ready, list, title)
+        {
+            count(hash, P_BOUND_HOST);
+            return Some(binding);
+        }
+        // Only our empty one is left to give in its place. A Radeon hung as it traced that where a
+        // build came first in the card's order (3592426e3e9142d8, Primary_GatherVBuffer_WithFar,
+        // the first world frames after a driver cache rebuild, device removed 0x887A0006): it goes
+        // without the dispatch (found by SousaTrashBin, 747eec1).
+        if policy.drop_lost_rays && in_structure_memory(title) {
+            count(hash, P_DROPPED);
+            missed::count(missed::DROPPED, 1);
+            dropped_unbuilt(hash, title, "a top level in the title's structure memory not built yet");
+            return None;
+        }
+        if !off() {
+            given_empty(hash, title);
+        }
     }
     list.keep(&ready.empty);
     count(hash, P_BOUND_EMPTY);
     Some((ready.empty_gpu, pool))
+}
+
+/// What a dispatch is given of the top level `title` while no build of it is known to its list:
+/// the address itself and the place of its instance array, which every build there writes
+/// ([`instance_array`]). The card's order says what the rays find: the build the title
+/// submitted ahead of them, though its list is translated after this one, or the empty top level
+/// the block began with ([`fresh`]). `None` for an address that is no block's own, or where a
+/// bottom level lies. Counted where the title had submitted no build by then.
+fn ahead_of_its_build(ready: &Ready, list: &HostList, title: u64) -> Option<(u64, u64)> {
+    if off() || !fresh::on() {
+        return None;
+    }
+    let (fresh, len) = {
+        let blocks = blocks();
+        let block = blocks.by_gpu.get(&title)?;
+        (block.fresh.clone()?, block.len)
+    };
+    if current(title).is_some_and(|s| !s.top) {
+        return None;
+    }
+    // As the first build there takes it: for every count the title can build in the block.
+    let most = most_instances(len);
+    if most == 0 {
+        return None;
+    }
+    let array = instance_array_in(title, 16, || u64::from(most) * 4)?;
+    let at = ready.copies.gpu + array.at;
+    fresh.keep(list);
+    if list.first(Arc::as_ptr(&array) as usize) {
+        list.hold(Box::new(array));
+    }
+    missed::count(missed::AHEAD, 1);
+    list.defer_host(move || {
+        if !map_read().as_ref().and_then(|m| m.get(&title)).is_some_and(|v| v.submitted.is_some()) {
+            missed::count(missed::EARLY, 1);
+        }
+    });
+    Some((title, at))
+}
+
+/// A dispatch of the program `hash` is given our empty top level though its view names one:
+/// counted, and said once per program.
+fn given_empty(hash: &str, title: u64) {
+    missed::count(missed::EMPTY, 1);
+    static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if !said.iter().any(|h| h == hash) {
+        said.push(hash.to_owned());
+        tracing::warn!(
+            hash,
+            title = format_args!("{title:#x}"),
+            "host ray tracing: a dispatch is given an empty structure, the address its view names being no top \
+             level's (said once a program, counted)"
+        );
+    }
 }
 
 /// Whether `at` lies in a block of the title's structure memory ([`Block`], named by its card
@@ -3052,14 +3159,8 @@ fn in_structure_memory(at: u64) -> bool {
     b.by_gpu.range(..=at).next_back().is_some_and(|(&gpu, block)| at - gpu < block.width)
 }
 
-/// Radeon can hang while tracing a top level that is still waiting
-/// for its first build (vodka-rdna 48c2cb4, SousaTrashBin 747eec1).
-/// Other adapters retain the existing empty-TLAS fallback by default.
-fn drop_unbuilt() -> bool {
-    crate::vendor::policy().drop_unbuilt_rt
-}
-
-/// A dispatch of the program `hash` dropped by [`drop_unbuilt`]'s rule: said once per program.
+/// A dispatch of the program `hash` is dropped for want of a structure
+/// (`HostPolicy::drop_unbuilt_rt`, `HostPolicy::drop_lost_rays`): said once per program.
 fn dropped_unbuilt(hash: &str, title: u64, why: &str) {
     static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
@@ -3360,6 +3461,8 @@ struct Block {
     #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     arena: bool,
     whole: Option<CountedBytes>,
+    /// The empty top level it begins with ([`fresh`]).
+    fresh: Option<Arc<fresh::Fresh>>,
 }
 
 /// The blocks alive by card address, and the addresses of blocks the title's own function made
@@ -3456,10 +3559,13 @@ fn structure_buffer(size: u64, what: &'static str, backing: Backing) -> Option<(
 /// ([`ready`]), and where no buffer could be made: rather than a null the title breaks on,
 /// title memory, in which every build is then refused as in no block of ours (counted, said
 /// once), and whose free is the title's.
+///
+/// The block begins with an empty top level, in the queue before the title has the address
+/// ([`fresh`]).
 pub(crate) fn block(size: u64, title: impl FnOnce(u64) -> u64) -> u64 {
-    if ready().is_none() {
+    let Some(ready) = ready() else {
         return title(size);
-    }
+    };
     let Some((resource, sparse)) = structure_buffer(size, "ray tracing structure memory", Backing::Block) else {
         C[C_BLOCKS_TITLE].fetch_add(1, Ordering::Relaxed);
         static SAID: std::sync::Once = std::sync::Once::new();
@@ -3480,7 +3586,8 @@ pub(crate) fn block(size: u64, title: impl FnOnce(u64) -> u64) -> u64 {
     // SAFETY: a live buffer.
     let (gpu, width) = unsafe { (resource.GetGPUVirtualAddress(), resource.GetDesc().Width) };
     let whole = sparse.is_none().then(|| CountedBytes::new(&WHOLE_BLOCKS, width));
-    blocks().by_gpu.insert(gpu, Block { resource, sparse, len: size, width, arena: false, whole });
+    let fresh = fresh::begin(ready.empty_len, &resource, sparse.as_ref(), gpu, width);
+    blocks().by_gpu.insert(gpu, Block { resource, sparse, len: size, width, arena: false, whole, fresh });
     C[C_BLOCKS_MADE].fetch_add(1, Ordering::Relaxed);
     tracing::trace!(at = format_args!("{gpu:#x}"), size, "host ray tracing: a block of the title's structure memory made");
     gpu
@@ -3531,10 +3638,13 @@ pub(crate) fn freed(at: u64) -> bool {
         for (name, s) in ended_here {
             ended(name, Some(s));
         }
+        // (a slot can show it though nothing was built there)
+        let mut shown = Vec::new();
+        unshow(at, &mut shown);
         arrays_end(at, block.len);
         C[C_BLOCKS_RELEASED].fetch_add(1, Ordering::Relaxed);
         // (a reserved block's memory goes once no span of it is left either)
-        crate::host::retire_held((block.resource, block.sparse, block.whole), crate::host::retire);
+        crate::host::retire_held((block.resource, block.sparse, block.whole, block.fresh, shown), crate::host::retire);
         return false;
     }
     if !title {
@@ -3685,8 +3795,10 @@ fn block_counts() -> (u64, u64, u64, u64) {
 struct Shown {
     resource: ID3D12Resource,
     gpu: u64,
-    // None for the process-lifetime empty TLAS.
+    // None for the process-lifetime empty TLAS, and until the first build at `gpu` has run.
     generation: Option<Arc<Generation>>,
+    /// What the block at `gpu` began with, until then.
+    fresh: Option<Arc<fresh::Fresh>>,
 }
 
 /// The slots, by the title slot's handle: the title address of the top level its view names,
@@ -3730,19 +3842,18 @@ const H_NONE_SHOWN: usize = 4;
 static H: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 
 /// Makes the host slot at `at` for the title slot `handle`, which holds a structure view of the
-/// top level at `title`: a structure view of the newest top level built there, else of our empty
-/// one. What the slot keeps; `None` before [`Ready`] is made (the slot is made null, and made
-/// again at the first bind of a program that reads it).
+/// top level at `title`: a structure view of the newest top level built there, else of the address
+/// all the same, where the title's first build will lie ([`fresh`]; [`Remake`] then only gives the
+/// slot its owner), else of our empty one. What the slot keeps; `None` before [`Ready`] is made
+/// (the slot is made null, and made again at the first bind of a program that reads it).
 pub(crate) fn show(handle: u64, title: u64, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Resource> {
+    // (the blocks' lock is let go of before the slots' is taken)
+    let fresh = (!off() && fresh::on() && !crate::vendor::policy().drop_unbuilt_rt)
+        .then(|| blocks().by_gpu.get(&title).and_then(|b| b.fresh.clone()))
+        .flatten();
     let mut guard = heap_slots_mut();
     let s = guard.get_or_insert_with(Slots::default);
-    let shown = s.built.get(&title).cloned().or_else(|| {
-        made().map(|r| Shown {
-            resource: r.empty.clone(),
-            gpu: r.empty_gpu,
-            generation: None,
-        })
-    });
+    let shown = s.built.get(&title).cloned().or_else(|| unbuilt_shown(title, fresh));
     let Some(shown) = shown else {
         H[H_UNREADY].fetch_add(1, Ordering::Relaxed);
         let old = s.by_handle.insert(handle, (title, None));
@@ -3774,6 +3885,14 @@ pub(crate) fn show(handle: u64, title: u64, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> 
     Some(resource)
 }
 
+/// What a slot of the top level at `title` shows before a build there has run.
+fn unbuilt_shown(title: u64, fresh: Option<Arc<fresh::Fresh>>) -> Option<Shown> {
+    made().map(|r| match fresh {
+        Some(f) => Shown { resource: f.resource().clone(), gpu: title, generation: None, fresh: Some(f) },
+        None => Shown { resource: r.empty.clone(), gpu: r.empty_gpu, generation: None, fresh: None },
+    })
+}
+
 /// A single fenced publication path for a new descriptor and an in-place
 /// ownership swap. Check both identities *before* touching any slot, with
 /// MAP held until the entire swap has finished. Descriptor calls re-enter
@@ -3797,7 +3916,7 @@ impl Drop for Remake {
             }
             let mut guard = heap_slots_mut();
             let slots = guard.get_or_insert_with(Slots::default);
-            let shown = Shown { resource: g.resource.clone(), gpu: g.gpu, generation: Some(g.clone()) };
+            let shown = Shown { resource: g.resource.clone(), gpu: g.gpu, generation: Some(g.clone()), fresh: None };
             for (&h, (title, now)) in &mut slots.by_handle {
                 if *title != self.dest {
                     continue;
@@ -3852,9 +3971,10 @@ fn remove_stale(stale: &[(u64, u64)]) {
 }
 
 /// What a heap slot shows, as a dispatch keeps it: its generation (which owns the resource),
-/// or the resource alone (the process-lifetime empty top level).
+/// what its block began with, or the resource alone (the process-lifetime empty top level).
 enum SlotNow {
     Generation(Arc<Generation>),
+    Fresh(Arc<fresh::Fresh>),
     Resource(ID3D12Resource),
 }
 
@@ -3877,9 +3997,10 @@ fn read_slots(slots: Option<&Slots>) -> SlotsSeen {
                 .map(|(&handle, (title, now))| SlotSeen {
                     handle,
                     title: *title,
-                    now: now.as_ref().map(|n| match &n.generation {
-                        Some(g) => SlotNow::Generation(g.clone()),
-                        None => SlotNow::Resource(n.resource.clone()),
+                    now: now.as_ref().map(|n| match (&n.generation, &n.fresh) {
+                        (Some(g), _) => SlotNow::Generation(g.clone()),
+                        (None, Some(f)) => SlotNow::Fresh(f.clone()),
+                        (None, None) => SlotNow::Resource(n.resource.clone()),
                     }),
                 })
                 .collect()
@@ -3934,8 +4055,10 @@ fn slot_owners(
 /// (an in-place rebuild changes what a top level holds). False before [`Ready`] is made: the
 /// dispatch is dropped (counted for `hash`).
 pub(crate) fn heap_structures(list: &HostList, hash: &str) -> bool {
+    missed::count(missed::TRACED, 1);
     if made().is_none() {
         count(hash, P_DROPPED);
+        missed::count(missed::DROPPED, 1);
         return false;
     }
     list.note_rt_read();
@@ -3973,12 +4096,28 @@ pub(crate) fn heap_structures(list: &HostList, hash: &str) -> bool {
     let retired = slot_owners(&mut slots, epoch, &mut held);
     drop(retired);
     let shown = slots.iter().filter(|slot| slot.now.is_some()).count();
+    let (mut unbuilt, mut empty) = (false, None);
     for slot in slots {
         match slot.now {
             Some(SlotNow::Generation(g)) => keep_generation(list, g),
-            Some(SlotNow::Resource(r)) => list.keep(&r),
+            Some(SlotNow::Fresh(f)) => {
+                f.keep(list);
+                unbuilt = true;
+            }
+            Some(SlotNow::Resource(r)) => {
+                list.keep(&r);
+                empty = empty.or(Some(slot.title).filter(|&t| t != 0));
+            }
             None => {}
         }
+    }
+    if unbuilt {
+        missed::count(missed::AHEAD, 1);
+    }
+    // A slot can go on naming a structure whose memory the title gave back, and no program picks
+    // it then: only one in a block there now is a loss.
+    if let Some(title) = empty.filter(|&t| !off() && in_structure_memory(t)) {
+        given_empty(hash, title);
     }
     for g in held {
         keep_generation(list, g);
@@ -4028,6 +4167,7 @@ pub(crate) fn counters() -> Option<u64> {
 /// A listed program bound with its walks (its translation without queries).
 pub(crate) fn walks_bound(hash: &str) {
     count(hash, P_WALKS_BOUND);
+    missed::count(missed::WALKS, 1);
     static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
     if !said.iter().any(|h| h == hash) {
@@ -4042,14 +4182,15 @@ pub(crate) fn walks_bound(hash: &str) {
 /// builds a structure. The first of each program is said once; diagnostics builds count the
 /// dispatches by program for the report.
 ///
-/// False: the dispatch is dropped ([`drop_unbuilt`]). Its walks read node memory that no
+/// False: the dispatch is dropped (`HostPolicy::drop_lost_rays`). Its walks read node memory that no
 /// build ever writes in the console's layout (the host builds its own structures, and under
 /// `LARP_RT=off` nothing builds at all), and on AMD such a walk can run without end: the
 /// device removed 0x887A0006 in 6d7fe7745ab9c6d8 (RaytraceVBuffer_..._WithFar) right after
 /// this program was said (2026-12-12). Its effect is lost either way: what it would have
 /// traced is not there.
 pub(crate) fn walks_unbuilt(hash: &str) -> bool {
-    let run = !drop_unbuilt();
+    let run = !crate::vendor::policy().drop_lost_rays;
+    missed::count(if run { missed::WALKS } else { missed::DROPPED }, 1);
     if !run {
         dropped_unbuilt(hash, 0, "its walks of the console's structures, which nothing builds");
     } else {
@@ -4225,7 +4366,10 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
         let Ok(scratch) = title_scratch(scratches[i], &ordered_scratches, i, scratch_need, full_tlas, &mut last_scratch)
         else { continue };
         let Some(placement) = placed(job.dest, need, job.top, what) else {
-            discarded.push(job.dest);
+            // (a top level goes on standing, [`discard`])
+            if !job.top {
+                discarded.push(job.dest);
+            }
             continue;
         };
         job.placement = placement;
@@ -4290,6 +4434,34 @@ fn resolve_cached_scratch<T: Clone>(
 }
 
 impl Job {
+    /// With no inputs yet, in a slab.
+    fn new(dest: u64, top: bool, flags: u32, count: u32) -> Job {
+        Job {
+            dest,
+            top,
+            flags,
+            count,
+            geometries: Vec::new(),
+            decodes: Vec::new(),
+            positions: Vec::new(),
+            transforms: Vec::new(),
+            instances: None,
+            array: None,
+            info: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default(),
+            geom_sig: 0,
+            placement: Placement::Slab,
+            reuse_slab: false,
+            scratch: None,
+            posts: Vec::new(),
+            #[cfg(feature = "diagnostics")]
+            described: Vec::new(),
+            #[cfg(feature = "diagnostics")]
+            sources: Vec::new(),
+            #[cfg(feature = "diagnostics")]
+            decode_counts: decode_stats::Decodes::default(),
+        }
+    }
+
     fn scratch_size(&self, updating: bool) -> u64 {
         if updating { self.info.UpdateScratchDataSizeInBytes } else { self.info.ScratchDataSizeInBytes }
     }
@@ -4584,6 +4756,7 @@ impl Drop for Landed {
                     build_flags: g.build_flags,
                     geom_sig: g.geom_sig,
                     holds: None,
+                    late: None,
                     range: g.range.clone(),
                     ranges: None,
                     compactable: false,
@@ -4913,7 +5086,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             discard_previous(dest, previous.as_ref());
             return;
         };
-        let (from_gpu, top, holds) = (from.gpu, from.top, from.holds.clone());
+        let (from_gpu, top, holds, late) = (from.gpu, from.top, from.holds.clone(), from.late.clone());
         let (build_flags, geom_sig) = (from.build_flags, from.geom_sig);
         // A compacted structure takes updates as its source did (D3D12 keeps in it what an
         // update needs while ALLOW_UPDATE is set, and an update's output needs its input's
@@ -4967,6 +5140,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
                 build_flags,
                 geom_sig,
                 holds,
+                late,
                 range: range.clone(),
                 ranges: from.ranges.clone(),
                 compactable,
@@ -5087,30 +5261,7 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
         Ok(h) => h,
         Err(r) => return refuse(r),
     };
-    let mut job = Job {
-        dest,
-        top,
-        flags,
-        count,
-        geometries: Vec::new(),
-        decodes: Vec::new(),
-        positions: Vec::new(),
-        transforms: Vec::new(),
-        instances: None,
-        array: None,
-        info: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default(),
-        geom_sig: 0,
-        placement: Placement::Slab,
-        reuse_slab: false,
-        scratch: None,
-        posts: Vec::new(),
-        #[cfg(feature = "diagnostics")]
-        described: Vec::new(),
-        #[cfg(feature = "diagnostics")]
-        sources: Vec::new(),
-        #[cfg(feature = "diagnostics")]
-        decode_counts: decode_stats::Decodes::default(),
-    };
+    let mut job = Job::new(dest, top, flags, count);
     if count == 0 {
         return Some(job);
     }
@@ -6647,8 +6798,9 @@ fn record_jobs(
     struct InstanceTable {
         out: std::cell::Cell<Option<TransientUav>>,
         gpu: u64,
-        addresses: [u64; 2],
+        addresses: [u64; 3],
         live: Arc<Live>,
+        late: Arc<late::Late>,
     }
     let mut tables = Vec::new();
     let mut table_upload = None;
@@ -6660,12 +6812,16 @@ fn record_jobs(
             continue;
         };
         let live = live(l.id());
-        let Some(addresses) = instance_table(&mut table_upload, &live, |live| upload_instance_table(l, live)) else {
+        let Some((addresses, late)) = instance_table(&mut table_upload, &live, |live| {
+            let [table, copies] = upload_instance_table(l, live)?;
+            let (late, late_gpu) = late::Late::new(l)?;
+            Some(([table, copies, late_gpu], late))
+        }) else {
             continue;
         };
         // SAFETY: a live buffer.
         let gpu = unsafe { out.resource().GetGPUVirtualAddress() };
-        tables.push((k, InstanceTable { out: std::cell::Cell::new(Some(out)), gpu, addresses, live }));
+        tables.push((k, InstanceTable { out: std::cell::Cell::new(Some(out)), gpu, addresses, live, late }));
     }
     // The builds.
     let mut descs = Vec::new();
@@ -6767,6 +6923,7 @@ fn record_jobs(
             let (holds, ranges) = instances.map_or((None, None), |t| {
                 (Some(t.live.holds.clone()), Some(t.live.ranges.clone()))
             });
+            let late = instances.map(|t| t.late.clone());
             let instance_descs = instances.map_or(0, |t| t.gpu);
             let inputs = host_inputs(job.top, flags, job.count, &job.geometries, instance_descs);
             let info = job.info;
@@ -6873,6 +7030,7 @@ fn record_jobs(
                     build_flags: flags & !PERFORM_UPDATE,
                     geom_sig,
                     holds,
+                    late,
                     range,
                     ranges,
                     compactable: compactable_after_build(flags, updating, false),
@@ -6964,9 +7122,13 @@ fn record_jobs(
         let (source, bias) = job.instances.unwrap();
         let array = job.array.as_ref().unwrap();
         let addresses = table.addresses;
-        if bound_table != Some(addresses) && !table.live.awaited.is_empty() && table.live.gpu.is_some() {
-            let live = table.live.clone();
-            l.defer_host(move || live.settle());
+        if bound_table != Some(addresses) {
+            // Ahead of the builds of this call, which the instances cannot name.
+            let (live, late, list) = (table.live.clone(), table.late.clone(), l.id());
+            l.defer_host(move || {
+                live.settle();
+                late.fill(|| late::found(&live, list));
+            });
         }
         let (first, synchronize) = instances_prepared.push(array.at, passes);
         if first {
@@ -6984,18 +7146,19 @@ fn record_jobs(
             l.list.SetComputeRoot32BitConstants(0, 4, constants.as_ptr().cast(), 0);
             l.list.SetComputeRootShaderResourceView(1, source - u64::from(bias));
             if bound_table != Some(addresses) {
-                l.list.SetComputeRootShaderResourceView(2, addresses[0]);
-                l.list.SetComputeRootShaderResourceView(3, addresses[1]);
+                for (i, &address) in addresses.iter().enumerate() {
+                    l.list.SetComputeRootShaderResourceView(2 + i as u32, address);
+                }
                 bound_table = Some(addresses);
             }
-            l.list.SetComputeRootUnorderedAccessView(4, out_gpu);
+            l.list.SetComputeRootUnorderedAccessView(5, out_gpu);
             if first {
                 l.list.SetComputeRootUnorderedAccessView(
-                    5,
+                    6,
                     ready.counts_gpu + u64::from(larp_shader::emit::sites::RT_COUNTS) * 4,
                 );
             }
-            l.list.SetComputeRootUnorderedAccessView(6, array_gpu);
+            l.list.SetComputeRootUnorderedAccessView(7, array_gpu);
             match synchronize {
                 InstanceWait::None => {}
                 // The title may have produced the input descriptors by compute.
@@ -7747,9 +7910,10 @@ fn top_asks() -> std::sync::MutexGuard<'static, BTreeMap<u64, u32>> {
     TOP_ASKS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The top levels' instance arrays by the structure's name, from its first build until the
-/// title gives the memory at that name back ([`arrays_end`]). Taken with no other lock of this
-/// module held but the pool's inside it.
+/// The top levels' instance arrays by the structure's name, from its first build or the first
+/// dispatch given its address ([`ahead_of_its_build`]) until the title gives the memory at that
+/// name back ([`arrays_end`]). Taken with no other lock of this module held but the pool's
+/// inside it.
 static ARRAYS: Mutex<BTreeMap<u64, Arc<Range>>> = Mutex::new(BTreeMap::new());
 
 fn arrays() -> std::sync::MutexGuard<'static, BTreeMap<u64, Arc<Range>>> {
@@ -7779,17 +7943,26 @@ fn arrays_end(at: u64, len: u64) {
 /// which is short of the new structure's instances). `None` when the pool has no room
 /// (counted): the top level gets no host structure.
 fn instance_array(dest: u64, len: u64) -> Option<Arc<Range>> {
+    // The title's arena entries take a lock of its own: with none of ours held.
+    instance_array_in(dest, len, || u64::from(most_instances(range_at(dest).map_or(0, |r| r.1))) * 4)
+}
+
+/// The most instances the title can build in a range of `given` bytes ([`TOP_ASKS`]).
+fn most_instances(given: u64) -> u32 {
+    top_asks().range(..=given).map(|(_, &count)| count).max().unwrap_or(0)
+}
+
+/// [`instance_array`] of `len` bytes at least, for a top level whose array holds `whole`.
+fn instance_array_in(dest: u64, len: u64, whole: impl FnOnce() -> u64) -> Option<Arc<Range>> {
     if let Some(r) = arrays().get(&dest).filter(|r| r.len >= len) {
         return Some(r.clone());
     }
-    // The title's arena entries take a lock of its own: with none of ours held.
-    let given = range_at(dest).map_or(0, |r| r.1);
-    let most = top_asks().range(..=given).map(|(_, &count)| count).max().unwrap_or(0);
+    let whole = whole().max(len);
     let mut a = arrays();
     if let Some(r) = a.get(&dest).filter(|r| r.len >= len) {
         return Some(r.clone());
     }
-    let made = allocate((u64::from(most) * 4).max(len), 0, true)?;
+    let made = allocate(whole, 0, true)?;
     let old = a.insert(dest, made.clone());
     drop(a);
     if old.is_some() {
@@ -8127,8 +8300,9 @@ struct RootShape {
 
 const DECODE_ROOT: RootShape = RootShape { constants: 5, srvs: 1, uavs: 1 };
 const POSITIONS_ROOT: RootShape = RootShape { constants: 4, srvs: 1, uavs: 1 };
-/// [`INSTANCES`]: the copies' offsets beside the table (t2), the instance array (u2).
-const INSTANCES_ROOT: RootShape = RootShape { constants: 4, srvs: 3, uavs: 3 };
+/// [`INSTANCES`]: the copies' offsets beside the table (t2), the late table (t3), the instance
+/// array (u2).
+const INSTANCES_ROOT: RootShape = RootShape { constants: 4, srvs: 4, uavs: 3 };
 const TRIANGLES_ROOT: RootShape = RootShape { constants: 16, srvs: 3, uavs: 1 };
 const COPY_ROOT: RootShape = RootShape { constants: 4, srvs: 0, uavs: 1 };
 
@@ -8307,6 +8481,9 @@ void main(uint3 id : SV_DispatchThreadID) {
 /// Beside the table, a dword an entry (t2), the pool
 /// offset of the entry's copy or [`NONE`]; instance i's goes to dword i of the instance array
 /// (u2), [`NONE`] for an instance that names no bottom level or one with no host structure.
+///
+/// The late table (t3, [`late::Late`]) is looked at first: how many entries it has, then from byte
+/// 16 on, 24 bytes each, what the two others give of an entry side by side.
 const INSTANCES: &str = r"
 cbuffer C : register(b0) { uint count; uint entries; uint bias; uint unused; };
 ByteAddressBuffer src : register(t0);
@@ -8314,8 +8491,27 @@ ByteAddressBuffer table : register(t1);
 RWByteAddressBuffer outb : register(u0);
 RWByteAddressBuffer misses : register(u1);
 ByteAddressBuffer copies : register(t2);
+ByteAddressBuffer late : register(t3);
 RWByteAddressBuffer arrayb : register(u2);
 bool before(uint2 a, uint2 b) { return a.y < b.y || (a.y == b.y && a.x < b.x); }
+bool submitted_since(uint2 blas, out uint2 gpu, out uint copy) {
+    gpu = uint2(0u, 0u);
+    copy = 4294967295u;
+    uint lates = late.Load(0u);
+    if (lates == 0u) return false;
+    uint lo = 0u;
+    uint hi = lates;
+    while (lo < hi) {
+        uint mid = (lo + hi) / 2u;
+        if (before(late.Load2(16u + 24u * mid), blas)) lo = mid + 1u; else hi = mid;
+    }
+    if (lo == lates) return false;
+    uint4 entry = late.Load4(16u + 24u * lo);
+    if (entry.x != blas.x || entry.y != blas.y) return false;
+    gpu = entry.zw;
+    copy = late.Load(32u + 24u * lo);
+    return true;
+}
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     uint i = id.x;
@@ -8329,7 +8525,13 @@ void main(uint3 id : SV_DispatchThreadID) {
     d3.y &= 0x0FFFFFFFu;
     uint2 blas = d3.zw;
     uint copy = 4294967295u;
-    if (blas.x != 0u || blas.y != 0u) {
+    uint2 since_gpu;
+    uint since_copy;
+    if (blas.x == 0u && blas.y == 0u) {
+    } else if (submitted_since(blas, since_gpu, since_copy)) {
+        d3.zw = since_gpu;
+        copy = since_copy;
+    } else {
         uint lo = 0u;
         uint hi = entries;
         while (lo < hi) {
@@ -11085,6 +11287,7 @@ mod cpu_overhaul_tests {
             build_flags: 0,
             geom_sig: 0,
             holds: None,
+            late: None,
             range: None,
             ranges: None,
             compactable: false,
@@ -11235,7 +11438,7 @@ mod cpu_overhaul_tests {
             g
         };
         let (old, new) = (make(old_title), make(new_title));
-        let shown = |g: &Arc<super::Generation>| Shown { resource: resource.clone(), gpu: g.gpu, generation: Some(g.clone()) };
+        let shown = |g: &Arc<super::Generation>| Shown { resource: resource.clone(), gpu: g.gpu, generation: Some(g.clone()), fresh: None };
         heap_slots_mut().get_or_insert_with(Default::default).by_handle.insert(handle, (old_title, Some(shown(&old))));
         // The dispatch's snapshot: the slot shows the old title.
         let (mut slots, epoch) = slots_snapshot();
@@ -11451,7 +11654,7 @@ mod cpu_overhaul_tests {
         warp_heap_buffer(device, size, D3D12_HEAP_TYPE_DEFAULT)
     }
 
-    fn warp_heap_buffer(device: &ID3D12Device, size: u64, heap: D3D12_HEAP_TYPE) -> Option<ID3D12Resource> {
+    pub(super) fn warp_heap_buffer(device: &ID3D12Device, size: u64, heap: D3D12_HEAP_TYPE) -> Option<ID3D12Resource> {
         use windows::Win32::Graphics::Dxgi::Common::*;
         let (state, flags) = match heap {
             D3D12_HEAP_TYPE_UPLOAD => (D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE),

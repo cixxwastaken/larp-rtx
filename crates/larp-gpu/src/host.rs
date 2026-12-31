@@ -14614,6 +14614,36 @@ impl Host {
         keep_small(number, (lease, list), Vec::new());
     }
 
+    /// An empty top level at the start of each of the title's new structure
+    /// blocks (`crate::rt::fresh`), ahead of the lists of submission `number`,
+    /// the first that can build or trace there, and of every later one's: on
+    /// the graphics queue, which the compute queue's go behind from here on
+    /// ([`Host::sends_signal`]). No flight in the air names a block this new.
+    fn fresh_levels_send(&self, number: u64, fresh: Vec<std::sync::Arc<crate::rt::fresh::Fresh>>) {
+        let _zone = larp_tracy::zone!("empty top levels of new blocks");
+        self.sends_made.store(true, Ordering::Relaxed);
+        let Some((lease, list)) = self.small_list() else {
+            fail(format_args!("no host list for the empty top levels of new structure blocks"));
+        };
+        crate::cardzones::layer(&list, true, "layer: empty top levels of new structure blocks");
+        let sent = crate::rt::fresh::record(&list, &fresh).and_then(|()| {
+            crate::cardzones::layer_close(&list);
+            crate::submitzones::host(|| -> windows::core::Result<()> {
+                // SAFETY: an open list of ours; what it names is held until this submission has finished.
+                unsafe {
+                    list.Close()?;
+                    crate::residency::execute(&self.queues[crate::queues::GRAPHICS], &[Some(list.cast()?)]);
+                }
+                Ok(())
+            })
+        });
+        if let Err(e) = sent {
+            fail_hr(e.code(), format_args!("the empty top levels of new structure blocks could not be sent ({e})"));
+        }
+        keep_small(number, (lease, list), Vec::new());
+        retire(fresh);
+    }
+
     /// Drain before recording queue dependencies. When an earlier drain
     /// ran during preparation, preserve its order across both queues.
     fn heap_send(
@@ -18328,6 +18358,9 @@ impl Host {
         if let Some(laps) = &mut laps {
             laps.mark(hitch_detail::SendPart::CopyQueue);
         }
+        // The title's structure blocks made since the last submission: taken
+        // ahead of the mapping of their memory.
+        let fresh = crate::rt::fresh::take();
         // Tile mappings of reserved buffers (`crate::sparse`): the memory of
         // what the lists of this submission and later ones use, on the
         // graphics queue ahead of them.
@@ -18335,6 +18368,9 @@ impl Host {
         // Tile mappings of the alias pool's reserved copies (`crate::poolheap`),
         // likewise ahead of the lists (larpcity/larp#5693).
         crate::poolheap::send(self);
+        if !fresh.is_empty() {
+            self.fresh_levels_send(this_submission, fresh);
+        }
         if let Some(laps) = &mut laps {
             laps.mark(hitch_detail::SendPart::Tiles);
         }
@@ -23384,6 +23420,7 @@ impl Meter {
             self.intervals_line();
             crate::submitahead::line(frames);
             crate::queue::line();
+            crate::rt::line();
             crate::reflex::line();
             #[cfg(feature = "diagnostics")]
             crate::descriptor::makings_line();
@@ -28115,7 +28152,7 @@ mod mips_retire_batch_tests {
 }
 
 #[cfg(all(test, windows))]
-mod fed_prelude_tests {
+pub(crate) mod fed_prelude_tests {
     use super::*;
     use std::sync::Arc;
 
@@ -28137,6 +28174,29 @@ mod fed_prelude_tests {
         }
     }
 
+    /// The process's host, on the software adapter: for a test in a process of its own. `None`,
+    /// said, where that lacks what the layer needs.
+    pub(crate) fn warp_host() -> Option<&'static Host> {
+        let device = match create(HostUse::ShaderPreparation, warp) {
+            Err(e) if e.missing_barriers => {
+                eprintln!("skipping, WARP lacks enhanced barriers or List7 ({})", e.error);
+                return None;
+            }
+            result => result,
+        };
+        Some(initialize_once(&HOST, || device).unwrap())
+    }
+
+    /// Submits `list` to the compute queue as the title's are, and waits for it.
+    pub(crate) fn execute_on_compute(host: &Host, list: &HostList) {
+        let queue = crate::queues::COMPUTE;
+        let (submitted, sent) = host.submit(&[list], true, true, queue, [0; 2], false, None).unwrap();
+        drop(submitted);
+        assert_eq!(sent.queue, queue);
+        // SAFETY: a value signalled behind the list; without an event the call waits for it.
+        unsafe { host.fences[queue].SetEventOnCompletion(sent.fence, Default::default()) }.unwrap();
+    }
+
     #[test]
     fn warp_fed_prelude() {
         // The host, slab pool and zero upload are process-wide and belong to
@@ -28155,14 +28215,7 @@ mod fed_prelude_tests {
             assert!(status.success(), "{status}");
             return;
         }
-        let device = match create(HostUse::ShaderPreparation, warp) {
-            Err(e) if e.missing_barriers => {
-                eprintln!("skipping fed prelude test, WARP lacks enhanced barriers or List7 ({})", e.error);
-                return;
-            }
-            result => result,
-        };
-        let host = initialize_once(&HOST, || device).unwrap();
+        let Some(host) = warp_host() else { return };
         let shadow = crate::shadow::Shadow::fed_for_test(0x10000, 512);
         check_lifetime(host, &shadow);
         check_epochs(host, &shadow);
