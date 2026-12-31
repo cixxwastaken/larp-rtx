@@ -168,10 +168,11 @@ pub(super) fn keep(refused: Vec<Refused>, rehydrate: bool, since: u64) {
     }
     let due = crate::frame::current() + FIRST;
     for mut refused in refused {
-        if refused.job.top {
+        let sources = refused.inputs.iter().map(source).collect::<Option<_>>().filter(|_| !refused.job.top);
+        let Some(sources) = sources else {
+            missed::count(missed::NOT_KEPT, 1);
             continue;
-        }
-        let Some(sources) = refused.inputs.iter().map(source).collect() else { continue };
+        };
         let job = &mut refused.job;
         (job.placement, job.scratch) = (Placement::Slab, None);
         job.posts.clear();

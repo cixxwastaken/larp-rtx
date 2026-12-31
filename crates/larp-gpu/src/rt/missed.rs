@@ -9,8 +9,6 @@
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-use super::{C, C_COPY_WITHOUT, C_LARGER, C_NO_MEMORY, C_PREBUILD_ZERO, C_REFUSED, C_UNPLACED};
-
 /// Structure views of the dispatches that trace.
 pub(super) const TRACED: usize = 0;
 /// Of them, those recorded before a build there was known ([`super::fresh`]), and of those the
@@ -30,7 +28,9 @@ pub(super) const LATE: usize = 7;
 /// Bottom levels refused and kept to be made later ([`super::owed`]), and those made since.
 pub(super) const PUT_OFF: usize = 8;
 pub(super) const AGAIN: usize = 9;
-const COUNTS: usize = 10;
+/// Those refused that cannot be made later: a top level, or one from memory a program can write.
+pub(super) const NOT_KEPT: usize = 10;
+const COUNTS: usize = 11;
 
 static TOTAL: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 
@@ -57,16 +57,12 @@ pub(crate) fn line() {
     if super::off() || total(TRACED) == 0 {
         return;
     }
-    // (Diagnostics builds take these to 0 at each of their reports.)
-    let refused: u64 = (C_REFUSED..C_PREBUILD_ZERO)
-        .chain([C_NO_MEMORY, C_LARGER, C_UNPLACED, C_COPY_WITHOUT])
-        .map(|i| C[i].load(Relaxed))
-        .sum();
+    let (refused, causes) = super::why::line();
     tracing::info!(
         "rays since the start: {} structures traced, {} of them recorded before their build was known ({} sent by the \
          game ahead of any build), {} blocks begun empty, {} bottom levels found at the submission; expected 0: {} given \
          an empty structure, {} dispatches dropped, {} walks of structures nothing builds, {} instances without a bottom \
-         level, {} builds or copies refused, {} builds put off ({} of them made since)",
+         level, {} builds or copies given up [{}], {} builds put off ({} of them made since), {} that could not be",
         total(TRACED),
         total(AHEAD),
         total(EARLY),
@@ -77,7 +73,9 @@ pub(crate) fn line() {
         total(WALKS),
         instances(ready),
         refused,
+        causes,
         total(PUT_OFF),
         total(AGAIN),
+        total(NOT_KEPT),
     );
 }

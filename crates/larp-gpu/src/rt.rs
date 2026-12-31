@@ -103,8 +103,10 @@ mod missed;
 mod order_tests;
 mod owed;
 mod prebuild;
+mod why;
 
 pub(crate) use missed::line;
+use why::gave_up;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1161,7 +1163,6 @@ impl Refusal {
         Refusal::Header,
     ];
 
-    #[cfg(feature = "diagnostics")]
     fn name(self) -> &'static str {
         match self {
             Refusal::VertexFormat => "vertex format",
@@ -3755,15 +3756,19 @@ fn oversized_blas_uses_slab_only_for_a_valid_short_allocation() {
 /// before recording. A BLAS can use a slab because TLAS instance translation resolves its
 /// title address. A TLAS still needs to fit at its title address.
 fn placed(dest: u64, need: u64, top: bool, what: &'static str) -> Option<Placement> {
-    let refuse = |why: Option<usize>| {
-        if let Some(why) = why {
-            C[why].fetch_add(1, Ordering::Relaxed);
+    let refuse = |counter: Option<usize>, why: &'static str| {
+        if let Some(counter) = counter {
+            C[counter].fetch_add(1, Ordering::Relaxed);
         }
+        gave_up(why, dest, || {
+            let range = range_at(dest).map(|r| r.1);
+            format!("{what}, top={top} needs {need} bytes, the title's range {range:?}")
+        });
         discard(dest);
         None
     };
     match range_at(dest) {
-        None | Some((_, 0, _)) => refuse(Some(C_UNPLACED)),
+        None | Some((_, 0, _)) => refuse(Some(C_UNPLACED), "in no range the title gave out"),
         // TLAS instance translation already maps every BLAS name to its host GPU address.
         // Keep the title's valid allocation as the name and store oversized BLAS bytes in a slab.
         Some((_, range, _)) if needs_blas_slab(top, range, need) => Some(Placement::Slab),
@@ -3779,12 +3784,12 @@ fn placed(dest: u64, need: u64, top: bool, what: &'static str) -> Option<Placeme
                      (the first 8 are said)"
                 );
             }
-            refuse(Some(C_LARGER))
+            refuse(Some(C_LARGER), "larger than the title's range")
         }
         Some((resource, capacity, None)) => Some(Placement::Block { resource, span: None, capacity }),
         Some((resource, _, Some((sparse, at)))) => match sparse.span(at, need) {
             Some(span) => Some(Placement::Block { resource, span: Some(Arc::new(span)), capacity: need }),
-            None => refuse(None),
+            None => refuse(None, "no memory behind the title's range"),
         },
     }
 }
@@ -4398,7 +4403,10 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
         let scratch_need = job.scratch_size(standing.is_some());
         let full_tlas = job.top && ready.rt_host.full_tlas_builds;
         let Ok(scratch) = title_scratch(scratches[i], &ordered_scratches, i, scratch_need, full_tlas, &mut last_scratch)
-        else { continue };
+        else {
+            gave_up("its scratch", job.dest, || format!("{what} at {:#x}, needs {scratch_need} bytes; {job}", scratches[i]));
+            continue;
+        };
         let Some(placement) = placed(job.dest, need, job.top, what) else {
             // (a top level goes on standing, [`discard`])
             if !job.top {
@@ -4465,6 +4473,23 @@ fn resolve_cached_scratch<T: Clone>(
 ) -> Option<T> {
     let hit = cached.as_ref()?;
     (offset_in(hit) && !pieces_held()).then(|| hit.clone())
+}
+
+/// For the log.
+impl std::fmt::Display for Job {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let level = if self.top { "top" } else { "bottom" };
+        write!(
+            f,
+            "a {level} level, flags {:#x}, count {}, {} quantised, {} packed, {} transforms, {} bytes in full",
+            self.flags,
+            self.count,
+            self.positions.len(),
+            self.decodes.len(),
+            self.transforms.len(),
+            self.info.ResultDataMaxSizeInBytes,
+        )
+    }
 }
 
 impl Job {
@@ -5055,6 +5080,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             );
         }
     }
+    let about = || format!("a copy of {source:#x}, mode {mode}");
     // What was to be built at the source is built where the copy goes.
     if owed::copied(ready, list, source, dest).is_some() {
         return;
@@ -5086,6 +5112,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
     });
     let Some((CopyPlan { compact, size, keep_query }, from, reason)) = sized else {
         C[C_COPY_WITHOUT].fetch_add(1, Ordering::Relaxed);
+        gave_up("a copy of nothing", dest, about);
         discard(dest);
         return;
     };
@@ -5097,6 +5124,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
         Placement::Block { resource, span, .. } => (resource, dest, span, None),
         Placement::Slab => {
             let Some(lease) = Lease::take(size, true, compact.is_some() || from.auto_compacted).map(Arc::new) else {
+                gave_up("no memory for a copy", dest, about);
                 discard(dest);
                 return;
             };
@@ -5104,6 +5132,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
         }
     };
     if !disjoint_copy(from.gpu, from.size, gpu, size) {
+        gave_up("a copy onto its source", dest, about);
         return;
     }
     let previous = current(dest);
@@ -5118,6 +5147,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
         }
     });
     if from.top && from.range.is_some() && range.is_none() {
+        gave_up("no memory for a copy", dest, about);
         discard_previous(dest, previous.as_ref());
         return;
     }
@@ -5151,21 +5181,27 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             // Same VA, flags and size are insufficient after free/reuse. Keep
             // the source generation used for sizing, including all BLAS holds.
             if m.get(&dest).map(|s| s.build) != previous.as_ref().map(|s| s.build) {
+                drop(guard);
+                gave_up("a copy overtaken at its place", dest, about);
                 return;
             }
             let Some(src) = m.get(&source).filter(|s| s.build == from.build) else {
                 C[C_COPY_WITHOUT].fetch_add(1, Ordering::Relaxed);
                 drop(guard);
+                gave_up("a copy whose source changed", dest, about);
                 discard_previous(dest, previous.as_ref());
                 return;
             };
             if compact.is_some() && src.compacted_size() != compact {
                 drop(guard);
+                gave_up("a copy whose source changed", dest, about);
                 discard_previous(dest, previous.as_ref());
                 return;
             }
             if !access.copy(source, src, dest) {
                 C[C_COPY_WITHOUT].fetch_add(1, Ordering::Relaxed);
+                drop(guard);
+                gave_up("a copy whose source or place another list holds", dest, about);
                 return;
             }
             recording.prior.push(from.clone());
@@ -5286,20 +5322,56 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
     });
     if done.is_none() {
         C[C_NO_LIST].fetch_add(1, Ordering::Relaxed);
+        gave_up("no list to record on", dest, about);
     }
+}
+
+/// For the log: the title's buffer at `at`, and what of the `len` bytes read there is on the card.
+fn card_copy(at: u64, len: u64) -> String {
+    let left = crate::shadow::find(at, len).map(|c| c.left(at));
+    let streamed = crate::pieces::holds(at, 1);
+    format!("{at:#x}+{len:#x} on the card {left:x?} streamed={streamed}")
+}
+
+/// For the log: the geometry description at `g` and the buffers it names.
+fn inputs_of(g: u64) -> String {
+    let d = match describe(g, 0) {
+        Ok(d) => d,
+        Err(_) => return format!("described at {g:#x} as {:x?}", read::<[u32; 14]>(g)),
+    };
+    let Described { index_format, vertex_format, transform, indices, vertices, ib, vb, stride, .. } = d;
+    let mut said = format!(
+        "{vertices} vertices of format {vertex_format} every {stride}, {indices} indices of format {index_format}, \
+         transform {transform:#x}"
+    );
+    if vertices > 0 {
+        let head = if vertex_format == 16 { HEADER } else { 0 };
+        let len = u64::from(vertices - 1) * stride + vertex_bytes(vertex_format);
+        said += &format!("; vertices {}", card_copy(vb.saturating_sub(head), head + len));
+    }
+    if index_format != 0 {
+        let len = match index_format {
+            57 => u64::from(indices) * 2,
+            42 => u64::from(indices) * 4,
+            _ => crate::bvh::packed_indices(ib),
+        };
+        said += &format!("; indices {}", card_copy(ib, len));
+    }
+    said
 }
 
 /// The host form of the D3D12 inputs at `inputs` (type, flags, count, layout, pointer) for a
 /// structure at `dest`; `None` (the structure loses any host structure it had) when refused.
 fn job(dest: u64, inputs: u64) -> Option<Job> {
-    let refuse = |r: Refusal| -> Option<Job> {
+    let refuse = |r: Refusal, about: &dyn Fn() -> String| -> Option<Job> {
         r.count();
+        gave_up(r.name(), dest, about);
         discard(dest);
         None
     };
     let Header { top, flags, count, descs: at } = match header(inputs) {
         Ok(h) => h,
-        Err(r) => return refuse(r),
+        Err(r) => return refuse(r, &|| format!("the description at {inputs:#x}")),
     };
     let mut job = Job::new(dest, top, flags, count);
     if count == 0 {
@@ -5309,11 +5381,11 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
         // 64-byte instance descriptions in title memory.
         let len = u64::from(count) * 64;
         let Some(copy) = crate::shadow::find(at, len).filter(|c| c.left(at) >= len) else {
-            return refuse(Refusal::NoCopy);
+            return refuse(Refusal::NoCopy, &|| format!("a top level, {count} instances: {}", card_copy(at, len)));
         };
         let gpu = copy.gpu(at);
         if gpu % 4 != 0 {
-            return refuse(Refusal::Alignment);
+            return refuse(Refusal::Alignment, &|| format!("a top level, {count} instances at {at:#x}"));
         }
         job.instances = Some((gpu, (gpu & 15) as u32));
         #[cfg(feature = "diagnostics")]
@@ -5354,7 +5426,10 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
                 #[cfg(not(feature = "diagnostics"))]
                 let () = seen;
             }
-            Err(r) => return refuse(r),
+            Err(r) => {
+                let geometry = at + i * 56;
+                return refuse(r, &|| format!("a bottom level, flags {flags:#x}, geometry {i} of {count}: {}", inputs_of(geometry)));
+            }
         }
     }
     COPIES.with(|c| {
@@ -6256,7 +6331,11 @@ fn record(ready: &Ready, list: usize, jobs: Vec<Job>, rehydrate: bool) -> Vec<ow
     });
     if done.is_none() {
         C[C_NO_LIST].fetch_add(1, Ordering::Relaxed);
+        let from = refused.len();
         refused.extend(chunks.into_iter().flatten().flatten());
+        for job in &refused[from..] {
+            gave_up("no list to record on", job.dest, || job.to_string());
+        }
     }
     let reads = |job: &Job| copies.get(job.copies.clone()).map_or_else(Vec::new, <[_]>::to_vec);
     refused.into_iter().map(|job| owed::Refused { inputs: reads(&job), job }).collect()
@@ -6713,6 +6792,7 @@ fn publish_builds(accepted: &mut Vec<AcceptedBuild<'_>>, into: &mut PublishedInt
     // claim each (a repeat of the destination accepted keeps its own).
     for b in rejected {
         let dest = b.dest;
+        gave_up("overtaken by another build", dest, || format!("updating={}", b.updating));
         drop(b);
         access.release(dest);
     }
@@ -6740,7 +6820,10 @@ fn record_jobs(
     // Claim the writes before preparing instance arrays. An outstanding
     // cross-list copy must still see its exact source on every execution.
     let mut access = ListAccess::new(l.id());
-    refused.append(&mut access.claim_jobs(&mut jobs));
+    for job in access.claim_jobs(&mut jobs) {
+        gave_up("a copy on another list is still to read what stands there", job.dest, || job.to_string());
+        refused.push(job);
+    }
     if jobs.is_empty() {
         return Recorded { passes: false, refused };
     }
@@ -6850,6 +6933,7 @@ fn record_jobs(
             continue;
         }
         let Some(out) = TransientUav::take(TransientKind::Instances, u64::from(job.count) * 64) else {
+            gave_up("no memory for its instances", job.dest, || job.to_string());
             continue;
         };
         let live = live(l.id());
@@ -6858,6 +6942,7 @@ fn record_jobs(
             let (late, late_gpu) = late::Late::new(l)?;
             Some(([table, copies, late_gpu], late))
         }) else {
+            gave_up("no memory for its instances", job.dest, || job.to_string());
             continue;
         };
         // SAFETY: a live buffer.
@@ -6942,7 +7027,10 @@ fn record_jobs(
             // the layer's buffer, its offset given at publication.
             let title_scratch = match job.scratch {
                 Some((gpu, range, _)) => {
-                    let Some(at) = access.recheck_scratch(job.dest, gpu, range, need) else { continue };
+                    let Some(at) = access.recheck_scratch(job.dest, gpu, range, need) else {
+                        gave_up("its scratch", job.dest, || format!("needs {need} bytes of {range}, updating={updating}; {job}"));
+                        continue;
+                    };
                     Some(at)
                 }
                 None => None,
@@ -6957,6 +7045,7 @@ fn record_jobs(
                 // Even an empty TLAS may be bound before a later nonempty build.
                 job.array = instance_array(job.dest, u64::from(job.count) * 4);
                 if job.array.is_none() {
+                    gave_up("no memory for its instances", job.dest, || job.to_string());
                     discard_previous(job.dest, previous.as_ref());
                     continue;
                 }
@@ -7003,16 +7092,23 @@ fn record_jobs(
                 }
             };
             let Some((resource, gpu, lease, span, capacity)) = placed else {
+                gave_up("no memory for a structure", job.dest, || job.to_string());
                 discard_previous(job.dest, previous.as_ref());
                 continue;
             };
             if updating && !previous.as_ref().is_some_and(|s| s.gpu == gpu) {
+                gave_up("an update of what stands elsewhere", job.dest, || {
+                    format!("at {gpu:#x}, standing at {:x?}; {job}", previous.as_ref().map(|s| s.gpu))
+                });
                 discard_previous(job.dest, previous.as_ref());
                 continue;
             }
             let standing = previous.as_ref().map(|s| s.size);
             let Some(size) = build_write_size(flags, info.ResultDataMaxSizeInBytes, standing, capacity) else {
                 C[C_LARGER].fetch_add(1, Ordering::Relaxed);
+                gave_up("larger than its place", job.dest, || {
+                    format!("place {capacity} bytes, standing {standing:?}, updating={updating}; {job}")
+                });
                 discard_previous(job.dest, previous.as_ref());
                 continue;
             };
@@ -7149,6 +7245,10 @@ fn record_jobs(
     } else {
         let Some(scratch) = TransientUav::take(TransientKind::Scratch, scratch_len) else {
             // Dropping the unattached recording cancels exactly these builds.
+            for (_, k, _) in &descs {
+                let job = &jobs[*k];
+                gave_up("no memory for its scratch", job.dest, || format!("{scratch_len} bytes for the call; {job}"));
+            }
             refused.append(&mut jobs);
             return Recorded { passes: finish_preparation(), refused };
         };
@@ -7334,6 +7434,7 @@ fn refuse_jobs(jobs: &mut Vec<Job>, refused: &mut Vec<Job>, mut without: impl Fn
     let from = refused.len();
     refused.extend(jobs.extract_if(.., |j| without(j)));
     for j in &refused[from..] {
+        gave_up("no memory for its input", j.dest, || j.to_string());
         discard(j.dest);
     }
 }
