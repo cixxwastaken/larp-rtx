@@ -27,7 +27,10 @@ pub(super) const WALKS: usize = 5;
 pub(super) const FRESH: usize = 6;
 /// Bottom levels a top level found only as its list was submitted ([`super::late`]).
 pub(super) const LATE: usize = 7;
-const COUNTS: usize = 8;
+/// Bottom levels refused and kept to be made later ([`super::owed`]), and those made since.
+pub(super) const PUT_OFF: usize = 8;
+pub(super) const AGAIN: usize = 9;
+const COUNTS: usize = 10;
 
 static TOTAL: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 
@@ -63,7 +66,7 @@ pub(crate) fn line() {
         "rays since the start: {} structures traced, {} of them recorded before their build was known ({} sent by the \
          game ahead of any build), {} blocks begun empty, {} bottom levels found at the submission; expected 0: {} given \
          an empty structure, {} dispatches dropped, {} walks of structures nothing builds, {} instances without a bottom \
-         level, {} builds or copies refused",
+         level, {} builds or copies refused, {} builds put off ({} of them made since)",
         total(TRACED),
         total(AHEAD),
         total(EARLY),
@@ -74,5 +77,7 @@ pub(crate) fn line() {
         total(WALKS),
         instances(ready),
         refused,
+        total(PUT_OFF),
+        total(AGAIN),
     );
 }

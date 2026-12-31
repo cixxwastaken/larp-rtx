@@ -101,6 +101,7 @@ mod late;
 mod missed;
 #[cfg(test)]
 mod order_tests;
+mod owed;
 mod prebuild;
 
 pub(crate) use missed::line;
@@ -1538,18 +1539,16 @@ impl ListAccess {
         Some(a.reuse_slab())
     }
 
-    fn claim_jobs(&mut self, jobs: &mut Vec<Job>) {
+    /// Gives back the jobs that cannot be made for now.
+    fn claim_jobs(&mut self, jobs: &mut Vec<Job>) -> Vec<Job> {
         let mut active = COPY_ACCESS.lock().unwrap_or_else(|e| e.into_inner());
-        let rejected: Vec<_> = jobs.extract_if(.., |j| {
+        jobs.extract_if(.., |j| {
             // No compaction can start after this check until we release the
             // writer. A copy that won the race sends this build elsewhere.
             let Some(reuse) = self.claim_build(&mut active, j.dest) else { return true };
             j.reuse_slab = reuse;
             false
-        }).collect();
-        drop(active);
-        // Rejected jobs can own the last placement or scratch reference.
-        drop(rejected);
+        }).collect()
     }
 
     fn compact(&mut self, access: &mut BTreeMap<u64, CopyAccess>, name: u64) -> bool {
@@ -1942,6 +1941,34 @@ mod generation_tests {
             Some(77)
         );
         assert_eq!(pieces_checked, 2);
+    }
+
+    /// The jobs a call could not record come back whole, and those it did keep their places.
+    #[test]
+    fn jobs_left_out_come_back_and_the_others_stay_in_place() {
+        let job = |dest: u64| {
+            let mut job = super::Job::new(dest, dest == 3, 0, 1);
+            job.posts = vec![dest];
+            job.copies = dest as usize..dest as usize + 2;
+            job
+        };
+        let mut jobs: Vec<_> = (0..5).map(job).collect();
+        let out: Vec<_> = super::left_out(&mut jobs, [1, 2, 4]).collect();
+        assert_eq!(
+            out.iter().map(|j| (j.dest, j.top, j.posts.clone(), j.copies.clone())).collect::<Vec<_>>(),
+            [(0, false, vec![0], 0..2), (3, true, vec![3], 3..5)]
+        );
+        for k in [1, 2, 4] {
+            assert_eq!(jobs[k].posts, [k as u64]);
+        }
+        let mut jobs: Vec<_> = (0..2).map(job).collect();
+        assert_eq!(super::left_out(&mut jobs, [0, 1]).count(), 0);
+        assert_eq!(super::left_out(&mut jobs, []).count(), 2);
+        // Without room for what some need, those alone are refused.
+        let (mut jobs, mut refused): (Vec<_>, _) = ((0..4).map(job).collect(), vec![job(9)]);
+        super::refuse_jobs(&mut jobs, &mut refused, |j| j.dest % 2 == 1);
+        assert_eq!(jobs.iter().map(|j| j.dest).collect::<Vec<_>>(), [0, 2]);
+        assert_eq!(refused.iter().map(|j| j.dest).collect::<Vec<_>>(), [9, 1, 3]);
     }
 
     #[test]
@@ -2970,6 +2997,7 @@ impl Titles {
 /// The record at `at` ends, as the title gives the memory there back (counted: a structure
 /// was there, or none was).
 fn end_at(at: u64) {
+    owed::given_back(at, 1);
     let gone = map().as_mut().and_then(|m| gone(m, at));
     C[if gone.is_some() { C_FREED } else { C_FREED_OTHER }].fetch_add(1, Ordering::Relaxed);
     ended(at, gone);
@@ -3004,6 +3032,7 @@ pub(crate) fn released(at: usize, len: usize) {
         return;
     }
     let (from, to) = (at as u64, at as u64 + len as u64);
+    owed::given_back(from, len as u64);
     let ended_here: Vec<(u64, Displaced)> = {
         let mut m = map();
         let Some(m) = m.as_mut() else { return };
@@ -3638,6 +3667,7 @@ pub(crate) fn freed(at: u64) -> bool {
         for (name, s) in ended_here {
             ended(name, Some(s));
         }
+        owed::given_back(at, block.len);
         // (a slot can show it though nothing was built there)
         let mut shown = Vec::new();
         unshow(at, &mut shown);
@@ -4276,6 +4306,8 @@ struct Job {
     /// Where the title asks for the structure's compacted size (its post-build
     /// descriptions' destinations).
     posts: Vec<u64>,
+    /// Bottom level: which of [`COPIES`] it reads, for one that is made later ([`owed`]).
+    copies: std::ops::Range<usize>,
     /// Top level: the title's instance descriptions as read at the call, for the report.
     #[cfg(feature = "diagnostics")]
     described: Vec<[u32; 16]>,
@@ -4306,6 +4338,8 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
         FIRST_REQUEST.get_or_init(std::time::Instant::now);
     }
     C[C_CALL_BUILDS].fetch_add(1, Ordering::Relaxed);
+    owed::again(ready, list);
+    let since = NEXT_BUILD.load(Ordering::Relaxed);
     // Every description's scratch address (+0x28): each build's range ends where the next of
     // the call begins.
     let scratches: smallvec::SmallVec<[u64; 16]> =
@@ -4376,7 +4410,7 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
         job.scratch = scratch;
         jobs.push(job);
     }
-    record(list, jobs, false);
+    owed::keep(record(ready, list, jobs, false), false, since);
 }
 
 #[derive(Clone, Copy)]
@@ -4453,6 +4487,7 @@ impl Job {
             reuse_slab: false,
             scratch: None,
             posts: Vec::new(),
+            copies: 0..0,
             #[cfg(feature = "diagnostics")]
             described: Vec::new(),
             #[cfg(feature = "diagnostics")]
@@ -4649,6 +4684,7 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
         FIRST_REQUEST.get_or_init(std::time::Instant::now);
     }
     C[C_CALL_REHYDRATES].fetch_add(1, Ordering::Relaxed);
+    let since = NEXT_BUILD.load(Ordering::Relaxed);
     #[cfg(not(feature = "diagnostics"))]
     let _ = cpu;
     let mut jobs = Vec::new();
@@ -4674,7 +4710,7 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
             jobs.push(job);
         }
     }
-    record(list, jobs, true);
+    owed::keep(record(ready, list, jobs, true), true, since);
 }
 
 // Prebuilt compaction adapted from ka1qux's Clancy (0d66ded8f507).
@@ -5019,6 +5055,10 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             );
         }
     }
+    // What was to be built at the source is built where the copy goes.
+    if owed::copied(ready, list, source, dest).is_some() {
+        return;
+    }
     // Size against a retained generation, then guarantee its execution order
     // under MAP and COPY_ACCESS before encoding either native copy.
     // Never hold MAP over the title's arena entries ([`placed`]).
@@ -5317,7 +5357,12 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
             Err(r) => return refuse(r),
         }
     }
-    COPIES.with(|c| c.borrow_mut().extend(copies));
+    COPIES.with(|c| {
+        let mut all = c.borrow_mut();
+        let first = all.len();
+        all.extend(copies);
+        job.copies = first..all.len();
+    });
     Some(job)
 }
 
@@ -6046,20 +6091,14 @@ fn geometry(
 /// upload memory the jobs that have transforms are taken out (counted: no buffer) and their
 /// structures lose any host structure. In diagnostics builds the title's bytes are read again when the list is submitted, where the mirror read
 /// them before, and compared ([`transforms_checked`]).
-fn place_transforms(l: &HostList, jobs: &mut Vec<Job>) {
+fn place_transforms(l: &HostList, jobs: &mut Vec<Job>, refused: &mut Vec<Job>) {
     let n: usize = jobs.iter().map(|j| j.transforms.len()).sum();
     if n == 0 {
         return;
     }
     let Some((gpu, data)) = l.scratch(48 * n as u64) else {
         C[C_NO_MEMORY].fetch_add(1, Ordering::Relaxed);
-        jobs.retain(|j| {
-            if j.transforms.is_empty() {
-                return true;
-            }
-            discard(j.dest);
-            false
-        });
+        refuse_jobs(jobs, refused, |j| !j.transforms.is_empty());
         return;
     };
     let mut at = 0u64;
@@ -6175,13 +6214,13 @@ fn split_mixed_rt_batches<T>(
 
 /// Records `jobs` on the host list of the title's list `list`: the decodes and instance
 /// passes, then the builds and the compacted sizes.
-fn record(list: usize, jobs: Vec<Job>, rehydrate: bool) {
+fn record(ready: &Ready, list: usize, jobs: Vec<Job>, rehydrate: bool) -> Vec<owed::Refused> {
     let copies = COPIES.with(|c| std::mem::take(&mut *c.borrow_mut()));
     if jobs.is_empty() {
-        return;
+        return Vec::new();
     }
-    let Some(ready) = made() else { return };
-    let chunks = split_mixed_rt_batches(jobs, |j| j.top);
+    let mut chunks = Some(split_mixed_rt_batches(jobs, |j| j.top));
+    let mut refused = Vec::new();
     let done = crate::list::with_recording(list as crate::object::This, |l, state| {
         for (copy, at, len) in &copies {
             copy.refresh(l, *at, *len, Ask::sized(Who::RtRange, *len));
@@ -6200,13 +6239,15 @@ fn record(list: usize, jobs: Vec<Job>, rehydrate: bool) {
             }
         }
         let mut passes = false;
-        for chunk in chunks {
+        for chunk in chunks.take().into_iter().flatten() {
             // Each non-empty `record_jobs` call publishes its builds to `MAP`
             // and finishes with `rt_barriers` over its destinations, scratch,
             // UAV inputs and shared pool (or a global UAV barrier when
             // unscoped), so a dependent TLAS chunk sees the published BLAS
             // entries in `live()` and is ordered after their builds.
-            passes |= record_jobs(ready, l, chunk, rehydrate, &inputs);
+            let recorded = record_jobs(ready, l, chunk, rehydrate, &inputs);
+            passes |= recorded.passes;
+            refused.extend(recorded.refused);
         }
         if passes {
             // Our passes set the compute root signature and pipeline.
@@ -6215,7 +6256,10 @@ fn record(list: usize, jobs: Vec<Job>, rehydrate: bool) {
     });
     if done.is_none() {
         C[C_NO_LIST].fetch_add(1, Ordering::Relaxed);
+        refused.extend(chunks.into_iter().flatten().flatten());
     }
+    let reads = |job: &Job| copies.get(job.copies.clone()).map_or_else(Vec::new, <[_]>::to_vec);
+    refused.into_iter().map(|job| owed::Refused { inputs: reads(&job), job }).collect()
 }
 
 #[cfg(test)]
@@ -6677,25 +6721,28 @@ fn publish_builds(accepted: &mut Vec<AcceptedBuild<'_>>, into: &mut PublishedInt
 /// [`record`] on the host list `l`; whether a pass of ours ran.
 fn record_jobs(
     ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool, inputs: &[&ID3D12Resource],
-) -> bool {
+) -> Recorded {
     let _zone = larp_tracy::zone!("ray tracing: host structure builds recorded");
-    let Ok(l4) = l.list.cast::<ID3D12GraphicsCommandList4>() else { return false };
+    let Ok(l4) = l.list.cast::<ID3D12GraphicsCommandList4>() else {
+        return Recorded { passes: false, refused: jobs };
+    };
+    let mut refused = Vec::new();
     // Title barriers must precede even the first legacy wait or decode dispatch.
     // The host passes below record their barriers directly.
     l.flush_pending_barriers();
     if ready.rt_host.compact_prebuilt_rt && !rehydrate && jobs.iter().any(|j| j.top) {
         compact_prebuilt(l, &l4);
     }
-    place_transforms(l, &mut jobs);
+    place_transforms(l, &mut jobs, &mut refused);
     if jobs.is_empty() {
-        return false;
+        return Recorded { passes: false, refused };
     }
     // Claim the writes before preparing instance arrays. An outstanding
     // cross-list copy must still see its exact source on every execution.
     let mut access = ListAccess::new(l.id());
-    access.claim_jobs(&mut jobs);
+    refused.append(&mut access.claim_jobs(&mut jobs));
     if jobs.is_empty() {
-        return false;
+        return Recorded { passes: false, refused };
     }
     let scoped = scoped_rt_barriers();
     let inputs = inputs.iter().copied();
@@ -6785,13 +6832,7 @@ fn record_jobs(
         written.push(out);
     } else if decoded > 0 {
         // No buffer: the structures with packed indices or quantised positions get none.
-        jobs.retain(|j| {
-            if j.decodes.is_empty() && j.positions.is_empty() {
-                return true;
-            }
-            discard(j.dest);
-            false
-        });
+        refuse_jobs(&mut jobs, &mut refused, |j| !j.decodes.is_empty() || !j.positions.is_empty());
     }
     // Confirm foreign first builds at submission. Defer writes to persistent instance
     // arrays until every accepted build has scratch and a destination.
@@ -7098,7 +7139,8 @@ fn record_jobs(
         passes
     };
     if descs.is_empty() {
-        return finish_preparation();
+        refused.append(&mut jobs);
+        return Recorded { passes: finish_preparation(), refused };
     }
     // Private scratch for rehydrates and short full-TLAS ranges.
     SCRATCH_MOST.fetch_max(scratch_len, Ordering::Relaxed);
@@ -7107,7 +7149,8 @@ fn record_jobs(
     } else {
         let Some(scratch) = TransientUav::take(TransientKind::Scratch, scratch_len) else {
             // Dropping the unattached recording cancels exactly these builds.
-            return finish_preparation();
+            refused.append(&mut jobs);
+            return Recorded { passes: finish_preparation(), refused };
         };
         Some(scratch.hold(l))
     };
@@ -7271,8 +7314,40 @@ fn record_jobs(
     }
     recording.attach(l);
     give_sizes(l, post.as_ref(), &jobs, &descs);
+    if descs.len() < jobs.len() {
+        refused.extend(left_out(&mut jobs, descs.iter().map(|d| d.1)));
+    }
     drop(jobs);
-    passes
+    Recorded { passes, refused }
+}
+
+/// What came of a call's builds ([`record_jobs`]).
+struct Recorded {
+    /// Whether passes of ours were recorded.
+    passes: bool,
+    /// Those that were not recorded, with what they are made from.
+    refused: Vec<Job>,
+}
+
+/// Those of `jobs` there is no memory for go to `refused`, and what stood at their addresses goes.
+fn refuse_jobs(jobs: &mut Vec<Job>, refused: &mut Vec<Job>, mut without: impl FnMut(&Job) -> bool) {
+    let from = refused.len();
+    refused.extend(jobs.extract_if(.., |j| without(j)));
+    for j in &refused[from..] {
+        discard(j.dest);
+    }
+}
+
+/// The jobs at none of the places `recorded` (in order), taken out of `jobs`.
+fn left_out(jobs: &mut [Job], recorded: impl IntoIterator<Item = usize>) -> impl Iterator<Item = Job> {
+    let mut recorded = recorded.into_iter().peekable();
+    jobs.iter_mut().enumerate().filter_map(move |(k, job)| {
+        if recorded.next_if_eq(&k).is_some() {
+            return None;
+        }
+        let none = Job::new(job.dest, job.top, job.flags, job.count);
+        Some(std::mem::replace(job, none))
+    })
 }
 
 /// Instance dispatches share a pipeline and can overlap when they write

@@ -10,7 +10,10 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R32G32B32_FLOAT, DXGI_FORMAT_UNKNOWN};
 use windows::core::Interface;
 
-use super::{Job, Ready, block, committed, current, missed, placed, prebuild, record_jobs, show, size_job, structure};
+use super::{
+    Job, ListAccess, NEXT_BUILD, Ready, block, committed, current, map_read, missed, owed, placed, prebuild, record_jobs,
+    show, size_job, structure,
+};
 use crate::host::{Host, HostList, fed_prelude_tests, transition};
 use crate::hostmem::Pool;
 
@@ -332,6 +335,68 @@ fn rays_find_what_the_card_built_ahead_of_them() {
     assert_eq!(traced.found(), [1, 1]);
     let layer = card.host.device.cast::<ID3D12InfoQueue>().is_ok();
     eprintln!("what rays find: checked on the software adapter, Direct3D's own checks on: {layer}");
+}
+
+/// A build there is no way to make for now comes back with all it is made from, and is made of that
+/// once there is one.
+#[test]
+fn a_build_that_is_refused_comes_back_whole() {
+    if !alone("a_build_that_is_refused_comes_back_whole") {
+        return;
+    }
+    let Some(card) = Card::new() else { return };
+    let [name, other] = [0, 1].map(|i| 0x7A5E_F000_0000u64 + i * 0x1000);
+    // A copy on a list that was not submitted is still to read what stands there.
+    let before = card.builds(card.bottom(name));
+    let first = current(name).map(|s| s.build);
+    let mut reads = ListAccess::new(u64::MAX);
+    assert!(!reads.copy(name, &map_read().as_ref().unwrap()[&name], other), "its writer was not submitted");
+    drop(reads);
+    card.runs(&[&before]);
+    let mut reads = ListAccess::new(u64::MAX);
+    assert!(reads.copy(name, &map_read().as_ref().unwrap()[&name], other));
+    let list = card.host.new_list().unwrap();
+    list.note_gpu_work();
+    let refused = record_jobs(card.ready, &list, vec![card.bottom(name)], true, &[]).refused;
+    assert_eq!(refused.iter().map(|job| (job.dest, job.geometries.len())).collect::<Vec<_>>(), [(name, 1)]);
+    assert_eq!(current(name).map(|s| s.build), first, "what the copy is to read stands");
+    drop(reads);
+    assert!(record_jobs(card.ready, &list, refused, true, &[]).refused.is_empty());
+    assert_ne!(current(name).map(|s| s.build), first);
+    list.close();
+    let title = card.title();
+    let traced = card.traces(title, false);
+    let top = card.builds(card.top(title, &[name]));
+    card.runs(&[&list, &top, &traced.list]);
+    assert_eq!(traced.found(), [1, 1], "made from what it came back with");
+}
+
+/// The title copies a bottom level there was no room for, before it was made: it is made where the copy
+/// goes. (No title's list is recorded here, so it is refused again: it is kept for that place.)
+#[test]
+fn what_is_still_to_be_made_follows_the_titles_copy() {
+    if !alone("what_is_still_to_be_made_follows_the_titles_copy") {
+        return;
+    }
+    let Some(card) = Card::new() else { return };
+    let [source, dest] = [0, 1].map(|i| 0x7A5E_F000_0000u64 + i * 0x1000);
+    let copied = |from, to| owed::copied(card.ready, 0, from, to);
+    let since = NEXT_BUILD.load(std::sync::atomic::Ordering::Relaxed);
+    owed::keep(vec![owed::Refused { job: card.bottom(source), inputs: Vec::new() }], true, since);
+    assert_eq!(missed::total(missed::PUT_OFF), 1);
+    assert_eq!(copied(dest, source), None, "none is owed there");
+    assert_eq!(copied(source, dest), Some(false));
+    assert_eq!(copied(source, dest), None, "nor there by now");
+    assert_eq!(copied(dest, source), Some(false));
+    // Something else stands there since: the copy is of that.
+    card.runs(&[&card.builds(card.bottom(source))]);
+    assert_eq!(copied(source, dest), None);
+    // Given back, there is nothing to be made.
+    let since = NEXT_BUILD.load(std::sync::atomic::Ordering::Relaxed);
+    owed::keep(vec![owed::Refused { job: card.bottom(dest), inputs: Vec::new() }], true, since);
+    super::released(dest as usize, 0x1000);
+    assert_eq!(copied(dest, source), None);
+    assert_eq!(missed::total(missed::AGAIN), 0);
 }
 
 /// The software adapter under the rules of a Radeon.
