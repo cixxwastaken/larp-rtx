@@ -444,14 +444,28 @@ fn what_is_still_to_be_made_follows_the_titles_copy() {
 /// The software adapter under the rules of a Radeon.
 fn radeon() -> Option<Card> {
     let policy = crate::vendor::radeon_for_test();
-    assert!(policy.drop_lost_rays && !policy.drop_unbuilt_rt);
+    let asked_to_run = std::env::var("LARP_DROP_UNBUILT_RT").is_ok_and(|v| v == "0");
+    assert_eq!((policy.drop_unbuilt_rt, policy.drop_lost_rays), (!asked_to_run, !asked_to_run));
     Card::new()
 }
 
-/// A Radeon used to go without a dispatch whose list knew of no build, whatever the card's order.
+/// A Radeon goes without a dispatch whose list knows of no build, until one is known to run it.
 #[test]
-fn a_radeon_too_traces_what_is_built_ahead() {
-    if !alone("a_radeon_too_traces_what_is_built_ahead") {
+fn a_radeon_goes_without_a_dispatch_ahead_of_its_build() {
+    if !alone("a_radeon_goes_without_a_dispatch_ahead_of_its_build") {
+        return;
+    }
+    let Some(card) = radeon() else { return };
+    let title = card.title();
+    let list = card.host.new_list().unwrap();
+    assert_eq!(structure(&list, Some(title), "a test's", 0), None);
+    assert_eq!((missed::total(missed::DROPPED), missed::total(missed::AHEAD)), (1, 0));
+}
+
+/// Asked to, it traces what the card has built by then as any other.
+#[test]
+fn a_radeon_asked_to_traces_what_is_built_ahead() {
+    if !alone_with("a_radeon_asked_to_traces_what_is_built_ahead", &[("LARP_DROP_UNBUILT_RT", "0")]) {
         return;
     }
     let Some(card) = radeon() else { return };

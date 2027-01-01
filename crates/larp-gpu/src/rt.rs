@@ -3099,7 +3099,7 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
         }
     }
     // No build of it is known to this list. It is given the title's all the same, for the card's
-    // order to decide what is there (dropped with `LARP_DROP_UNBUILT_RT=1`).
+    // order to decide what is there (dropped on Radeon, or with `LARP_DROP_UNBUILT_RT=1`).
     if let Some(title) = title.filter(|&t| t != 0) {
         let policy = crate::vendor::policy();
         if !policy.drop_unbuilt_rt

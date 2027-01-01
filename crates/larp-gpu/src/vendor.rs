@@ -199,8 +199,9 @@ pub(crate) struct HostPolicy {
     /// can still call vkSetDeviceMemoryPriorityEXT, and alias heaps keep their
     /// own priority. LARP_RESIDENCY_ALIAS_POOL overrides both paths.
     pub committed_target_priority: bool,
-    /// Dispatches that trace a top level before a build of it is known are dropped, on no card
-    /// by default: they are given its address (`crate::rt::structure`).
+    /// Dispatches that trace a top level before a build of it is known are dropped, on Radeon by
+    /// default: one hung where it traced an empty structure, and none is known yet to run these.
+    /// Elsewhere they are given its address (`crate::rt::structure`).
     pub drop_unbuilt_rt: bool,
     /// Dispatches whose rays can find nothing of the title's are dropped, on Radeon by default,
     /// where one may never end: those that would get the layer's empty top level in place of the
@@ -299,7 +300,7 @@ impl HostPolicy {
                 Some(_) => true,
                 None => !nvidia_wine,
             },
-            drop_unbuilt_rt: drop_unbuilt_for(false, setting("LARP_DROP_UNBUILT_RT").as_deref()),
+            drop_unbuilt_rt: drop_unbuilt_for(amd, setting("LARP_DROP_UNBUILT_RT").as_deref()),
             drop_lost_rays: drop_unbuilt_for(amd, setting("LARP_DROP_UNBUILT_RT").as_deref()),
             keep_blas_compaction: amd,
             full_tlas_builds: match setting("LARP_RT_FULL_TLAS").as_deref().map(str::trim) {
@@ -745,7 +746,7 @@ mod tests {
     }
 
     #[test]
-    fn no_card_drops_a_dispatch_over_a_structure_not_built_yet_unless_asked() {
+    fn only_a_radeon_drops_a_dispatch_over_a_structure_not_built_yet_unless_asked() {
         for (vendor, id) in [(Vendor::Amd, 0x7550), (Vendor::Amd, 0x73df), (Vendor::Nvidia, 0x2684), (Vendor::Intel, 0xe20b)] {
             let of = |asked: Option<&'static str>| {
                 let p = HostPolicy::detect(vendor, id, "", false, || None, |key| match (key, asked) {
@@ -757,7 +758,7 @@ mod tests {
             // Rays that have nothing to find may never end on Radeon.
             let radeon = vendor == Vendor::Amd;
             for word in [None, Some(""), Some("invalid")] {
-                assert_eq!(of(word), (false, radeon));
+                assert_eq!(of(word), (radeon, radeon));
             }
             assert_eq!(of(Some(" OFF ")), (false, false));
             assert_eq!(of(Some("1")), (true, true));
@@ -1060,8 +1061,8 @@ mod tests {
                 // AMD, Wine and unknown adapters keep the copy queue.
                 assert_eq!(p.copy_queue_parallel, !(nv && !wine));
                 assert!(!p.shadow_od);
-                assert!(!p.drop_unbuilt_rt);
                 for flag in [
+                    p.drop_unbuilt_rt,
                     p.bvh_fences,
                     p.radeon_descriptor_holds,
                     p.cbv_stride_word,
