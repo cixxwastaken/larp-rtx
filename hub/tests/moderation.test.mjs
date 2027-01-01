@@ -146,6 +146,7 @@ test("ban closes the key's sockets, sets banned in D1, and hides their profile a
   // A ban holds no time.
   assert.equal(r.ctx.storage.data.get('ban:' + badKey), 1)
   assert.equal(r.env.DB.accounts.find(a => a.key === badKey).banned, 1)
+  assert.equal(r.env.DB.stamp, 1, 'the boards drop the banned player at once')
   assert.ok(first.closed && second.closed)
   assert.equal(innocent.closed, null)
   assert.equal(mod.closed, null)
@@ -167,6 +168,7 @@ test('a ban set in the room beats the attachment snapshot, and unban reverses it
   await frame(r, mod, { type: 'mod', action: 'unban', key: 'KTALK' })
   assert.equal(r.ctx.storage.data.has('ban:KTALK'), false)
   assert.equal(r.env.DB.accounts[0].banned, 0)
+  assert.equal(r.env.DB.stamp, 2, 'and bring them back at once')
   await say(r, again, 'thanks')
   assert.equal(again.frames().at(-1).type, 'message')
   assert.ok(talker.closed)
@@ -283,6 +285,7 @@ test('closing a report and hiding a run need a moderator and each write one modl
   assert.equal((await call(r, 'POST', '/v1/mod/runs/7/hide', r.mod, { hidden: 'yes' })).status, 400)
   assert.equal((await call(r, 'POST', '/v1/mod/runs/7/hide', r.mod, { hidden: true })).status, 200)
   assert.equal(r.env.DB.runs[0].hidden, 1)
+  assert.equal(r.env.DB.stamp, 1, 'a hidden run leaves the boards at once')
   assert.equal((await call(r, 'POST', '/v1/mod/runs/7/hide', r.mod, { hidden: false })).status, 200)
   assert.equal(r.env.DB.runs[0].hidden, 0)
   assert.equal((await call(r, 'POST', '/v1/mod/runs/8/hide', r.mod, { hidden: true })).status, 404)

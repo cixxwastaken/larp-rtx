@@ -2337,6 +2337,7 @@ export default {
   "capped": "limitato",
   "unusual": "insolito",
   "Moderator": "Moderatore",
+  "Dev": "Dev",
   "Joined {0}": "Iscritto il {0}",
   "Runs posted: {0}": "Prove pubblicate: {0}",
   "Playtime: {0} h": "Tempo di gioco: {0} h",

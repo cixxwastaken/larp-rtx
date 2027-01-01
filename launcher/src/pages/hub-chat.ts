@@ -10,6 +10,7 @@ import {
 import { refreshHubStatus } from '../hub/account'
 import { confirmAction } from '../confirm'
 import { applyConn, applyFrame, emptyChat, type Chat, type ChatMessage } from '../hub/chat-model'
+import { badgeTag } from '../hub/badge-tag'
 import { button, fill, h } from '../hub/dom'
 import { chatErrorText, hubErrorText, nameErrorText, parseHubError, type HubError } from '../hub/errors'
 import { joinedConfirmed, shouldConnectChat } from '../hub/gate'
@@ -142,7 +143,7 @@ export function drawMessages(list: HTMLElement, messages: ChatMessage[], shown: 
     }
     return h('div', { class: 'hub-msg', data: { id: message.id } },
       h('span', { class: 'hub-msg-time' }, minuteText(message.minute)),
-      h('span', { class: 'hub-msg-name' }, message.name),
+      h('span', { class: 'hub-msg-name' }, message.name, badgeTag(message.badge)),
       h('span', { class: 'hub-msg-text' }, message.text),
       actions.length ? h('span', { class: 'hub-msg-actions' }, ...actions) : null)
   })

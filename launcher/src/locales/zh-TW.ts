@@ -2566,6 +2566,7 @@ export default {
   "capped": "已封頂",
   "unusual": "異常",
   "Moderator": "管理員",
+  "Dev": "開發",
   "Joined {0}": "{0} 加入",
   "Runs posted: {0}": "已發佈的執行：{0}",
   "Playtime: {0} h": "遊戲時數：{0} 小時",

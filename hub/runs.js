@@ -2,7 +2,8 @@
 import { checkHardware } from './hardware.js'
 import { readJson, signedIn, liveAccount } from './accounts.js'
 import { reply, d1 } from './http.js'
-import { cached } from './cache.js'
+import { cached, bumpBoards } from './cache.js'
+import { withBadge } from './badges.js'
 
 const MAX_BODY = 8192
 const PER_DAY = 20
@@ -151,14 +152,16 @@ export async function deleteRun(request, env, now = Date.now()) {
   const id = new URL(request.url).pathname.slice('/v1/runs/'.length)
   if (!/^\d{1,15}$/.test(id)) return reply(404, { ok: false })
   const result = await d1(() => env.DB.prepare('DELETE FROM runs WHERE id = ? AND key = ?').bind(Number(id), key).run())
-  return result.meta.changes === 0 ? reply(404, { ok: false }) : reply(200, { ok: true })
+  if (result.meta.changes === 0) return reply(404, { ok: false })
+  await bumpBoards(env)
+  return reply(200, { ok: true })
 }
 
 // Both orders keep board groups in one block; uncapped runs rank above capped ones, which are never ranked.
 // Runs are walked in the page's own order (runs_fps, or the row id for newest), so LIMIT ends the walk early. Accounts are a
 // LEFT JOIN with the ban test on the joined row: one key lookup per run, never a scan of accounts for a Bloom filter.
 const BROWSE_SELECT =
-  'SELECT r.id, a.name, r.day, r.board_group, r.gpu, r.fps_mean, r.capped, a.show_runs, r.body FROM runs r LEFT JOIN accounts a ON a.key = r.key ' +
+  'SELECT r.id, a.name, r.day, r.board_group, r.gpu, r.fps_mean, r.capped, a.show_runs, r.body, b.badge FROM runs r LEFT JOIN accounts a ON a.key = r.key LEFT JOIN badges b ON b.key = r.key ' +
   'WHERE r.hidden = 0 AND ifnull(a.banned, 1) = 0 AND (? IS NULL OR r.track = ?) AND (? IS NULL OR r.virage = ?) AND (? IS NULL OR r.gpu_vendor = ?) ' +
   'AND (? IS NULL OR r.gpu = ?) AND (? IS NULL OR r.launcher = ?) AND (? IS NULL OR r.resolution = ?) '
 export const BROWSE_BY_FPS = BROWSE_SELECT + 'ORDER BY r.board_group ASC, r.capped ASC, r.fps_mean DESC, r.id DESC LIMIT ? OFFSET ?'
@@ -240,7 +243,7 @@ async function listRuns(env, query) {
     runs: rows.map(r => {
       const capped = Boolean(r.capped)
       const typical = medians.get(pairId(r.board_group, r.gpu))
-      return {
+      return withBadge({
         id: r.id,
         name: r.name,
         day: r.day,
@@ -251,7 +254,7 @@ async function listRuns(env, query) {
         unusual: !capped && typical !== undefined && r.fps_mean > UNUSUAL_FACTOR * typical,
         profileLinked: r.show_runs === 1,
         body: JSON.parse(r.body),
-      }
+      }, r.badge)
     }),
     more: listed.results.length > PAGE_SIZE,
   })

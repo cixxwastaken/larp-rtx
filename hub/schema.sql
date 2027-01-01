@@ -84,3 +84,16 @@ CREATE TABLE IF NOT EXISTS name_requests (
 CREATE UNIQUE INDEX IF NOT EXISTS name_requests_open ON name_requests (key) WHERE status = 'open';
 CREATE INDEX IF NOT EXISTS name_requests_queue ON name_requests (status, id);
 CREATE INDEX IF NOT EXISTS name_requests_key ON name_requests (key, id);
+
+-- The board stamp (added 2026-12-29, see cache.js): one row, raised by every change to a shown name, a ban or a shown run,
+-- so the cached boards on every server copy are dropped at once. Re-running this file adds it and leaves the rest alone.
+CREATE TABLE IF NOT EXISTS board_stamp (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  version INTEGER NOT NULL
+);
+
+-- Tags shown next to a name (badges.js). Added by hand: INSERT INTO badges (key, badge) VALUES ('<hub id>', 'dev').
+CREATE TABLE IF NOT EXISTS badges (
+  key TEXT PRIMARY KEY,
+  badge TEXT NOT NULL CHECK (badge IN ('dev'))
+);

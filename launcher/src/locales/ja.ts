@@ -2493,6 +2493,7 @@ export default {
   "capped": "上限あり",
   "unusual": "異常値",
   "Moderator": "モデレーター",
+  "Dev": "開発",
   "Joined {0}": "{0} に参加",
   "Runs posted: {0}": "投稿した実行：{0}",
   "Playtime: {0} h": "プレイ時間：{0} 時間",

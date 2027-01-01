@@ -3,6 +3,8 @@ import { isPublicKey, makeChallenge, makeToken, verifySignIn, isModerator, check
 import { checkHardware, PROFILE_FIELDS } from './hardware.js'
 import { randomName, isRandomName, nameProblem } from './names.js'
 import { reply, readCapped, d1 } from './http.js'
+import { bumpBoards } from './cache.js'
+import { withBadge } from './badges.js'
 
 const MAX_BODY = 1024
 const HOUR_MS = 3_600_000
@@ -141,6 +143,10 @@ export async function updateProfile(request, env, now = Date.now()) {
   return result.meta.changes === 0 ? reply(401, { ok: false }) : reply(200, { ok: true })
 }
 
+export const PROFILE_ROW =
+  'SELECT a.key AS key, a.name AS name, a.joined AS joined, a.banned AS banned, a.hardware AS hardware, a.playtime_hours AS playtime_hours, ' +
+  'a.show_runs AS show_runs, b.badge AS badge FROM accounts a LEFT JOIN badges b ON b.key = a.key WHERE a.name = ?'
+
 export async function profile(request, env, now = Date.now()) {
   const caller = await signedIn(request, env, now)
   if (!caller || !(await liveAccount(env, caller))) return reply(401, { ok: false })
@@ -152,10 +158,10 @@ export async function profile(request, env, now = Date.now()) {
   }
   if (!isRandomName(name) && nameProblem(name) !== null) return reply(404, { ok: false })
   const row = await d1(() =>
-    env.DB.prepare('SELECT key, name, joined, banned, hardware, playtime_hours, show_runs FROM accounts WHERE name = ?').bind(name).first())
+    env.DB.prepare(PROFILE_ROW).bind(name).first())
   if (!row || row.banned === 1) return reply(404, { ok: false })
   const count = await d1(() => env.DB.prepare('SELECT COUNT(*) AS n FROM runs WHERE key = ? AND hidden = 0').bind(row.key).first())
-  const shown = { name: row.name, joinedMonth: row.joined.slice(0, 7), moderator: isModerator(env, row.key), runsPosted: count?.n ?? 0 }
+  const shown = withBadge({ name: row.name, joinedMonth: row.joined.slice(0, 7), moderator: isModerator(env, row.key), runsPosted: count?.n ?? 0 }, row.badge)
   if (row.hardware !== null) {
     const stored = JSON.parse(row.hardware)
     shown.hardware = Object.fromEntries(PROFILE_FIELDS.filter(field => Object.hasOwn(stored, field)).map(field => [field, stored[field]]))
@@ -203,6 +209,7 @@ export async function rename(request, env, now = Date.now(), pick = randomInt) {
       throw error
     }
     if (result.meta.changes === 0) return (await wait()) ?? reply(401, { ok: false })
+    await bumpBoards(env)
     await tellRoom(env, 'renamed', { key, name })
     return reply(200, { name })
   }
@@ -218,10 +225,12 @@ export async function deleteAccount(request, env, now = Date.now()) {
   if (!isRandomName(account.name)) await retire(env, account.name, dayOf(now))
   await d1(() => env.DB.prepare('DELETE FROM name_requests WHERE key = ?').bind(key).run())
   await d1(() => env.DB.prepare('DELETE FROM runs WHERE key = ?').bind(key).run())
+  await d1(() => env.DB.prepare('DELETE FROM badges WHERE key = ?').bind(key).run())
   // Reports about this player's messages stay for moderators, with no link to the key or the old name.
   await d1(() => env.DB.prepare('UPDATE queue SET message_from = ?, message_name = ? WHERE message_from = ?').bind('', DELETED_NAME, key).run())
   await d1(() => env.DB.prepare('UPDATE queue SET reporter = ? WHERE reporter = ?').bind('', key).run())
   await d1(() => env.DB.prepare('DELETE FROM accounts WHERE key = ?').bind(key).run())
+  await bumpBoards(env)
   await tellRoom(env, 'deleted', { key })
   return reply(200, { ok: true })
 }
@@ -258,6 +267,7 @@ export async function applyName(env, key, name, day) {
   if (result.meta.changes === 0) return { taken: true }
   if (!isRandomName(row.name) && row.name.toLowerCase() !== lower) await retire(env, row.name, day)
   await d1(() => env.DB.prepare("UPDATE name_requests SET status = 'approved' WHERE key = ? AND status = 'open'").bind(key).run())
+  await bumpBoards(env)
   await tellRoom(env, 'renamed', { key, name })
   return { name }
 }

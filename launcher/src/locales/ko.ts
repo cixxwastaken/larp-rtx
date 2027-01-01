@@ -2541,6 +2541,7 @@ export default {
   "capped": "제한됨",
   "unusual": "비정상",
   "Moderator": "운영자",
+  "Dev": "개발",
   "Joined {0}": "{0}에 참여",
   "Runs posted: {0}": "게시한 실행: {0}",
   "Playtime: {0} h": "플레이 시간: {0}시간",
