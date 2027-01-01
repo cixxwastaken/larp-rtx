@@ -4306,7 +4306,8 @@ struct Job {
     /// Decided atomically with the write claim, before taking a snapshot.
     reuse_slab: bool,
     /// A build's: its range of the title's scratch buffer, the host address and the bytes
-    /// ([`title_scratch`]). `None` uses private scratch for rehydrates or a short TLAS range.
+    /// ([`title_scratch`]). `None` uses private scratch for rehydrates, or a range too short for a
+    /// full TLAS build or a refit made one.
     scratch: Option<(u64, u64, ID3D12Resource)>,
     /// Where the title asks for the structure's compacted size (its post-build
     /// descriptions' destinations).
@@ -4401,8 +4402,8 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
             None => (job.info.ResultDataMaxSizeInBytes, "a build"),
         };
         let scratch_need = job.scratch_size(standing.is_some());
-        let full_tlas = job.top && ready.rt_host.full_tlas_builds;
-        let Ok(scratch) = title_scratch(scratches[i], &ordered_scratches, i, scratch_need, full_tlas, &mut last_scratch)
+        let private = (job.top && ready.rt_host.full_tlas_builds) || refit_of_nothing(job.flags, standing.is_some());
+        let Ok(scratch) = title_scratch(scratches[i], &ordered_scratches, i, scratch_need, private, &mut last_scratch)
         else {
             gave_up("its scratch", job.dest, || format!("{what} at {:#x}, needs {scratch_need} bytes; {job}", scratches[i]));
             continue;
@@ -4553,13 +4554,14 @@ fn checked_title_scratch(gpu: u64, range: u64, need: u64) -> Option<(u64, u64)> 
 /// (`crate::shadow`, `owned_copy`), kept by the list it is used on; between batches that
 /// reuse the buffer the title puts an unordered access barrier, as on the console. Refused,
 /// counted, when missing, unowned or misaligned. A short range is refused
-/// except for full TLAS builds, which can use private scratch (Ok(None)).
+/// except where `private` scratch can be used (Ok(None)): for full TLAS builds
+/// and a refit made a full build ([`refit_of_nothing`]).
 fn title_scratch(
     at: u64,
     all: &[u64],
     index: usize,
     need: u64,
-    full_tlas: bool,
+    private: bool,
     cached: &mut Option<Arc<crate::shadow::Shadow>>,
 ) -> Result<Option<(u64, u64, ID3D12Resource)>, ()> {
     if at == 0 {
@@ -4588,7 +4590,7 @@ fn title_scratch(
     let left = copy.left(at);
     let range = scratch_range(all, index, at, left);
     let gpu = copy.gpu(at);
-    if private_tlas_scratch(full_tlas, gpu, range, need) {
+    if private_scratch(private, gpu, range, need) {
         return Ok(None);
     }
     checked_title_scratch(gpu, range, need).ok_or(())?;
@@ -4599,8 +4601,15 @@ fn title_scratch(
 
 // A stale update-sized range cannot service a full build. Do not hide
 // missing or misaligned addresses, or admit short scratch on other paths.
-fn private_tlas_scratch(full_tlas: bool, gpu: u64, range: u64, need: u64) -> bool {
-    full_tlas && gpu != 0 && gpu.is_multiple_of(256) && range < need
+fn private_scratch(private: bool, gpu: u64, range: u64, need: u64) -> bool {
+    private && gpu != 0 && gpu.is_multiple_of(256) && range < need
+}
+
+/// The title asked for an update, and gave its scratch, but nothing it can be made from stands
+/// there: its compacting copy was refused, or its last build. It is built in full, or the title,
+/// which only refits it from here on, would go without it until it is loaded again.
+fn refit_of_nothing(flags: u32, updating: bool) -> bool {
+    flags & PERFORM_UPDATE != 0 && !updating
 }
 
 fn update_scratch(full_tlas: bool, full: u64, update: u64) -> u64 {
@@ -5854,15 +5863,19 @@ mod compaction_tests {
 
     #[test]
     fn full_tlas_scratch_preserves_larger_updates_and_falls_back_only_for_short_ranges() {
-        use super::{private_tlas_scratch, update_scratch};
+        use super::{PERFORM_UPDATE, private_scratch, refit_of_nothing, update_scratch};
         assert_eq!(update_scratch(true, 1024, 512), 1024);
         assert_eq!(update_scratch(true, 1024, 2048), 2048);
         assert_eq!(update_scratch(false, 1024, 512), 512);
-        assert!(private_tlas_scratch(true, 0x1000, 512, 1024));
-        assert!(!private_tlas_scratch(false, 0x1000, 512, 1024));
-        assert!(!private_tlas_scratch(true, 0x1000, 1024, 1024));
-        assert!(!private_tlas_scratch(true, 0, 512, 1024));
-        assert!(!private_tlas_scratch(true, 0x1001, 512, 1024));
+        assert!(private_scratch(true, 0x1000, 512, 1024));
+        assert!(!private_scratch(false, 0x1000, 512, 1024));
+        assert!(!private_scratch(true, 0x1000, 1024, 1024));
+        assert!(!private_scratch(true, 0, 512, 1024));
+        assert!(!private_scratch(true, 0x1001, 512, 1024));
+        // A bottom level's too, where there is nothing to refit.
+        assert!(refit_of_nothing(PERFORM_UPDATE, false));
+        assert!(!refit_of_nothing(PERFORM_UPDATE, true));
+        assert!(!refit_of_nothing(0, false));
     }
 
     #[test]
@@ -7025,16 +7038,20 @@ fn record_jobs(
             let need = job.scratch_size(updating);
             // The title's scratch (a host address), or `None`: a range of
             // the layer's buffer, its offset given at publication.
+            let whole = refit_of_nothing(job.flags, updating);
             let title_scratch = match job.scratch {
-                Some((gpu, range, _)) => {
+                Some((gpu, range, _)) if !private_scratch(whole, gpu, range, need) => {
                     let Some(at) = access.recheck_scratch(job.dest, gpu, range, need) else {
                         gave_up("its scratch", job.dest, || format!("needs {need} bytes of {range}, updating={updating}; {job}"));
                         continue;
                     };
                     Some(at)
                 }
-                None => None,
+                _ => None,
             };
+            if whole && title_scratch.is_none() {
+                missed::count(missed::WHOLE, 1);
+            }
             let instances = next_indexed(&tables, &mut table_cursor, k);
             if job.top {
                 if job.count > 0 && instances.is_none() {
@@ -7238,7 +7255,7 @@ fn record_jobs(
         refused.append(&mut jobs);
         return Recorded { passes: finish_preparation(), refused };
     }
-    // Private scratch for rehydrates and short full-TLAS ranges.
+    // Private scratch for rehydrates and ranges too short for a full build.
     SCRATCH_MOST.fetch_max(scratch_len, Ordering::Relaxed);
     let scratch = if scratch_len == 0 {
         None

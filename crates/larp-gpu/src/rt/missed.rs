@@ -30,7 +30,9 @@ pub(super) const PUT_OFF: usize = 8;
 pub(super) const AGAIN: usize = 9;
 /// Those refused that cannot be made later: a top level, or one from memory a program can write.
 pub(super) const NOT_KEPT: usize = 10;
-const COUNTS: usize = 11;
+/// Refits of what was not there, built in full on scratch of the layer's.
+pub(super) const WHOLE: usize = 11;
+const COUNTS: usize = 12;
 
 static TOTAL: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 
@@ -60,14 +62,15 @@ pub(crate) fn line() {
     let (refused, causes) = super::why::line();
     tracing::info!(
         "rays since the start: {} structures traced, {} of them recorded before their build was known ({} sent by the \
-         game ahead of any build), {} blocks begun empty, {} bottom levels found at the submission; expected 0: {} given \
-         an empty structure, {} dispatches dropped, {} walks of structures nothing builds, {} instances without a bottom \
+         game ahead of any build), {} blocks begun empty, {} bottom levels found at the submission, {} refits of \
+         nothing built in full; expected 0: {} given an empty structure, {} dispatches dropped, {} walks of structures nothing builds, {} instances without a bottom \
          level, {} builds or copies given up [{}], {} builds put off ({} of them made since), {} that could not be",
         total(TRACED),
         total(AHEAD),
         total(EARLY),
         total(FRESH),
         total(LATE),
+        total(WHOLE),
         total(EMPTY),
         total(DROPPED),
         total(WALKS),

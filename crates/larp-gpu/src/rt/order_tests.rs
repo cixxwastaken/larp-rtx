@@ -371,6 +371,48 @@ fn a_build_that_is_refused_comes_back_whole() {
     assert_eq!(traced.found(), [1, 1], "made from what it came back with");
 }
 
+/// The title refits a bottom level that is not there (its compacting copy was refused): it is built
+/// in full, on scratch of the layer's, since the title gave it a refit's. Its rays find it, and its
+/// next refit is one. A build in full that the title gave too little is refused as before.
+#[test]
+fn a_refit_of_nothing_is_built_on_the_layers_scratch() {
+    if !alone("a_refit_of_nothing_is_built_on_the_layers_scratch") {
+        return;
+    }
+    let Some(card) = Card::new() else { return };
+    let [name, other] = [0, 1].map(|i| 0x7A5E_F000_0000u64 + i * 0x1000);
+    let scratch = committed(1 << 16, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "a test's scratch").unwrap();
+    // SAFETY: a live buffer.
+    let gpu = unsafe { scratch.GetGPUVirtualAddress() };
+    let asks = |name: u64, flags: u32, at: u64, range: u64| {
+        let mut job = card.bottom(name);
+        job.flags |= super::ALLOW_UPDATE | flags;
+        size_job(card.ready, &mut job);
+        job.scratch = Some((at, range, scratch.clone()));
+        job
+    };
+    let list = card.host.new_list().unwrap();
+    list.note_gpu_work();
+    let records = |job: Job| {
+        let dest = job.dest;
+        let before = current(dest).map(|s| s.build);
+        record_jobs(card.ready, &list, vec![job], false, &[]);
+        current(dest).map(|s| s.build) != before
+    };
+    assert!(!records(asks(other, 0, gpu, 0)), "a build in full with too little");
+    assert!(!records(asks(name, super::PERFORM_UPDATE, gpu + 1, 0)), "scratch at no place for it");
+    assert!(records(asks(name, super::PERFORM_UPDATE, gpu, 0)), "a refit of nothing");
+    assert_eq!(missed::total(missed::WHOLE), 1);
+    assert!(records(asks(name, super::PERFORM_UPDATE, gpu, 1 << 16)), "a refit of that");
+    assert_eq!(missed::total(missed::WHOLE), 1);
+    list.close();
+    let title = card.title();
+    let traced = card.traces(title, false);
+    let top = card.builds(card.top(title, &[name]));
+    card.runs(&[&list, &top, &traced.list]);
+    assert_eq!(traced.found(), [1, 1]);
+}
+
 /// The title copies a bottom level there was no room for, before it was made: it is made where the copy
 /// goes. (No title's list is recorded here, so it is refused again: it is kept for that place.)
 #[test]
