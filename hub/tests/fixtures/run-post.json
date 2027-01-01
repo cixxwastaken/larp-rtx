@@ -11,7 +11,7 @@
   "textureDetail": "high",
   "rayReconstruction": "on",
   "capped": false,
-  "launcher": "0.6.0",
+  "launcher": "0.5.1",
   "build": "c5d6ac55",
   "settings": {
     "resolution": "2560x1440",

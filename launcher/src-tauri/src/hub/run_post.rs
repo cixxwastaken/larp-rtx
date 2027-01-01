@@ -168,7 +168,7 @@ pub(super) mod tests {
         let mut meta = json!({
             "batch": "b", "variant": 0, "repeat": 1, "warmup": false, "warmed": true,
             "started": 1, "duration": 60, "track": post["track"], "status": "complete",
-            "message": null, "settings": settings, "vodka": "0.6.0", "virage": post["virage"],
+            "message": null, "settings": settings, "vodka": "0.5.1", "virage": post["virage"],
             "adapter": null, "profile": post["profile"], "renderResolution": post["resolution"],
             "uncapped": true, "vsync": false, "build": post["build"], "hardware": post["hardware"],
         });
@@ -196,7 +196,7 @@ pub(super) mod tests {
         assert!(entry.postable);
         let body = build(&entry).unwrap();
         // The launcher version is the one that ran the run, not this build's.
-        assert_ne!(crate::updater::CURRENT_VERSION, "0.6.0");
+        assert_ne!(crate::updater::CURRENT_VERSION, "0.5.1");
         assert_eq!(body, fixture());
         // The launcher's own extra settings never go to the server.
         let settings = body["settings"].as_object().unwrap();

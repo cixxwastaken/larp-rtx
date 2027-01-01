@@ -985,9 +985,11 @@ mod tests {
         write_playtime(temp.path(), 3 * 3600 + 1800);
         let stub = Stub::start(answer);
         let hub = joined(temp.path(), &stub);
+        // (sharing sends it under the real date)
+        let today = local::utc_today();
 
         // Not shared: opening the hub sends no profile at all.
-        hub.open_on("2026-12-28").unwrap();
+        hub.open_on(&today).unwrap();
         assert!(profile_puts(&stub).is_empty());
 
         // Sharing it sends it right away, whole hours.
@@ -996,14 +998,14 @@ mod tests {
         assert_eq!(puts, [json!({"hardware": null, "playtimeHours": 3, "showRuns": false})]);
 
         // Opening again the same UTC day sends nothing more.
-        hub.open_on("2026-12-28").unwrap();
-        hub.open_on("2026-12-28").unwrap();
+        hub.open_on(&today).unwrap();
+        hub.open_on(&today).unwrap();
         assert_eq!(profile_puts(&stub).len(), 1);
 
         // The next day it is sent once more, then not again.
         write_playtime(temp.path(), 5 * 3600);
-        hub.open_on("2026-12-29").unwrap();
-        hub.open_on("2026-12-29").unwrap();
+        hub.open_on("2999-01-01").unwrap();
+        hub.open_on("2999-01-01").unwrap();
         let puts = profile_puts(&stub);
         assert_eq!(puts.len(), 2);
         assert_eq!(puts[1]["playtimeHours"], 5);
@@ -1011,7 +1013,7 @@ mod tests {
         // Turning it off removes it on the server (null) and stops the daily send.
         hub.set_sharing(false, false, false).unwrap();
         assert_eq!(profile_puts(&stub)[2]["playtimeHours"], Value::Null);
-        hub.open_on("2026-12-30").unwrap();
+        hub.open_on("2999-01-02").unwrap();
         assert_eq!(profile_puts(&stub).len(), 3);
     }
 
