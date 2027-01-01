@@ -1,5 +1,64 @@
 # Changelog
 
+## 0.6.0 - Truer to the console
+
+**Updating from 0.5.3:** use **Settings → Launcher → Version** in the launcher, or install `LarpRTX-Setup.exe` over your current install. Saves, settings and the shader cache are kept.
+
+This update is about showing what the game actually asked for: no skipped objects, no rays into an empty world, no frames shown out of turn. It is not a speed update.
+
+### Picture
+
+- **Ray tracing sees the whole scene.** The game often sends rays before the scene they need has been built. Those rays used to find nothing. On NVIDIA cards they now find whatever the graphics card has built by the time they run, so reflections and lighting no longer miss objects for that reason.
+- **Objects no longer drop out of ray tracing for seconds at a time.** When the game moved an object's ray tracing data and the move failed, the object could be missing from reflections and lighting for up to 40 seconds. It is now rebuilt the next time the game updates it.
+- **Objects are no longer left out while their shader is being prepared.** The game now waits for the shader instead. The first visit to a new place can pause a little longer; after that it is saved.
+- **Frames wait their turn.** A frame is shown only once the work it depends on is done.
+- **Sharpening is off by default,** as on the console. If you set a strength yourself, it is kept.
+- **Bright reflections** in glass and water no longer show black spots.
+- **Reflections at native 4K:** a fix for ghosting.
+- **Lights in distant windows** no longer use out-of-date results.
+- **Hair** reads the right strand width.
+
+### Frame generation
+
+- **Quality presets no longer turn frame generation on.** It is off unless you turn it on, and presets leave your choice alone.
+- It pauses while the game is minimized and comes back reliably afterwards.
+- It resets only when the camera really cuts, and it waits for the picture to be finished before using it.
+- It gives back video memory it no longer uses.
+
+### Memory and stability
+
+- **PCs short on memory:** when less than 6 GB is free, blocks of game memory that hold nothing are moved out of RAM.
+- **Cards with less than 12 GB available to the game** use smaller memory pools, to lower video memory use.
+- **AMD:** freed memory is no longer held back by default. It could fill 20 GB of video memory within a minute on some cards.
+- **NVIDIA:** a guard against a driver crash seen on RTX 5060 and 5060 Ti cards.
+- A crash at startup and two more in the game's own code are guarded against.
+- Ray tracing structures that didn't fit in memory are tried again later, so an object is no longer missing from reflections for as long as it is loaded.
+
+### Loading
+
+- **Prepare Shaders** finds the game's shaders in seconds instead of reading through 44 GB of files. This helps most on slow drives.
+- From this version on, an update no longer makes the next start describe every shader again. The first start of 0.6.0 still does it once.
+
+### Launcher
+
+- The **News** tab has a new layout, with the latest post in full and older ones below it.
+- The Fluxer links use the new permanent invite.
+- **Hub:** name changes show on the leaderboards at once, and developers can have a **Dev** tag next to their name.
+
+### Under the hood
+
+- About 90 small changes cut repeated work when preparing frames, streaming textures and managing memory.
+
+### Known issues
+
+- **AMD:** the first ray tracing fix above is off by default, because nobody has tested it on an AMD card yet and an earlier version of those passes hung one. To try it, start the game with `LARP_DROP_UNBUILT_RT=0` and tell us your card and how it went.
+- **Ray tracing:** an object can still be missing from reflections for a while if part of it hasn't finished loading. We have also seen small props vanish from a reflection when the camera turns, and are looking into it.
+- **To compare with the old behavior:** `LARP_RT_ORDER=0` for ray tracing, `LARP_WAIT_PIPELINES=0` for shader waits and `LARP_PRESENT_FORCE=1` for frame order.
+
+### Thanks
+
+The ray tracing, shader wait and frame order fixes are adapted from **Bedrock** by sanzaru-js (GPL-3.0-or-later). Many of the other fixes come from **Tequila**, **larp-more-better** and other GPL-licensed projects; each commit names its author.
+
 ## 0.5.3 - The Hub
 
 **Updating from 0.5.2:** use **Settings → Launcher → Version** in the launcher, or install `LarpRTX-Setup.exe` over your current install. Saves, settings and the shader cache are kept.
