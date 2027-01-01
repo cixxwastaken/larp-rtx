@@ -328,10 +328,12 @@ public class ManifestFixture {
                     $hasWarning = ($warnings -join ' ') -match 'Cannot verify the training compiler or larp version'
                     if ($hasWarning -ne ($profileName -eq 'merged.profdata')) { throw "Unexpected PGO warnings: $warnings" }
                     $path = (Join-Path $bin $profileName).Replace('\', '/')
-                    $flags = @('-C', 'target-cpu=x86-64-v3', '-C', "profile-use=$path")
-                    $expected = if ($path -match '\s') { '|' + ($flags -join [char]31) } else { ($flags -join ' ') + '|' }
+                    # The builder's user folder stays out of both programs.
+                    $private = "--remap-path-prefix=$([Environment]::GetFolderPath('UserProfile'))=~"
+                    $flags = @('-C', 'target-cpu=x86-64-v3', $private, '-C', "profile-use=$path")
+                    $expected = '|' + ($flags -join [char]31)
                     if ($calls.Count -ne 2 -or $calls[0] -cne "+stable build --release --locked -p larp --target x86_64-pc-windows-msvc|$expected" -or
-                        $calls[1] -cne 'build --release --locked||') { throw "Unexpected Cargo calls: $calls" }
+                        $calls[1] -cne "build --release --locked||$private") { throw "Unexpected Cargo calls: $calls" }
                     if ($record.Count -ne 2 -or $record[0] -cne 'Verified PGO profile with stable (123 functions).') {
                         throw "Unexpected PGO verification or runtime input record: $record"
                     }

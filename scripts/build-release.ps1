@@ -424,21 +424,20 @@ if ($SkipBuild) {
 
     # larp-rtx.exe: fat LTO and one codegen unit, as the published builds are.
     $selector = @(if ($Toolchain) { "+$Toolchain" })
-    $flags = @('-C', 'target-cpu=x86-64-v3')
+    # Panic messages name source files, those of dependencies under the builder's user folder.
+    $builderHome = [Environment]::GetFolderPath('UserProfile')
+    $privatePaths = @("--remap-path-prefix=$builderHome=~")
+    $flags = @('-C', 'target-cpu=x86-64-v3') + $privatePaths
     if ($PgoProfdata) { $flags += @('-C', "profile-use=$PgoProfdata") }
     $runtimeEnv = @{
         DXC = $dxc
-        RUSTFLAGS = $flags -join ' '
-        CARGO_ENCODED_RUSTFLAGS = $null
+        # (Cargo splits RUSTFLAGS on whitespace, even inside quotes.)
+        RUSTFLAGS = $null
+        CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
         CARGO_TARGET_DIR = $TargetDir
         CARGO_PROFILE_RELEASE_LTO = 'fat'
         CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '1'
         VODKA_BUILD_ID = $buildId
-    }
-    # Cargo splits RUSTFLAGS on whitespace, even inside quotes.
-    if ($PgoProfdata -match '\s') {
-        $runtimeEnv.RUSTFLAGS = $null
-        $runtimeEnv.CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
     }
     # Bind the optional runtime inputs to this build in the checked build log.
     $inputs = [ordered]@{ buildId = $buildId }
@@ -461,10 +460,16 @@ if ($SkipBuild) {
     # Embed the web UI built above.
     Invoke-Build (Join-Path $launcherDir 'src-tauri') @{
         RUSTFLAGS = $null
-        CARGO_ENCODED_RUSTFLAGS = $null
+        CARGO_ENCODED_RUSTFLAGS = $privatePaths -join [char]31
         CARGO_TARGET_DIR = $launcherTargetDir
         VODKA_BUILD_ID = $buildId
     } { cargo build --release --locked }
+    foreach ($built in $exe, $launcherExe) {
+        $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($built))
+        if ($text.IndexOf($builderHome, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            throw "'$built' names the builder's user folder."
+        }
+    }
 }
 
 Assert-BuildId 'larp-rtx.exe' ([IO.File]::ReadAllBytes($exe)) $buildId
