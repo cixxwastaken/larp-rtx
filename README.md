@@ -32,7 +32,7 @@ LarpRTX has two goals: **run on as much hardware as possible**, and **get faster
 - **Stability before features.** Known issues, such as the [cold-start save message](#known-issues), get fixed before new features land.
 - **Built with the people who play it.** Optional [performance reports](#performance-reports) show which hardware has trouble, and benchmarks come from testers on their own PCs. News, tips and known issues reach the launcher's **News** tab without waiting for an update.
 
-Since 0.5.0, LarpRTX is built on the code base of a popular discontinued project, with LarpRTX's own work carried over on top of it. Releases 0.1 to 0.4.x are legacy versions on the older LarpCity base and get no further updates; see [Moving from a legacy release](#moving-from-a-legacy-release-04x-or-older).
+Since 0.5.0, LarpRTX is built on **VODKA 0.9.2** by **[skuza](https://github.com/skuza-oss)**, which has since been discontinued, with LarpRTX's own work carried over on top of it. Releases 0.1 to 0.4.x are legacy versions on the older LarpCity base and get no further updates; see [Moving from a legacy release](#moving-from-a-legacy-release-04x-or-older).
 
 ## Community & support
 
@@ -422,4 +422,7 @@ The script builds `larp-rtx.exe` with `-C target-cpu=x86-64-v3` and bundles it w
 
 LarpRTX is licensed under **GPL-3.0-or-later**. Third-party source retains its upstream notices. Publish each binary release alongside equivalent access to the complete corresponding source for that exact build at no additional charge, including its build scripts, shader sources, and launcher sources when applicable. See [LICENSE](LICENSE) and [GPLv3 section 6](https://www.gnu.org/licenses/gpl-3.0.html#section6).
 
-The people and projects behind LarpRTX, and everyone whose work is in it, are in **[CREDITS.md](CREDITS.md)**. The licenses of all included libraries, source and fonts are in **[THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md)**. Both files also ship with every release.
+- **VODKA**, by **[skuza](https://github.com/skuza-oss)** and contributors (GPL-3.0-or-later), is the base of LarpRTX 0.5.0 and later. Its repository, `github.com/skuza-oss/vodka`, is no longer available.
+- **[VIctory](https://github.com/Marvisak/VIctory)**, by Marvisak and contributors, is the original project LarpRTX descends from.
+
+The people and projects behind LarpRTX, and everyone whose work is in it, are in **[CREDITS.md](CREDITS.md)**. The licenses of all included libraries, source and fonts are in **[THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md)**. Releases after 0.6.0 also ship with both files.
