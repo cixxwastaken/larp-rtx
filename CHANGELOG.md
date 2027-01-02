@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.1 - Full credits
+
+**Updating from 0.6.0:** use **Settings → Launcher → Version** in the launcher, or install `LarpRTX-Setup.exe` over your current install. Saves, settings and the shader cache are kept.
+
+The game runs exactly as in 0.6.0. This update is about giving credit properly.
+
+- **The README names the project LarpRTX is built on, and its author,** with a link.
+- **CREDITS.md** is new. It lists the projects LarpRTX is built on and everyone whose work is in it.
+- **THIRD-PARTY-LICENSES.md** is new. It holds the licenses of all included libraries, source and fonts.
+- From now on a release can't be built unless these files are complete and up to date.
+
+If you update from inside the 0.6.0 launcher, the two new files arrive with the update after this one. The ZIP and the installer have them now.
+
 ## 0.6.0 - Truer to the console
 
 **Updating from 0.5.3:** use **Settings → Launcher → Version** in the launcher, or install `LarpRTX-Setup.exe` over your current install. Saves, settings and the shader cache are kept.
