@@ -20,7 +20,7 @@ SHADERS = (
     "shader-replace/0123456789abcdef.pixel.interface",
 )
 FILES = (
-    "LICENSE", "CHANGELOG.md", "README.md", "larp-rtx.exe",
+    "LICENSE", "CREDITS.md", "THIRD-PARTY-LICENSES.md", "CHANGELOG.md", "README.md", "larp-rtx.exe",
     "licenses/Archivo-OFL.txt",
     "licenses/D3D12MA-LICENSE.txt", "licenses/D3D12MA-NOTICES.txt",
     "licenses/NIS-LICENSE.txt", "licenses/VI-Ultrawide-CREDITS.txt", "linux/README.md",

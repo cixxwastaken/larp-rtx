@@ -546,8 +546,8 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
     let second = iter.next();
     match (first, second) {
         (
-            "larp-rtx.exe" | "larp.exe" | "larp-rtx-launcher.exe" | "LICENSE" | "README.md"
-            | "CHANGELOG.md",
+            "larp-rtx.exe" | "larp.exe" | "larp-rtx-launcher.exe" | "LICENSE" | "CREDITS.md"
+            | "THIRD-PARTY-LICENSES.md" | "README.md" | "CHANGELOG.md",
             None,
         ) => Some(clean),
         ("linux", Some(file))
@@ -1016,6 +1016,10 @@ mod tests {
             assert!(allowed_release_entry(name).is_none());
         }
         assert!(allowed_release_entry("licenses/unknown.txt").is_none());
+        for name in ["LICENSE", "CREDITS.md", "THIRD-PARTY-LICENSES.md"] {
+            assert!(allowed_release_entry(name).is_some());
+            assert!(allowed_release_entry(&format!("licenses/{name}")).is_none());
+        }
     }
 
     #[test]

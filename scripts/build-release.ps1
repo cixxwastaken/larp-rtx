@@ -420,6 +420,8 @@ if ($SkipBuild) {
 
     # Fail on dependency or UI errors before spending minutes linking the runtime.
     Invoke-Build $launcherDir $uiEnv { & $pnpm @pnpmArgs install --frozen-lockfile }
+    # No release without current license and credit files.
+    Invoke-Build $repo @{} { & node scripts/notices.mjs --check }
     Invoke-Build $launcherDir $uiEnv { & $pnpm @pnpmArgs run build }
 
     # larp-rtx.exe: fat LTO and one codegen unit, as the published builds are.
@@ -598,7 +600,8 @@ $stage = Join-Path $dist ('.release-' + [guid]::NewGuid().ToString('N') + '.part
 $payload = Join-Path $stage $package
 $backup = Join-Path $stage 'previous'
 
-$rootFiles = @('larp-rtx.exe', 'larp-rtx-launcher.exe', 'LICENSE', 'README.md', 'CHANGELOG.md')
+$rootFiles = @('larp-rtx.exe', 'larp-rtx-launcher.exe', 'LICENSE', 'CREDITS.md', 'THIRD-PARTY-LICENSES.md',
+    'README.md', 'CHANGELOG.md')
 $subfolders = @{
     'linux' = '^((setup|run|common)\.sh|README\.md)$'
     'scripts' = '^get-runtimes\.ps1$'
@@ -611,6 +614,8 @@ $copies = [ordered]@{
     'linux/common.sh' = 'linux\common.sh'
     'linux/README.md' = 'linux\README.md'
     'LICENSE' = 'LICENSE'
+    'CREDITS.md' = 'CREDITS.md'
+    'THIRD-PARTY-LICENSES.md' = 'THIRD-PARTY-LICENSES.md'
     'README.md' = 'README.md'
     'CHANGELOG.md' = 'CHANGELOG.md'
     'scripts/get-runtimes.ps1' = 'scripts\get-runtimes.ps1'

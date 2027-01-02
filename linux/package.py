@@ -16,7 +16,8 @@ import tempfile
 # Keep this list in sync with scripts/build-release.ps1. Never archive an
 # entire installation, which can contain saves, prefixes and downloaded DLLs.
 REQUIRED = (
-    "larp-rtx.exe", "LICENSE", "README.md", "CHANGELOG.md",
+    "larp-rtx.exe", "LICENSE", "CREDITS.md", "THIRD-PARTY-LICENSES.md",
+    "README.md", "CHANGELOG.md",
     "licenses/Archivo-OFL.txt",
     "licenses/D3D12MA-LICENSE.txt", "licenses/D3D12MA-NOTICES.txt",
     "licenses/NIS-LICENSE.txt", "licenses/VI-Ultrawide-CREDITS.txt",

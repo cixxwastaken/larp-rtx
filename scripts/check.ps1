@@ -87,6 +87,9 @@ try {
             $env:COREPACK_ENABLE_AUTO_PIN = '0'
             Invoke-Check $pnpm.Source ($prefix + @('install', '--frozen-lockfile'))
             Invoke-Check $pnpm.Source ($prefix + @('run', 'test'))
+            $node = (Get-Command node -CommandType Application | Select-Object -First 1).Source
+            Invoke-Check $node @('--test', '..\scripts\tests\notices.test.mjs')
+            Invoke-Check $node @('..\scripts\notices.mjs', '--check')
             # Tauri embeds this output. Reject a skipped build even on a warm checkout.
             $index = Join-Path $PWD 'dist\index.html'
             $previous = [IO.File]::GetLastWriteTimeUtc($index)

@@ -47,7 +47,7 @@ try {
     # Keep the native probe distinct from the game in process listings.
     $source = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\build-release.ps1'))
     [IO.File]::WriteAllText($packager, $source.Replace('\release\larp-rtx.exe', '\release\ManifestFixture.exe'))
-    foreach ($file in @('LICENSE', 'README.md', 'scripts/get-runtimes.ps1', 'crates/larp-ultrawide/CREDITS.txt',
+    foreach ($file in @('LICENSE', 'CREDITS.md', 'THIRD-PARTY-LICENSES.md', 'README.md', 'scripts/get-runtimes.ps1', 'crates/larp-ultrawide/CREDITS.txt',
         'crates/larp-gpu/d3d12ma/LICENSE.txt', 'crates/larp-gpu/d3d12ma/NOTICES.txt')) {
         Set-FixtureFile $file 'fixture'
     }
@@ -290,6 +290,12 @@ public class ManifestFixture {
                     throw 'Failed probes did not stop before install and Cargo.'
                 }
                 Set-Runner corepack 0
+                # Stale license or credit files stop the release before Cargo.
+                $notices = '@if not "%*"=="scripts/notices.mjs --check" exit /b 27'
+                Set-FixtureFile 'dist/tools/node.cmd' "$notices`r`n@exit /b 1"
+                Assert-PackageFailure 'failed with exit code 1' @{ AllowDirty = $true } -Fresh
+                if ($calls.Count) { throw 'Stale license files did not stop the build before Cargo.' }
+                Set-FixtureFile 'dist/tools/node.cmd' "$notices`r`n@exit /b 0"
                 # LLVM accepts the profile. A mismatch in either crate must still stop the build.
                 Remove-Item -LiteralPath (Join-Path $fixture $pdb)
                 Assert-PackageFailure 'Cannot verify PGO symbols: missing .*larp-rtx\.pdb' $pgo -Fresh
@@ -407,6 +413,9 @@ public class ManifestFixture {
     if ($sums -ne "$((Get-FileHash -LiteralPath $zip).Hash)  larp-rtx-win64.zip") { throw 'Incorrect sums.' }
     $archive = [IO.Compression.ZipFile]::OpenRead($zip)
     try {
+        foreach ($name in @('LICENSE', 'CREDITS.md', 'THIRD-PARTY-LICENSES.md')) {
+            if (-not $archive.GetEntry($name)) { throw "Missing $name in ZIP." }
+        }
         $reader = [IO.StreamReader]::new($archive.GetEntry('licenses/Archivo-OFL.txt').Open())
         try {
             if ($reader.ReadToEnd() -cne $archivoLicense) { throw 'Changed standalone Archivo license.' }

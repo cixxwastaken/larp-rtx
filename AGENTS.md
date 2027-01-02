@@ -19,6 +19,14 @@ Make the problem reproducible and keep the change easy to review. For a local ch
 - For [performance](docs/development/performance.md), compare like-for-like runs, include tails and document confounders. For shader or release work state [cache impact](docs/development/shader-cache.md). Use one normal warm-up for local playtests. Verify a separate warm restart for release.
 - Use "the game" or "the title" in public prose. Do not expose local paths, private reports or unpublished build details.
 
+## Keep the license and credit files current
+
+The repository and every release must always hold a full, current [LICENSE](LICENSE), [CREDITS.md](CREDITS.md) and [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md).
+
+- When you take over someone's code, idea or finding, name them in CREDITS.md in the same commit, with the project and its license.
+- When you add, remove or update a library, run `node scripts/notices.mjs` and commit the result. Add bundled source, data or fonts to the list in that script.
+- `node scripts/notices.mjs --check` must pass. The release build and `scripts/check.ps1` run it.
+
 ## Command map
 
 ```text
